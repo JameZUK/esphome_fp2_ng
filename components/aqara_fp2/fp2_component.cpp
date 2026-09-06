@@ -640,7 +640,7 @@ void FP2Component::publish_orientation_if_changed_() {
   if (now == last_published_orientation_) return;
   last_published_orientation_ = now;
   orientation_sensor_->publish_state(
-      orientation_to_string((aqara_fp2_accel::Orientation) now));
+      aqara_fp2_accel::AqaraFP2Accel::orientation_to_string((aqara_fp2_accel::Orientation) now));
 }
 
 void FP2Component::check_sleep_quiet_timeout_() {
@@ -2119,7 +2119,7 @@ void FP2Component::handle_reverse_read_request_(AttrId attr_id) {
         // can silently break Fall + Positioning's 3D people-counting
         // pipeline (no 0x0117 target frames despite a tracked target).
         ESP_LOGI(TAG, "Device Direction reported: %d (%s)",
-                 (int) orient, orientation_to_string(orient));
+                 (int) orient, aqara_fp2_accel::AqaraFP2Accel::orientation_to_string(orient));
       }
       break;
 

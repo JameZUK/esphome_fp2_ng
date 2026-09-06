@@ -488,6 +488,21 @@ bool AqaraFP2Accel::calculate_calibration() {
   return true;
 }
 
+const char *AqaraFP2Accel::orientation_to_string(Orientation orient) {
+  switch (orient) {
+    case Orientation::UP: return "UP";
+    case Orientation::UP_TILT: return "UP_TILT";
+    case Orientation::UP_TILT_REV: return "UP_TILT_REV";
+    case Orientation::SIDE: return "SIDE";
+    case Orientation::SIDE_REV: return "SIDE_REV";
+    case Orientation::DOWN: return "DOWN";
+    case Orientation::DOWN_TILT: return "DOWN_TILT";
+    case Orientation::DOWN_TILT_REV: return "DOWN_TILT_REV";
+    case Orientation::INVALID: return "INVALID";
+    default: return "UNKNOWN";
+  }
+}
+
 static const double SCALE_FACTOR = 57.2957795;  // 180.0 / PI - radians to degrees
 
 void AqaraFP2Accel::acc_data_deal(int32_t acc_raw_x, int32_t acc_raw_y, int32_t acc_raw_z, int acc_mag_sum) {
