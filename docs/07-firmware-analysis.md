@@ -229,7 +229,7 @@ Key findings from RE:
 - `FUN_400e8f8c` — Calibration init: reads NVS coefficients (lux_low_k/b, etc.)
 - `FUN_400e8d84` — Lux getter: reads structure offset +8
 - Calibration: linear k/b coefficients per range, stored in NVS
-- **OPT3001 config value**: `0xC610` (single-shot mode, 800ms, auto-range).
+- **OPT3001 config value**: `0xC610` (auto-range, continuous, 100 ms conversion).
   Our ESPHome driver uses `0xCE10` (continuous mode). Aqara's single-shot
   approach saves power — sensor only converts when polled.
 
@@ -624,7 +624,7 @@ decompiled TI IWR6843 radar firmware (`fp2_radar_mss.bin` = FW1 DSS, ARM:LE:32:v
 | 0x0121 | FALL_DETECTION | **NOT FOUND** | Not sent by radar | **ISSUE** |
 | 0x0154 | TARGET_POSTURE | `FUN_000229d0` | UINT16 [zone_id, posture] | **YES** |
 | 0x0159 | (unknown) | — | **Not emitted by FUN_00006c84** — prior note was wrong. 0x0159 may be emitted elsewhere in FW3 but hasn't been traced to a specific emit site. Our older SLEEP_DATA float decoder was based on TI reference debug strings and was never confirmed on the wire. | **NO** |
-| 0x0117 | HR/BR **secondary** (FW3) | `FUN_00006c84` at `0x00006e2c` | 15-byte: `[marker=1][state_byte][HR×100 u16 BE][BR×100 u16 BE][zeros]`. **Rarely fires** (gated on +0xb8 + target_count + frame counter). Primary vitals channel is 0x0159. | **YES** (2026-04-22) |
+| 0x0117 | One target record (FW3) | `FUN_00006c84` at `0x00006e2c` | A normal 0x0117 frame with one 14-byte target record, every 16 frames. It does **not** carry HR/BR ×100 (corrected 2026-11-28); vitals come only on 0x0159. Gated on cfg+0xb8 == 1, frame counter > 15 (≈1.1 s) and target count (0x0802ba24) ≠ 0. FW3 also sends a count-0 0x0117 when the sleeper leaves the bed (`FUN_0002dce8`). | **YES** (2026-04-22) |
 | 0x0159 | SLEEP_DATA (primary vitals) | `FUN_00006c84` at `0x0000701a` | 12-byte direct-u8 BLOB: `[tid][0][0][HR_bpm u8][0][HR_conf][BR_bpm u8][0][BR_conf][state][stage][event]`. Ungated once track allocated. | **YES** (2026-04-22) |
 | 0x0121 | FALL_DETECTION_RESULT (FW2) | radar emit `0x0001db92` → ESP handler `0x400e5388` | UINT8 (0=clear, non-zero=fall) | **YES** (2026-04-23) |
 | 0x0161 | SLEEP_STATE | `FUN_00026fcc` | UINT8 (0=awake, 1=light, 2=deep only) | partial |
@@ -801,8 +801,8 @@ vitals in FW3 and as X/Y tracking in FW1/FW2 — same SubID, different layout.
 |-------|---------|--------|------|-------|
 | 0x0112 | `location_report_enable_handler` @ 0x2c9c8 | `+0xb8` | u8 | Opens HR/BR emit gate |
 | 0x0116 | `FUN_00016e18` | SBL boot params in flash | — | Triggers flash save + radar restart |
-| 0x0122 | `FUN_0002a830` | `+0x510` | u8 | FALL_SENSITIVITY — when 1, activates bed-region geometry via FUN_0002dca8 |
-| 0x0143 | `FUN_0002d068` | `+0x5b8` | u8 | Alt activator for bed-region geometry (values 4,7 with +0x510==2) |
+| 0x0122 | `FUN_0002a830` | `+0x510` | u8 | LEFT_RIGHT_REVERSE. `0x2dd50` mirrors X when it is 1, or 2 with a reversed device direction. It only negates X (in `0x2b808`); it does not activate the bed region (corrected 2026-11-28) |
+| 0x0143 | `FUN_0002d068` | `+0x5b8` | u8 | DEVICE_DIRECTION (our reverse-read answer); feeds the 0x0122 auto mode |
 | 0x0156 | `FUN_0001fbf8` | — | — | **SLEEP_REPORT_ENABLE — logger only, NO-OP**. Prints current flash params; does not write any config field. |
 | 0x0168 | `FUN_0002b228` | `+0xb94` | u8 | SLEEP_MOUNT_POSITION (0-3 clamped) |
 | 0x0169 | `FUN_00029f48` | `+0xb98` | u32 | SLEEP_ZONE_SIZE packed `(width_cm<<16)\|length_cm` |
@@ -948,7 +948,8 @@ long static/sleep timers:
 
 ```
 stateParam 2 50 50 900 50 9000
-# static2free=900 frames (~45s)  sleep2free=9000 frames (~7.5 min)
+# static2free=900 frames (~63 s)  sleep2free=9000 frames (~10.5 min)
+# FW3's frame period is 70 ms (`frameCfg 0 2 48 0 70.00`, fw3_mss 0x3033c).
 ```
 
 So the correct sleep-mode entry is: cycle Operating Mode to Sleep Monitoring
@@ -992,6 +993,117 @@ The exact `Vital_Signs_With_People_Tracking` source is TI-proprietary (binary-
 only distribution), but we now have enough cross-reference to understand the
 algorithm fully.
 
+### 2026-11-28 re-review: corrections and new findings
+
+Two independent passes, one over the ESP32 app and one over the three radar
+images, at real load addresses. CONFIRMED means read in the code.
+
+**Fixed in the component (2026-11-28):**
+- **0x0122 LEFT_RIGHT_REVERSE values** (CONFIRMED, FW1 `0x279e8`, FW3 `0x2dd50`):
+  0 = off, 1 = always mirror, 2 = mirror only when 0x0143 is 4 or 7. The
+  component sent 2 for `true`.
+- **People counts** (CONFIRMED):
+  - 0x0155 counts zone entries per ~30 min, not occupancy.
+  - 0x0165 and 0x0175 are 60 s window peaks, sent on change.
+  - 0x0164 is the live total.
+  - The component now takes the total from 0x0164 and per-zone counts from
+    the 0x0117 zone bytes. It no longer infers zone presence from 0x0175 and
+    no longer enables 0x0158.
+- **Empty room** (LIKELY):
+  - FW1 `FUN_00012ff4` sends no 0x0117 when the count is 0. The only empty
+    frame comes from `FUN_00027c84` (Reset Absence, deleting the last false
+    target, one GTrack free path). The component now clears the target list
+    on 0x0104 = 0.
+  - Stock doesn't clear a fall on presence-off, and now the component
+    doesn't either.
+- **Sleep-mode watchdog** (CONFIRMED): FW3 sends 0x0102 every 15 frames at
+  the top of its per-frame function (`0x6d66`–`0x6d7c`) whatever the bed
+  state, so the watchdog now runs in Sleep Monitoring too.
+- **Orientation debounce** (CONFIRMED, stock `acc_data_deal` `0x400e85a8`): an
+  invalid reading holds the last orientation for up to 30 samples, and any
+  valid one resets the count. The component never reset it after a long
+  invalid spell.
+
+**Open (need a device test before changing behaviour):**
+- **Fall mode (FW2) shifts rows by 5 m** (CONFIRMED in code, meaning LIKELY):
+  - `FUN_0000420c` adds 5.0 to each target's y before the zone lookup
+    (`FUN_00009048` / `FUN_0001c838`) and the blind-zone test (`FUN_0001ad0c`),
+    then subtracts it.
+  - So in mode 8, grid row r covers y = r/2 − 5 m: a ceiling mount centred on
+    the sensor. 0x0117 y can be negative there (`FUN_0000ce64`).
+  - With a corner value in 0x0170 the valid area shrinks to y < 2 m.
+  - Effect: zones, `falldown_blind_zone` and the card are 10 rows off in fall
+    mode.
+- **FW3 0x0171 looks inverted** (LIKELY): `FUN_00006d2c` forces the flag to 1
+  when the target count is 0, so 1 probably means "out".
+- **FW3 has no presence/motion/temperature reports** (CONFIRMED): FW3 sends
+  0x0104, 0x0103 and 0x0128 only in reply to a READ (`FUN_0002c960` and
+  `FUN_0001f9e8`, reached only from READ handler `FUN_00011180`). Sleep-mode
+  presence has to come from 0x0167 / 0x0171.
+- **FW3 0x0113 (Reset Absence)** (CONFIRMED): `FUN_0002fc60` mutes reports for
+  200 frames, saves flash, then soft-restarts the radar (`FUN_0002b8a8`).
+- **Radar OTA trigger** (CONFIRMED): stock `OtaTrigger_Write_0127` (0x400e6e8c)
+  is a three-step handshake:
+  1. Send 0x0127 every 3 s, up to 3 times (`FUN_400e6f04`).
+  2. Wait for its ACK with status 0 (`FUN_400e6cc4`).
+  3. Start XMODEM and pulse NRESET for 10 ms (`FUN_400e7694`).
+
+  FW1's handler (`FUN_0001dd18`) only writes boot-parameter bytes 1 and 5 =
+  1; the radar doesn't restart by itself. The component sends the trigger
+  once and never pulses reset before waiting for 'C'.
+- **Stock does send a startup burst** (CONFIRMED): `after_radar_ready_poll`
+  (0x400e62b0), once per ESP boot, writes 17 parameters through the cloud
+  write dispatcher, then the grids, zones (0x0114/0x0151), 0x0152/0x0153 per
+  zone and 0x0202. This undercuts the reason for `emulate_stock`; Sleep
+  Monitoring should be re-tested without it.
+- **Stock watchdog** (CONFIRMED): `FUN_400e6078` resets the radar when no
+  0x0102 arrived in a 5 s tick, in every mode.
+- **Stock turns location reports off after 150 s** (CONFIRMED): the 0x0112
+  writer `FUN_400e4e7c` arms a timer (`FUN_400df9e8` → `FUN_400de978`
+  writes FALSE), so tracking only runs while the app is watching.
+- **Work mode 5 looks like a ceiling-mount mode** (LIKELY):
+  `lazy_read_and_publish_state` (0x400e5c50) flags mode 3 on a face-down unit
+  and mode 5 on anything else.
+- **0x0152 zone type** (CONFIRMED): stock sends `(zone<<8)|index` into a
+  40-entry string table at 0x3f40afa0. The component doesn't send it.
+
+**Radar boot and persistence** (CONFIRMED):
+- **Boot** (`FUN_0000a500`):
+  - The radar loads its RX phase calibration and pushes sensitivity to the
+    DSS.
+  - It sends one reverse read each for 0x0120 and 0x0143, then starts. It
+    needs nothing from the ESP to report.
+  - 0x0143 is asked again every 240 frames (450 in FW3). 0x0120 is never
+    asked again, so tilt compensation stays 0 if that first read goes
+    unanswered.
+- **Persistence:**
+  - Every config handler compares the new value with the stored one, and
+    only saves on a change, 30 frames later. The whole 3000-byte block goes to
+    QSPI 0x31000 (`FUN_00021310`), and grids have their own save flags.
+  - So re-sending identical values each boot writes no flash.
+  - 0x0112 is saved with the block.
+- **Frame periods:**
+  - FW3: 70 ms, CONFIRMED.
+  - FW1: 150 ms, LIKELY (from a `frameCfg` string and the 0.15 s dwell
+    factor).
+
+**FW3 GTrack** (CONFIRMED, corrects the section above):
+- GTrack runs on the MSS (`src/gtrack_module.c` at fw3_mss 0x298ac;
+  allocation `FUN_00008f9c`), not the DSS.
+- **Allocation gate:** only non-zero-Doppler points count. A track needs:
+  - at least pointsThre points (≥, not >);
+  - |centroid Doppler| ≥ 0.1 m/s;
+  - SNR above snrThre × (6/r)⁴, i.e. scaled with range.
+- **Tracking box:** x ±2 m, y 0–3 m (`boundaryBox -2 2 0 3 -3 3`).
+
+**0x0117 fields** (CONFIRMED unless marked):
+- Byte 0 is the GTrack slot UID (0–9). Slots are reused between people, so
+  it is not the TID.
+- Bytes 9–10 are the allocation SNR sum ÷ 196608 (LIKELY).
+- Byte 12 is 2 for every track unless 0x0157 = 1, because the classifier
+  only runs then (`FUN_00029854`). The card only shows posture when posture
+  reports are on.
+
 ### Priority 4: 0x03xx Attribute Range
 
 Commented-out code references three attributes in the 0x03xx range:
@@ -1001,7 +1113,19 @@ Commented-out code references three attributes in the 0x03xx range:
 // enqueue_read_((AttrId) 0x305); // Read radar calibration result
 ```
 
-These appear to be radar system information attributes.
+These are production-test commands. **Never read them on a working unit.**
+FW1 handlers `FUN_00025d14`, `FUN_000269ec` and `FUN_0001ea40` (the same in
+FW3) set cfg+0x587 = 1. The frame loop then stops sending the 0x0102
+heartbeat and the 0x0128 temperature. 0x0306 (`FUN_0001e484`) also sets test
+mode 2 and forces sensitivity 3 on the DSS. cfg+0x587 sits in the config
+block that is saved to flash, so the test mode may survive a reboot
+(SPECULATIVE).
+
+0x0307 is the radar's **factory reset**: FW1 `FUN_00013424` erases the
+config sectors 0x31000–0x35000 and sets the boot parameters to mode 3 with
+sleep disabled. Stock sends it as BOOL 1 from its factory-reset path
+(`FUN_400dc468` → `HandleWrite_0307_Gated` 0x400e6244), which is most likely
+triggered by 10 button presses.
 
 ## Ghidra Analysis Tips
 

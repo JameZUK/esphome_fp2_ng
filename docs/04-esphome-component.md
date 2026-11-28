@@ -73,7 +73,7 @@ Commands are queued in a `std::deque<FP2Command>` and sent sequentially:
 |------------|-------------|-------|-------------|
 | `global_zone.presence` | binary_sensor | occupancy | Overall presence (SubID 0x0104: 0=empty, non-zero=occupied) |
 | `global_zone.motion` | binary_sensor | motion | Overall motion (SubID 0x0103: even=active, odd=inactive) |
-| `people_count` | sensor | measurement | Total person count (from SubID 0x0165) |
+| `people_count` | sensor | measurement | Live total person count (SubID 0x0164) |
 | `fall_detection` | binary_sensor | — | Fall event (SubID 0x0121) — see note below |
 | `sleep_state` | text_sensor | — | Sleep state: none/awake/light/deep (SubID 0x0161) |
 | `sleep_presence` | binary_sensor | occupancy | Sleep zone presence (SubID 0x0167) |
@@ -99,7 +99,7 @@ Commands are queued in a `std::deque<FP2Command>` and sent sequentially:
 |------------|-------------|-------|-------------|
 | `presence` | binary_sensor | occupancy | Zone presence (inferred from motion and people count) |
 | `motion` | binary_sensor | motion | Zone motion (SubID 0x0115: even=active, odd=inactive) |
-| `zone_people_count` | sensor | measurement | Native per-zone count (SubID 0x0175) |
+| `zone_people_count` | sensor | measurement | People in the zone now, from the radar's zone ID in each 0x0117 target record |
 | `posture` | text_sensor | — | Per-zone posture: none/standing/sitting/lying (SubID 0x0154) |
 | `zone_map_sensor` | text_sensor | diagnostic | Zone grid as hex string |
 
@@ -149,9 +149,18 @@ version of this note said otherwise.
 
 ## Per-Zone People Counting
 
-Zone people counting uses the radar's native per-zone count reports
-(SubID 0x0175). The radar internally counts people in each configured zone
-and sends periodic REPORT frames with `[zone_id, count]`.
+Each 0x0117 target record carries the zone the radar placed that person in
+(byte 13). The component counts the records per zone and publishes a zone's
+count when it changes. When global presence goes off it sets every count to
+0, because the radar sends no 0x0117 for an empty room.
+
+The radar's own count reports aren't live, so they're only logged:
+- 0x0175 is the most people seen in each zone over the last ~60 s, sent when
+  it changes.
+- 0x0155 counts zone entries over ~30 min.
+
+Before 2026-11-28 the component used them, so a zone count could stay up for
+a minute after the zone emptied, and was overwritten every ~30 min.
 
 ### Location Reporting and People Counting
 
@@ -167,8 +176,7 @@ entity that uses it is configured:
 
 | Entities configured | SubIDs set TRUE | Reports switched on |
 |---------------------|-----------------|---------------------|
-| Any zone `zone_people_count` | 0x0158 and 0x0162 | 0x0155, 0x0175 |
-| `people_count` | 0x0162 | 0x0164, 0x0165 |
+| `people_count` | 0x0162 | 0x0164 (live total; 0x0165 and 0x0175 are also switched on, but only logged) |
 | Any zone `posture` | 0x0157 | 0x0154 |
 
 0x0163 (AI target type) stays off, because it forces presence sensitivity
@@ -280,8 +288,8 @@ stateParam 2 50 50 900 50 9000
 ```
 
 **Once a track IS allocated**, it persists for a long time without needing
-re-detection: `static2free=900` frames (~45s at 20Hz) for static targets and
-`sleep2free=9000` frames (~7.5 min) for sleep-state targets. The Kalman filter
+re-detection: `static2free=900` frames (~63 s at FW3's 70 ms frame) for static
+targets and `sleep2free=9000` frames (~10.5 min) for sleep-state targets. The Kalman filter
 updates from subsequent low-velocity points and maintains the track through
 breathing micro-motion.
 
@@ -736,6 +744,7 @@ Behaviour:
 | Option | Type | Effect |
 |--------|------|--------|
 | `fall_detection_sensitivity` | int 0–3 | FALL_SENSITIVITY (0x0123). Unset keeps the component default (1) |
+| `left_right_reverse` | bool, default `false` | Mirror the map left-to-right (LEFT_RIGHT_REVERSE 0x0122 = 1). Before 2026-11-28 `true` sent 2, which the radar only applies when the unit is mounted upside down |
 | `disable_extended_reports` | bool, default `false` | Send the posture/people-count report-enables (0x0157/0x0158/0x0162) as FALSE regardless of which entities exist (see *Location Reporting and People Counting*) |
 | `reset_absence` | button | Writes RESET_ABSENT_STATUS (0x0113) = true: forces the radar's presence state to "empty" |
 | `delete_false_targets` | button | Writes 0x0160 for track IDs 0–9, deleting every current track; real people are re-acquired within a few frames |
@@ -747,10 +756,9 @@ Behaviour:
 **Radar watchdog:** if the radar sends no frame at all for 60 s, the
 component resets it and re-runs init. After three resets without a
 response it reports `Lost` and retries every 10 minutes. Without a
-`radar_reset_pin` it only reports `Lost`. The watchdog is **off in Sleep
-Monitoring**, because FW3 goes quiet with an empty bed and it isn't
-confirmed that its heartbeat keeps running. It is also off while the telnet
-bridge is in raw mode.
+`radar_reset_pin` it only reports `Lost`. It runs in every mode: FW3 keeps
+sending its heartbeat (every 15 frames, about 1 s) with an empty bed. It is
+off while the telnet bridge is in raw mode.
 
 **UART buffer:** at 890 kbaud the radar streams target frames at 10–20 Hz.
 Set `rx_buffer_size: 2048` on the `uart:` block (the examples do) so a busy

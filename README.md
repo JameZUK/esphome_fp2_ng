@@ -22,7 +22,7 @@ Forked from [hansihe/esphome_fp2](https://github.com/hansihe/esphome_fp2).
 
 Replaces the stock ESP32 firmware on the Aqara FP2 with ESPHome, while keeping the TI IWR6843AOP radar firmware intact. This gives you **local-only** access to data that Aqara normally locks behind HomeKit and their cloud:
 
-- **Per-zone people counting** — native radar counting (SubID 0x0175), not position approximation
+- **Per-zone people counting** from the radar's own zone assignment of each tracked person (0x0117), live
 - **Global people count** — total detected persons
 - **Fall detection** — binary sensor on SubID 0x0121 (fires only on ballistic upright→horizontal transitions, not calm lying down)
 - **Posture tracking** — per-zone standing/sitting/lying detection
@@ -62,7 +62,7 @@ See [docs/06-changelog.md](docs/06-changelog.md) for the original changelog.
 **New features:**
 - `emulate_stock: true` YAML flag — skip the driver's init burst in Sleep Monitoring mode so FW3 GTrack can allocate a track
 - Global people count sensor
-- Per-zone native people counting (SubID 0x0175)
+- Per-zone live people counting (from the zone byte of each 0x0117 target record)
 - Per-zone posture tracking (standing/sitting/lying)
 - Fall detection via SubID 0x0121 (FW2, Fall Detection / Fall + Positioning modes)
 - Sleep monitoring: state, presence, heart rate, respiration, derived heart rate deviation
@@ -623,7 +623,7 @@ The full sequence to get HR / BR / HR-variability flowing:
 2. Flash the firmware (OTA is fine).
 3. In HA, set **Operating Mode → Zone Detection**. Wait ~15 s for the radar to flash-save and restart in FW1.
 4. Set **Operating Mode → Sleep Monitoring**. Wait ~15 s for the flash-save + FW3 boot. `radar_state` will transition Booting → Ready → Sleep.
-5. **Walk over to the bed and climb in with deliberate motion.** GTrack requires centroid radial velocity > 0.1 m/s to allocate a track. A person who just lies still from a distance will not be tracked. Once allocated, `stateParam sleep2free=9000` keeps the track alive for ~7.5 min of stillness, so you can sleep normally after initial entry.
+5. **Walk over to the bed and climb in with deliberate motion.** GTrack requires centroid radial velocity > 0.1 m/s to allocate a track. A person who just lies still from a distance will not be tracked. Once allocated, `stateParam sleep2free=9000` keeps the track alive for ~10.5 min of stillness, so you can sleep normally after initial entry.
 6. Within ~6-12 s of track allocation, the `heart_rate` and `respiration_rate` sensors start publishing; `heart_rate_deviation` becomes available after 2+ HR samples (~12 s).
 
 Vitals arrive on SubID `0x0159` (the primary FW3 vitals channel, ungated once a track exists — decoded from `vitals_hr_br_emitter @ 0x00006c84` in `fp2_radar_vitalsigns.bin`). The driver's old `0x0117` 100×-scaled path is retained as diagnostic-only logging because stock FW3 rarely fires it (it additionally gates on a frame counter + target_count + location_report_enable).

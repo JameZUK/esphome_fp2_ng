@@ -2,6 +2,50 @@
 
 Changes from the upstream [hansihe/esphome_fp2](https://github.com/hansihe/esphome_fp2).
 
+## 2026-11-28 (late night): fixes from the firmware re-review
+
+A second, independent pass over the stock ESP32 app and all three radar
+images found these bugs. Details and addresses are in docs/07, "2026-11-28
+re-review".
+
+- **`left_right_reverse: true` now mirrors.** It sent 2, which FW1/FW3 apply
+  only when the unit is mounted upside down. It now sends 1.
+- **People counts are live.**
+  - `people_count` comes only from 0x0164. 0x0165, a 60 s peak, used to make
+    it flip.
+  - `zone_people_count` comes from the zone byte of each 0x0117 target
+    record. Before, the 60 s peak 0x0175 set it and also switched zone
+    presence back on after the zone emptied, and 0x0155 overwrote it every
+    ~30 min with a count of zone entries.
+  - 0x0158 is no longer enabled.
+- **The map clears when the room empties.** FW1 sends no 0x0117 frame for an
+  empty room, so the last people stayed on the card. Presence-off now
+  publishes an empty target list.
+- **A fall alarm is no longer cleared by presence-off.** Someone lying still
+  after a fall can drop out of presence. Stock only clears it on 0x0121.
+- **The radar watchdog runs in Sleep Monitoring too.** FW3's heartbeat keeps
+  running with an empty bed.
+- **Orientation debounce:** a long run of invalid readings no longer
+  disables the 30-sample hold for good.
+- **Learned entrances:** the radar's self-learned entrance grid (0x0109) is
+  shown on the card while no entrances are drawn, and no longer logged as
+  "Unhandled report".
+- **Docs corrected:**
+  - UART pins (TX GPIO19, RX GPIO18) and the OPT3001 mode;
+  - FW3 timers (70 ms frames, so static2free ≈ 63 s and sleep2free ≈ 10.5 min);
+  - FW3's 0x0117 carries no HR/BR;
+  - the meaning of the ACK status byte;
+  - 0x0122, 0x0124 (soft reset), 0x0163 (pet filter), 0x0178 (FW2 measures
+    ceiling height) and 0x0307 (factory reset);
+  - a warning never to read 0x0302–0x0306 (production-test mode).
+
+**Still open (need device tests):**
+- Fall mode's 5 m row offset (zones are 10 rows off in mode 8).
+- FW3's 0x0171 looks inverted.
+- The radar OTA trigger handshake (wait for the 0x0127 ACK, then pulse reset).
+- Re-test Sleep Monitoring without `emulate_stock`.
+- Gate lux sampling on the status LED.
+
 ## 2026-11-28 (night): Lovelace card v2 and drawing the map from Home Assistant
 
 **Card, rewritten:**

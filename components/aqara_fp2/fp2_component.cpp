@@ -743,8 +743,11 @@ void FP2Component::check_initialization_() {
     // Grids + zones below always run regardless.
     if (!(emulate_stock_ && sleep_mode_active_)) {
     enqueue_command_(OpCode::WRITE, AttrId::MONITOR_MODE, (uint8_t) 0);
+    // 0x0122: 0 = off, 1 = always mirror X, 2 = mirror only when the device
+    // direction (0x0143) is SIDE_REV (4) or DOWN_TILT_REV (7). FW1 FUN_000279e8
+    // / FW3 FUN_0002dd50. Sending 2 did nothing on a normal SIDE mount.
     enqueue_command_(OpCode::WRITE, AttrId::LEFT_RIGHT_REVERSE,
-                     (uint8_t)(left_right_reverse_ ? 2 : 0));
+                     (uint8_t)(left_right_reverse_ ? 1 : 0));
     enqueue_command_(OpCode::WRITE, AttrId::PRESENCE_DETECT_SENSITIVITY, global_presence_sensitivity_);
     enqueue_command_(OpCode::WRITE, AttrId::CLOSING_SETTING, (uint8_t) 1);
     enqueue_command_(OpCode::WRITE, AttrId::ZONE_CLOSE_AWAY_ENABLE, (uint16_t) 0x0001);
@@ -762,17 +765,21 @@ void FP2Component::check_initialization_() {
     // d7e8c9a saw 0x0103/0x0104 go silent with all four TRUE; 0x0163 (the
     // sensitivity override) is the likely cause, and it stays FALSE.
     // disable_extended_reports: true restores the all-FALSE behaviour.
-    bool want_posture = false, want_zone_counts = false;
+    // Zone people counts come from byte 13 (zone ID) of the 0x0117 records,
+    // which need no enable. 0x0158 only adds 0x0155 (zone visits/dwell per
+    // ~30 min) and 0x0166 (new tracks): neither is a live count, so it stays
+    // off. 0x0162 enables 0x0164 (live total) plus the 60 s peaks
+    // 0x0165/0x0175, which are logged only.
+    bool want_posture = false;
     for (auto *z : zones_) {
       want_posture |= z->posture_sensor != nullptr;
-      want_zone_counts |= z->zone_people_count_sensor != nullptr;
     }
     bool want_totals = people_count_sensor_ != nullptr;
     if (disable_extended_reports_) {
-      want_posture = want_zone_counts = want_totals = false;
+      want_posture = want_totals = false;
     }
-    enqueue_command_(OpCode::WRITE, AttrId::PEOPLE_COUNT_REPORT_ENABLE, want_zone_counts);            // BOOL
-    enqueue_command_(OpCode::WRITE, AttrId::PEOPLE_NUMBER_ENABLE, want_totals || want_zone_counts);  // BOOL
+    enqueue_command_(OpCode::WRITE, AttrId::PEOPLE_COUNT_REPORT_ENABLE, false);         // BOOL
+    enqueue_command_(OpCode::WRITE, AttrId::PEOPLE_NUMBER_ENABLE, want_totals);        // BOOL
     enqueue_command_(OpCode::WRITE, AttrId::TARGET_TYPE_ENABLE, false);                              // BOOL
     enqueue_command_(OpCode::WRITE, AttrId::POSTURE_REPORT_ENABLE, want_posture);                    // BOOL
     // SLEEP_REPORT_ENABLE isn't part of init; set_operating_mode() sends it.
@@ -1519,13 +1526,15 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
                 if (people_count_sensor_ != nullptr) {
                     people_count_sensor_->publish_state(0);
                 }
-                // Clear fall detection
-                if (fall_detection_sensor_ != nullptr) {
-                    fall_detection_sensor_->publish_state(false);
+                // FW1 sends no 0x0117 frame once the count is 0, so the last
+                // target list would stay on the map: clear it here.
+                track_zone_.fill(0);
+                if (location_reporting_active_ && target_tracking_sensor_ != nullptr) {
+                    target_tracking_sensor_->publish_state(EMPTY_TARGET_FRAME);
                 }
-                if (fall_overtime_sensor_ != nullptr) {
-                    fall_overtime_sensor_->publish_state(false);
-                }
+                // A fall alarm is NOT cleared here: someone lying still after
+                // a fall can drop out of presence. Stock only clears it on a
+                // 0x0121 report.
                 // Clear sleep-related sensors
                 if (sleep_state_sensor_ != nullptr) {
                     sleep_state_sensor_->publish_state("none");
@@ -1553,10 +1562,9 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
                 | ((uint32_t) payload[4]) << 16
                 | ((uint32_t) payload[5]) << 8
                 | ((uint32_t) payload[6]);
-            ESP_LOGI(TAG, "Received ontime people number report: %u", count);
-            if (people_count_sensor_ != nullptr) {
-                people_count_sensor_->publish_state((float) count);
-            }
+            // The most people seen in the last ~60 s (FW1 keeps a 400-frame
+            // window peak), sent on change. Not a live count: 0x0164 is.
+            ESP_LOGD(TAG, "People peak over the last minute (0x0165): %u", (unsigned) count);
         }
         break;
 
@@ -1566,8 +1574,9 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
                 | ((uint32_t) payload[4]) << 16
                 | ((uint32_t) payload[5]) << 8
                 | ((uint32_t) payload[6]);
-            ESP_LOGD(TAG, "Received realtime people report: %u", count);
-            // Use same sensor as ontime — realtime is more frequent
+            ESP_LOGD(TAG, "Received realtime people report: %u", (unsigned) count);
+            // Live total (FW1 FUN_000253c0, sent on change at most every 8
+            // frames while 0x0112 is on). The only source for people_count.
             if (people_count_sensor_ != nullptr) {
                 people_count_sensor_->publish_state((float) count);
             }
@@ -1585,25 +1594,12 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
         break;
 
     case AttrId::ZONE_PEOPLE_NUMBER:
-        // Native per-zone people count from radar
+        // Per-zone peak over the last ~60 s (FW1 FUN_0001f408 sends it on
+        // change), not a live count: it stays up for a minute after a zone
+        // empties. Zone counts come from the 0x0117 zone bytes instead, and
+        // zone presence only from 0x0142.
         if (payload.size() >= 5 && payload[2] == 0x01) {
-            uint8_t zone_id = payload[3];
-            uint8_t count = payload[4];
-            if (zone_id == 0) break;  // Zone 0 is invalid
-            ESP_LOGD(TAG, "Zone People Number: Zone %d = %u", zone_id, count);
-            for (auto &z : zones_) {
-                if (z->id == zone_id) {
-                    if (z->zone_people_count_sensor != nullptr) {
-                        float current = z->zone_people_count_sensor->get_raw_state();
-                        if (std::isnan(current) || (int)current != count) {
-                            z->zone_people_count_sensor->publish_state((float)count);
-                        }
-                    }
-                    // Infer presence from people count — 0x0142 may not fire on boot
-                    z->publish_presence(count > 0);
-                    break;
-                }
-            }
+            ESP_LOGD(TAG, "Zone %u people peak over the last minute (0x0175): %u", payload[3], payload[4]);
         }
         break;
 
@@ -1649,21 +1645,12 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
                                       ((uint32_t)payload[10] << 8) |
                                       ((uint32_t)payload[11]);
 
-                ESP_LOGD(TAG, "People counting (0x0155): zone=%u people=%u dwell=%u",
-                         zone_id, people_count, dwell_time);
-
-                // Update per-zone people count if zone matches
-                if (zone_id > 0) {
-                    for (auto &z : zones_) {
-                        if (z->id == zone_id && z->zone_people_count_sensor != nullptr) {
-                            float current = z->zone_people_count_sensor->get_raw_state();
-                            if (std::isnan(current) || (int)current != people_count) {
-                                z->zone_people_count_sensor->publish_state((float)people_count);
-                            }
-                            break;
-                        }
-                    }
-                }
+                // Not an occupancy count: FW1 FUN_0001670c adds 1 each time a
+                // track enters the zone, and FUN_000156cc reports and zeroes
+                // the counters about every 30 min. Logged only (and 0x0158,
+                // which enables it, is no longer sent).
+                ESP_LOGD(TAG, "Zone %u: %u entries, %u dwell frames x0.15 since the last report (0x0155)",
+                         zone_id, people_count, (unsigned) dwell_time);
             }
         }
         break;
@@ -1936,6 +1923,18 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
         }
         break;
 
+    case AttrId::ENTRY_EXIT_MAP:
+        // With no user exit grid, FW1 learns entrances by itself
+        // (FUN_0000ce58 / FUN_00017a2c) and pushes them as a 0x0109 BLOB2(40).
+        // Keep it for the card. Writing it back would mark it user-set on the
+        // radar and stop the learning, so it isn't.
+        if (payload.size() >= 45 && payload[2] == 0x06 && ((payload[3] << 8) | payload[4]) == 40) {
+            std::copy(payload.begin() + 5, payload.begin() + 45, learned_exit_grid_.begin());
+            has_learned_exit_grid_ = true;
+            ESP_LOGI(TAG, "Radar learned an entrance grid (0x0109)");
+        }
+        break;
+
     case AttrId::INTERFERENCE_AUTO_SET:
         // Auto-calibration result: interference grid (BLOB2, 40 bytes)
         if (payload.size() >= 5 && payload[2] == 0x06) {
@@ -2023,17 +2022,29 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
 
   // Remember which zone the radar placed each track in (byte 13 of each
   // 14-byte target record). 0x0154 posture reports are keyed by track ID, so
-  // this is how they get attributed to a zone.
+  // this is how they get attributed to a zone. The same bytes give the live
+  // per-zone people counts (0x0175 is a 60 s peak, 0x0155 a visit count).
   {
     track_zone_.fill(0);
+    std::array<uint8_t, 31> per_zone{};
     uint8_t n = payload.size() > 5 ? payload[5] : 0;
     for (int i = 0; i < n; i++) {
       size_t off = 6 + (size_t) i * 14;
       if (off + 14 > payload.size())
         break;
       uint8_t tid = payload[off];
+      uint8_t zid = payload[off + 13];
       if (tid < track_zone_.size())
-        track_zone_[tid] = payload[off + 13];
+        track_zone_[tid] = zid;
+      if (zid > 0 && zid < per_zone.size())
+        per_zone[zid]++;
+    }
+    for (auto *z : zones_) {
+      if (z->zone_people_count_sensor == nullptr || z->id >= per_zone.size())
+        continue;
+      float current = z->zone_people_count_sensor->get_raw_state();
+      if (std::isnan(current) || (int) current != per_zone[z->id])
+        z->zone_people_count_sensor->publish_state((float) per_zone[z->id]);
     }
   }
 
@@ -2058,63 +2069,16 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
                        payload.begin() + offset,
                        payload.begin() + offset + 14);
   }
-
-  // Throttle publishes to avoid flooding HA (radar streams at 10-20Hz)
+  // Throttle publishes to avoid flooding HA (radar streams at 10-20Hz). A
+  // count-0 frame (FW2 on leave, Reset Absence) goes out at once.
   uint32_t now = millis();
   if (this->target_tracking_sensor_ != nullptr &&
-      (now - last_target_publish_millis_ >= target_tracking_interval_ms_)) {
+      (count == 0 || now - last_target_publish_millis_ >= target_tracking_interval_ms_)) {
     std::string base64_str = base64_encode_(binary_data);
     this->target_tracking_sensor_->publish_state(base64_str);
     last_target_publish_millis_ = now;
   }
 
-  // Position-based zone people counting is available as a fallback but
-  // normally disabled — native radar reports (SubID 0x0175) are preferred.
-  // update_zone_people_counts_(payload, count);
-}
-
-bool FP2Component::is_target_in_zone_(int16_t raw_x, int16_t raw_y, const GridMap &grid) {
-  // Same lookup the radar uses (FW1 FUN_0001e494): x/y are in cm and cells
-  // are 0.5 m, so col = floor(2 * (4 - x_m)) and row = floor(2 * y_m), in
-  // radar grid coordinates (the zone grid is stored that way).
-  float fx = (400.0f - (float) raw_x) / 50.0f;
-  float fy = (float) raw_y / 50.0f;
-  if (fx < 0.0f || fy < 0.0f) return false;
-
-  int col = (int) fx;
-  int row = (int) fy;
-
-  if (col < 0 || col > 15 || row < 0 || row > 19) return false;
-
-  // Each row is 2 bytes big-endian, bit 15 = col 0
-  uint16_t row_val = (grid[row * 2] << 8) | grid[row * 2 + 1];
-  return (row_val & (1 << (15 - col))) != 0;
-}
-
-void FP2Component::update_zone_people_counts_(const std::vector<uint8_t> &payload, uint8_t count) {
-  for (auto &zone : zones_) {
-    if (zone->zone_people_count_sensor == nullptr) continue;
-
-    int zone_count = 0;
-    for (int i = 0; i < count; i++) {
-      int offset = 6 + (i * 14);
-      if (offset + 14 > (int)payload.size()) break;
-
-      // Target: id(1), x(2 BE), y(2 BE), z(2), velocity(2), snr(2), classifier(1), posture(1), active(1)
-      int16_t x = (int16_t)((payload[offset + 1] << 8) | payload[offset + 2]);
-      int16_t y = (int16_t)((payload[offset + 3] << 8) | payload[offset + 4]);
-
-      if (is_target_in_zone_(x, y, zone->grid)) {
-        zone_count++;
-      }
-    }
-
-    // Only publish on change to avoid flooding HA at 10-20Hz
-    float current = zone->zone_people_count_sensor->get_raw_state();
-    if (std::isnan(current) || (int)current != zone_count) {
-      zone->zone_people_count_sensor->publish_state((float)zone_count);
-    }
-  }
 }
 
 void FP2Component::handle_temperature_report_(const std::vector<uint8_t> &payload) {
@@ -2460,6 +2424,7 @@ void FP2Component::json_get_map_data(JsonObject root) {
     root[KEYS[i]] = grid_to_hex_card_format(layer_has_(layer) ? layer_grid_(layer) : GridMap{});
     overrides[NAMES[i]] = layer_state_[i].overridden;
   }
+  if (has_learned_exit_grid_) root["learned_exit_grid"] = grid_to_hex_card_format(learned_exit_grid_);
 
   JsonArray zones_array = root["zones"].to<JsonArray>();
   for (size_t i = 0; i < zones_.size(); i++) {
@@ -3277,9 +3242,10 @@ void FP2Component::reset_protocol_state_() {
 void FP2Component::check_radar_watchdog_() {
   static const uint32_t SILENCE_MS = 60000;
   static const uint32_t LOST_RETRY_MS = 600000;
-  // Not in Sleep Monitoring: FW3 goes quiet when the bed is empty, and it is
-  // not verified that its heartbeat keeps running then.
-  if (telnet_raw_mode_ || post_ota_reset_deadline_ != 0 || sleep_mode_active_)
+  // Runs in every mode: FW3 sends the 0x0102 heartbeat every 15 frames at
+  // the top of its per-frame function (fw3 0x6d66-0x6d7c), whether or not
+  // anyone is in bed, as FW1/FW2 do every 8/10 frames.
+  if (telnet_raw_mode_ || post_ota_reset_deadline_ != 0)
     return;
   uint32_t now = millis();
   if (last_radar_frame_millis_ == 0) {

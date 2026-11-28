@@ -604,9 +604,13 @@ class AqaraFP2Card extends HTMLElement {
       parts.push(sv("path", { class: `interference-x${dim("interference")}`, d: crossPath(c) }));
     }
     if (this._layers.exit || active === "exit") {
-      const c = this._layerCells("exit");
-      parts.push(sv("path", { class: `exit${dim("exit")}`, d: cellsPath(c) }));
-      parts.push(sv("path", { class: `exit-line${dim("exit")}`, d: outlinePath(c) }));
+      let c = this._layerCells("exit");
+      // With no entrances drawn, show the ones the radar learned by itself.
+      const learned = !editing && !countCells(c) && this._mapConfig?.learned_exit_grid;
+      if (learned) c = hexToCells(this._mapConfig.learned_exit_grid, this._off);
+      const extra = learned ? " learned" : dim("exit");
+      parts.push(sv("path", { class: `exit${extra}`, d: cellsPath(c) }));
+      parts.push(sv("path", { class: `exit-line${extra}`, d: outlinePath(c) }));
     }
     if (this._layers.zones || active === "zones") {
       zones.forEach((z, i) => {
@@ -1149,6 +1153,8 @@ const STYLES = `
   .interference-x { stroke: rgba(239,83,80,0.65); stroke-width: 0.05; stroke-linecap: round; }
   .exit { fill: rgba(76,175,80,0.16); }
   .exit-line { stroke: rgba(76,175,80,0.8); stroke-width: 0.06; fill: none; }
+  .exit.learned { fill: rgba(76,175,80,0.08); }
+  .exit-line.learned { stroke-dasharray: 0.15 0.12; stroke-opacity: 0.7; }
   .zone .zone-fill { fill: var(--zc); fill-opacity: 0.12; transition: fill-opacity .3s; }
   .zone .zone-line { stroke: var(--zc); stroke-width: 0.06; stroke-opacity: 0.6; fill: none; stroke-linecap: round; }
   .zone.occupied .zone-fill { fill-opacity: 0.3; }

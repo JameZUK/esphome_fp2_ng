@@ -5,10 +5,11 @@
 The ESP32 and TI IWR6843AOP radar communicate over UART using a custom
 Aqara-designed protocol. This is **not** TI's standard TLV frame format.
 
-- **ESP32 TX pin**: GPIO18
-- **ESP32 RX pin**: GPIO19
+- **ESP32 TX pin**: GPIO19
+- **ESP32 RX pin**: GPIO18
 - **Radar NRESET**: GPIO13
-- **Baud rate**: 890,000
+- **Baud rate**: 890,000 in the component. Stock configures UART2 at 921,600
+  (`FUN_400e77c0`); both work.
 
 ## Frame Format
 
@@ -83,7 +84,11 @@ Found at DROM address `3f40a6cc` in the stock firmware:
   The ACK's sequence number is the sequence number of the frame being
   acknowledged. The radar's decoder rejects payloads shorter than 4 bytes; the
   3-byte `[SubID][VOID]` ACK the component used to send was malformed.
-- All WRITE commands expect an ACK from the radar.
+- All WRITE commands expect an ACK from the radar. **The status byte is not
+  "accepted".** The radar sets it to 1 only when the handler returns non-zero:
+  a rejected 0x0111, a zone ID above 30, or a flash error. An unknown or
+  unsupported SubID (0x0134, for example) still gets status 0 (FW1 dispatcher
+  `0x97c0`, `FUN_00028f44`).
 - All REPORT frames (except heartbeat/`RADAR_SW_VERSION`) are ACKed by the
   ESP32, in every operating mode.
 - ACK, READ_REQUEST and READ_RESPONSE frames don't expect an ACK.
@@ -176,7 +181,7 @@ unaffected.
 | 0x0106 | CLOSING_SETTING | UINT8 | E→R | Y | Proximity (0=far, 1=med, 2=close). Stock range 0–2. Also sets the 0x0103 6/7 distance threshold |
 | 0x0111 | PRESENCE_DETECT_SENSITIVITY | UINT8 | E→R | Y | Sensitivity. Stock range 0–3; the component uses 1–3 |
 | 0x0113 | RESET_ABSENT_STATUS | BOOL | Both | Y | Forces the radar to declare the room empty: FW1 `FUN_00029180` (new `0x29228`) sets a flag that makes the next frame send 0x0103=1 and 0x0104=0. The radar also reports it back. Stock cloud writer `0x400e2ee8`; the component's **Reset Absence** button writes TRUE |
-| 0x0122 | LEFT_RIGHT_REVERSE | UINT8 | E→R | Y | L/R swap. Stock range 0–2 (cloud writer `0x400e2e50`); FW1 stores it at cfg+0x510 (`FUN_00024ccc`, new `0x24d74`). This is the only meaning of 0x0122: the component's old "FALL_DETECTION_STATE" alias and handler are gone |
+| 0x0122 | LEFT_RIGHT_REVERSE | UINT8 | E→R | Y | Mirror X. 0 = off, 1 = always, 2 = only when 0x0143 is SIDE_REV (4) or DOWN_TILT_REV (7) (FW1 `0x279e8`, FW3 `0x2dd50`). Stock range 0–2 (cloud writer `0x400e2e50`); FW1 stores it at cfg+0x510 (`FUN_00024ccc`, new `0x24d74`). The component sends 1 for `left_right_reverse: true` (it sent 2 before 2026-11-28, which did nothing on a normal mount) |
 | 0x0170 | WALL_CORNER_POS | UINT8 | E→R | Y | Mount: 1=wall, 2=left corner, 3=right corner (stock range 0–3). Sets the radar's valid X/Y area (see [Coordinate System](#coordinate-system)) |
 
 ### Grid Maps
@@ -184,7 +189,7 @@ unaffected.
 | SubID | Name | Type | Dir | Status | Description |
 |-------|------|------|-----|--------|-------------|
 | 0x0107 | EDGE_MAP | BLOB2 | E→R | Y | Detection boundary (40B grid). FW1 copies 40 bytes to cfg+0xa8 (`FUN_0001e54c`, new `0x1e5f4`) |
-| 0x0109 | ENTRY_EXIT_MAP | BLOB2 | E→R | Y | Enter/exit zones (40B grid, cfg+0xac, `FUN_0001ac80`, new `0x1ad28`) |
+| 0x0109 | ENTRY_EXIT_MAP | BLOB2 | E↔R | Y | Enter/exit zones (40B grid, cfg+0xac, `FUN_0001ac80`, new `0x1ad28`). Tracks are created and dropped preferentially in these cells, and tracks born there get zone 0 (`FUN_00004b4c`, `FUN_00014638`). With no user grid the radar **learns entrances itself** (`FUN_0000ce58` / `FUN_00017a2c`) and sends them as an opcode-4 0x0109 BLOB2(40); status byte cfg+0xbb4 is 'e' for user-set, 'f' for learned. An all-zero 0x0109 write is ignored unless the previous grid was user-set. The component shows the learned grid on the card and never writes it back |
 | 0x0110 | INTERFERENCE_MAP | BLOB2 | E→R | Y | Interference sources (40B grid, cfg+0xb0, `FUN_0001d960`, new `0x1da08`) |
 | 0x0114 | ZONE_MAP | BLOB2 | E→R | Y | Zone area `[ID(1) + grid(40)]`, ID 1–30 (FW1 `FUN_0000c968`, new `0xca10`). **ID 0 deletes every zone and also clears the edge, entry/exit, interference and fall blind-zone grids** |
 | 0x0151 | ZONE_SENSITIVITY | UINT16 | E→R | Y | Zone sensitivity `[ID<<8\|sens]` |
@@ -216,12 +221,12 @@ unaffected.
 
 | SubID | Name | Type | Dir | Status | Description |
 |-------|------|------|-----|--------|-------------|
-| 0x0155 | PEOPLE_COUNTING | BLOB2(7B) | R→E | Y | `[ZoneID:1][Count:2 BE][Dwell:4 BE]`, big-endian inside the BLOB2. Count is filled only when 0x0158=1; dwell (0.15 × frame count) only when 0x0172=1. Emitted (FW1 `FUN_00015624`, new `0x156cc`) only if 0x0158 or 0x0172 is enabled. **Dwell is not a fall indicator**: stock `radar_people_counting` (`0x400e04c4`) forwards it as dwell time |
-| 0x0158 | PEOPLE_COUNT_REPORT_ENABLE | BOOL | E→R | Y | Enables 0x0166 and the count field of 0x0155. See [Report-enable attributes](#report-enable-attributes-0x0157--0x0158--0x0162--0x0163) |
+| 0x0155 | PEOPLE_COUNTING | BLOB2(7B) | R→E | Y | `[ZoneID:1][Count:2 BE][Dwell:4 BE]`, big-endian inside the BLOB2. **Count is entries, not occupancy:** `FUN_0001670c` adds 1 each time a track enters the zone, and dwell adds 1 per person-frame. `FUN_000156cc` reports and then zeroes both, once per 12 000 frames (about 30 min, called from `0x8312`). Count is filled only when 0x0158=1; dwell (0.15 × frame count) only when 0x0172=1. **Dwell is not a fall indicator**: stock `radar_people_counting` (`0x400e04c4`) forwards it as dwell time. The component only logs it |
+| 0x0158 | PEOPLE_COUNT_REPORT_ENABLE | BOOL | E→R | Y | Enables 0x0166 (new tracks since the last report) and the count field of 0x0155. Neither is a live count; the component sends FALSE. See [Report-enable attributes](#report-enable-attributes-0x0157--0x0158--0x0162--0x0163) |
 | 0x0162 | PEOPLE_NUMBER_ENABLE | BOOL | E→R | Y | Enables 0x0164, 0x0165 and per-zone 0x0175 |
-| 0x0163 | TARGET_TYPE_ENABLE | BOOL | E→R | Y | "AI target type". TRUE forces PRESENCE_DETECT_SENSITIVITY to 3; FALSE restores it. The component always sends FALSE |
-| 0x0164 | REALTIME_PEOPLE | UINT32 | R→E | Y | Real-time total person count (FW1 `FUN_00025318`, new `0x253c0`). Needs 0x0162=1 |
-| 0x0165 | ONTIME_PEOPLE_NUMBER | UINT32 | R→E | Y | Periodic total person count, every 400 frames (FW1 `FUN_0001f360`, new `0x1f408`). Needs 0x0162=1 |
+| 0x0163 | TARGET_TYPE_ENABLE | BOOL | E→R | Y | Pet / non-human filter. When TRUE, 0x0117 byte 11 carries a classification, byte 12 becomes 0xFF, and `FUN_00020a98` drops non-human tracks before the presence, zone and count logic. In mode 3 it forces PRESENCE_DETECT_SENSITIVITY to 3, and a later 0x0111 other than 3 is ACKed with status 1 (`FUN_00022770`), so send 0x0163 before 0x0111. The component always sends FALSE |
+| 0x0164 | REALTIME_PEOPLE | UINT32 | R→E | Y | Live total person count (FW1 `FUN_00025318`, new `0x253c0`), sent on change at most every 8 frames while 0x0112=1. Needs 0x0162=1. The component's only source for `people_count` |
+| 0x0165 | ONTIME_PEOPLE_NUMBER | UINT32 | R→E | Y | The most people seen over the last 400 frames (~60 s; window peak `DAT_08028adc`), sent on change (FW1 `FUN_0001f360`, new `0x1f408`). Needs 0x0162=1. Not a live count; logged only |
 | 0x0166 | REALTIME_COUNT | UINT32 | R→E | Y | Real-time count (logged; FW1 `FUN_000252c0`, new `0x25368`). Needs 0x0158=1 |
 | **0x0175** | **ZONE_PEOPLE_NUMBER** | **UINT16** | **R→E** | **Y** | **`[zone_id<<8\|count]`, the radar's own per-zone people count (FW1 `FUN_0001f360`). Needs 0x0162=1** |
 
@@ -247,7 +252,7 @@ algorithm.
 | 0x0123 | FALL_SENSITIVITY | UINT8 | E→R | Y | Sensitivity, **clamped 0..3** by stock (`bltui a10, 0x4` in cloud writer `0x400e2db8`). Default 1 per upstream captured trace. |
 | 0x0179 | FALL_DELAY_TIME | UINT16 BE | E→R | Y | Delay before confirming fall. FW1 handler `0x00026200` (new `0x262a8`) decodes u16, stores to config+0x290; FW2 also handles it (`fp2_radar_dsp.bin` `FUN_0001d428`, new `0x1d4d0`). Stock **does** write it: cloud writer `cloud_fall_delay_time` `0x400e20e0`, ACK case in `0x400e1390` |
 | 0x0180 | FALLDOWN_BLIND_ZONE | BLOB2(40B) | E→R | Y | Exclusion-zone grid. FW1 handler `0x0001da24` (new `0x1dacc`) memcmp's 40 bytes at config+0x1c, memcpy's if changed; FW2 handler `FUN_000156e0` (new `0x15788`). Same grid encoding as 0x0107/0x0109/0x0110. Stock writes it too: `cloud_falldown_blind_zone` `0x400de6e0` |
-| 0x0124 | (unnamed) | any | — | N | Stock entry has no handler and no opcodes. The FW1 write dispatcher calls `FUN_00025d5c(1)` (new `0x25e04`) for it; purpose unknown |
+| 0x0124 | SOFT_RESET | any | E→R | N | **Radar soft reset.** FW1 `FUN_00025e04` ACKs, then writes 0xAD to 0xFFFFE11C (the same in FW2/FW3). Stock entry has no handler. Could replace the GPIO reset |
 | 0x0134 | FALL_OVERTIME_REPORT_PERIOD | UINT32 | E→R | DEAD | Stock **does** have it: registration entry dt=UINT32, cloud writer `cloud_fall_overtime_report_period` `0x400e2d2c`, radar handler `0x400e11ac`, ACK case in `0x400e1390`. But the radar rejects it: the FW1 write dispatcher sends it to the unknown-SubID error path (`FUN_00009718` → `0x9BFC: movw r2, #0x59f; b 0x9db0`; new `FUN_000097c0`, `0x9ca4`, `0x9e58`) and so does FW2 (`fp2_radar_dsp.bin` `FUN_000049ac`, new `0x4a54`). The YAML option stays a no-op |
 | 0x0135 | FALL_OVERTIME_DETECTION | UINT32 | R→E | N | Stock registers it as a UINT32 REPORT with a real handler, `radar_fall_overtime_det` `0x400df760`: it stores the value, ACKs, and forwards it to the cloud as resource `13.25.85` (a resource ID, not a version string). A `movw #0x135` search of the three MSS images found no emitter (the only hits are in BSS code), so it is PLAUSIBLY never sent; the component ignores it |
 | 0x0136 | — | — | — | — | Null entry in the stock table (no handler). Not a fall event |
@@ -316,7 +321,7 @@ re-tested.
 radial velocity > 0.1 m/s to create a track. A person lying still
 from outside the FOV won't be tracked. After WORK_MODE=9 the user
 must walk into bed with deliberate motion. Once allocated the track
-survives via `sleep2free=9000` frames (~7.5 min of stillness). Full
+survives via `sleep2free=9000` frames (~10.5 min of stillness at FW3's 70 ms frame). Full
 details in `docs/04-esphome-component.md`.
 
 | SubID | Name | Type | Dir | Status | Description |
@@ -327,10 +332,10 @@ details in `docs/04-esphome-component.md`.
 | 0x0167 | SLEEP_PRESENCE | UINT8 | R→E | Y | Sleep-zone presence bit (binary_sensor). |
 | 0x0168 | SLEEP_MOUNT_POSITION | UINT8 | E→R | Y | 0=centered; 1/2 shift bed region ±width/4 along X via FW3 `FUN_0002b760` (new `0x2b808`). Sent before WORK_MODE=9 in Sleep mode. |
 | 0x0169 | SLEEP_ZONE_SIZE | UINT32 | E→R | Y | Packed `(width_cm<<16) \| length_cm`. Stock cloud handler `FUN_400e247c` writes it as **UINT32** (dtype 0x02) and only when both halves are non-zero. The component now sends UINT32 everywhere. Its init burst used to send BLOB2: the radar decoder (FW3 `FUN_0001d834`, new `0x1d8dc`) then puts the blob length and a data pointer where the value should be, so the handler (`FUN_00029f48`, new `0x29ff0`) stored a garbage size and marked it for flash save |
-| 0x0171 | SLEEP_IN_OUT | UINT8 | R→E | Y | Sleep zone entry (1) / exit (0). Also updates `sleep_presence` on ON. |
+| 0x0171 | SLEEP_IN_OUT | UINT8 | R→E | Y | Sleep zone in/out flag. **Probably inverted (1 = out):** FW3 `FUN_00006d2c` forces it to 1 whenever the target count is 0 or Reset Absence is running, then sends it (`FUN_0002dfc4`). The component still treats 1 as "in" until this is confirmed on a device |
 | 0x0176 | SLEEP_EVENT | UINT8 | R→E | Y | Sleep event type (logged; no dedicated sensor). |
 | 0x0177 | SLEEP_BED_HEIGHT | UINT16 | E→R | Y | Bed/mattress height (cm). Sent before WORK_MODE=9. |
-| 0x0178 | OVERHEAD_HEIGHT | UINT16 | E→R | Y | Ceiling height (cm). Sent before WORK_MODE=9. |
+| 0x0178 | OVERHEAD_HEIGHT | UINT16 | E↔R | Y | Ceiling height (cm). Sent before WORK_MODE=9. FW2 also **measures it itself** (`FUN_00002350` → `FUN_0001c230`) and sends the result as a UINT16 REPORT, saving it to flash; our `overhead_height` write overrides it |
 
 **SubID 0x0117 in FW3 (PLAUSIBLY position, not vitals):** FW3's
 emitter (`FUN_00006c84`, new `0x6d2c`) also sends a 15-byte 0x0117
@@ -463,8 +468,8 @@ log strings, but their gating was not traced.
 | SubID | Value |
 |-------|-------|
 | 0x0157 | TRUE if any zone has a `posture` sensor |
-| 0x0158 | TRUE if any zone has a `zone_people_count` sensor |
-| 0x0162 | TRUE if the total `people_count` sensor or any `zone_people_count` sensor exists |
+| 0x0158 | always FALSE (zone counts come from the 0x0117 zone bytes) |
+| 0x0162 | TRUE if the total `people_count` sensor exists |
 | 0x0163 | always FALSE |
 
 Setting `disable_extended_reports: true` in YAML forces all four FALSE,

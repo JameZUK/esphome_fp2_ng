@@ -637,8 +637,6 @@ protected:
   void handle_ack_(AttrId attr_id, const std::vector<uint8_t> &payload);
   void handle_report_(AttrId attr_id, const std::vector<uint8_t> &payload);
   void handle_location_tracking_report_(const std::vector<uint8_t> &payload);
-  void update_zone_people_counts_(const std::vector<uint8_t> &payload, uint8_t count);
-  static bool is_target_in_zone_(int16_t raw_x, int16_t raw_y, const GridMap &grid);
   void handle_temperature_report_(const std::vector<uint8_t> &payload);
   void handle_response_(AttrId attr_id, const std::vector<uint8_t> &payload);
   void handle_reverse_read_request_(AttrId attr_id);
@@ -702,6 +700,10 @@ protected:
   bool has_exit_grid_{false};
   GridMap edge_grid_{};
   bool has_edge_grid_{false};
+  // Entrances the radar learned by itself (0x0109 sent by the radar while no
+  // user exit grid is set). Shown on the card; never written back.
+  GridMap learned_exit_grid_{};
+  bool has_learned_exit_grid_{false};
 
   // Runtime map editing (set_map_config, calibrate/clear buttons). The YAML
   // values are kept so a saved edit can be checked against them and undone.
