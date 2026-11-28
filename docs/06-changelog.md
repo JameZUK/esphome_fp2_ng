@@ -2,6 +2,132 @@
 
 Changes from the upstream [hansihe/esphome_fp2](https://github.com/hansihe/esphome_fp2).
 
+## 2026-11-28 — Full review: safety, protocol and build fixes
+
+A fresh-eyes review of the component, the protocol spec, the radar images and
+the RE setup, checked against the stock firmware. **Not yet tested on
+hardware**; items marked ⚠ need a device check.
+
+**Flashing and safety**
+- FLASHING.md no longer uses `erase_flash`, which destroyed `fctry`
+  (calibration, HomeKit setup code and MFi token) and `mcu_ota` (radar
+  firmware). It now runs `erase_region 0x0 0x433000` and verifies the backup
+  by reading it twice. It also documents restoring `fctry` from a backup.
+- `partitions_fp2.csv` now includes `fctry` at 0x833000, so factory
+  calibration can actually load. The README example config now sets
+  `flash_size: 16MB` and `partitions:`; without them users got the 4 MB
+  default with neither `mcu_ota` nor `fctry`.
+- Telnet bridge is **off by default**: `telnet_port` has no default, and
+  commands run on the main loop. It was always on, unauthenticated, on port
+  6666.
+
+**Radar OTA** (`www.aqara.com` trailer at 0x250000; QSPI write at 0x2C0000)
+- Images are validated by their `www.aqara.com` trailer and its CRC32 before
+  staging is reported done and again before any transfer. The old check (a
+  `MSTR` magic plus the last non-0xFF byte) accepted truncated and stale
+  images.
+- Staging erases the whole partition and wipes the header on any failure.
+- Staging, OTA, probe, radar reset, mode changes and telnet radar commands
+  are mutually exclusive.
+- The OTA button no longer downloads on the main loop.
+- Transfer handling now matches stock: CAN during the transfer is ignored,
+  EOT is retried up to 5×, CAN after EOT counts as success, and the
+  component sends CAN on abort. After success it waits up to 60 s for the
+  radar to restart by itself, instead of pulsing reset 100 ms after EOT. ⚠
+- Docs corrected: OTA writes **over the live images**; there is no staging
+  area on the radar. The SBL "verify" is a 13-byte marker compare. Mode
+  switching never needs OTA.
+
+**Protocol**
+- **ACKs.**
+  - Sent immediately, outside the command queue. Queued ACKs could pop the
+    in-flight WRITE's slot, so the WRITE was sent twice.
+  - Stock format `[SubID][00][status]` with the sequence number echoed. The
+    old 3-byte `[SubID][VOID]` ACK was rejected by the radar's decoder.
+  - The sleep-mode ACK suppression is gone. It relied on misreading
+    FUN_00025dfc, which is TI mmWaveLink's message-class mapper.
+- **0x0203 is the sleep-stage setter.** The init write and the
+  per-heartbeat counter (which overwrote FW3's sleep stage) are removed.
+- **Other writes.**
+  - SLEEP_ZONE_SIZE (0x0169) is sent as UINT32 at init too; BLOB2 made the
+    radar store garbage.
+  - THERMO_EN (0x0138, the thermograph switch) and 0x0141 (report-only)
+    are no longer written.
+  - The unanswerable 0x0112/0x0156 read-backs are replaced by a 0x0101
+    read.
+- **Report-enable SubIDs** 0x0157/0x0158/0x0162 are turned on only when an
+  entity consumes their reports. 0x0163 stays off because it forces
+  presence sensitivity 3. `disable_extended_reports: true` restores
+  all-FALSE. ⚠
+- **Report handling.**
+  - 0x0103 motion: {0,2,4,6,7} active. Before, an approaching target (7)
+    turned motion off.
+  - 0x0154 posture is keyed by track ID and is now mapped to zones via
+    0x0117 byte 13.
+  - The 0x0122 "fall state" handler is removed: 0x0122 is
+    LEFT_RIGHT_REVERSE, so a mirror setting of 2 could raise a false fall.
+  - Fixed out-of-bounds reads in the 0x0164/0x0166 handlers.
+- **Parser.** It resyncs on 0x55 after a version mismatch and drops partial
+  frames after 50 ms.
+- **Buttons.**
+  - Delete False Targets now deletes track IDs 0–9; it used to delete only
+    track 1.
+  - New `reset_absence` button (0x0113 RESET_ABSENT_STATUS).
+
+**Robustness**
+- **Init per radar boot.** Re-init now runs per radar boot (the 45 s and
+  first-temperature re-inits were once per ESP boot).
+- **Mode changes.** Init waits for the WORK_MODE ACK, so it no longer runs
+  against the old firmware.
+- **Watchdog.** A radar that sends nothing for 60 s is reset; after 3 tries
+  `radar_state` reports `Lost`. It is off in Sleep Monitoring and in telnet
+  raw mode.
+- **Re-init publishes.** The "no occupancy" states are published only on
+  the first init of each radar boot, not on every re-init, so occupied
+  rooms don't flap to empty.
+- **Queue and reboot.** The command queue is bounded, and Reboot uses
+  `App.safe_reboot()`.
+- **Clearing sensors.** Sleep state and targets are cleared by publishing
+  "none" and an empty frame. `set_has_state(false)` never reached Home
+  Assistant.
+- **Grids.**
+  - **Zone grids follow `mounting_position`** ⚠ **(changes existing
+    zones).** The 14x14 user grid is now offset by 0 columns (left corner),
+    1 (wall, centred) or 2 (right corner). It used to be +2 for every mount,
+    which put left-corner zones two columns off and made their two
+    right-hand columns unreachable. The card reads the offset from the
+    device.
+  - The default edge grid follows `mounting_position`. The old one, columns
+    2–15 for every mount, left a 1 m strip uncovered on left-corner and wall
+    mounts. ⚠
+  - Clear Edge and Clear Interference now stick until reboot.
+- **Schema.**
+  - `fall_detection_sensitivity` is now accepted.
+  - Zones are limited to 30; more overflowed the heap.
+
+**Light sensor**
+- Calibration now matches stock (`FUN_400e8238`). Stock works in **lux**,
+  not centilux. The old code capped readings at 830 lux, picked the wrong
+  range, and skipped stock's built-in defaults (×3.855 + 1.4). Uncalibrated
+  units now get the stock defaults.
+
+**Lovelace card**
+- Targets are placed using the radar's real geometry: cm, 0.5 m cells.
+- Zone highlighting works: the device sends the zone presence entity's
+  friendly name, and the card derives `binary_sensor.<device>_<slug>` with
+  Home Assistant's slug rules. It won't match an entity renamed in HA.
+- Names and the title are HTML-escaped.
+
+**Build**
+- Builds on ESPHome 2025.12.4 (the lockfile) and 2026.11.1:
+  - requests `esp_driver_i2c` / `esp_http_client`;
+  - carries its own base64 encoder;
+  - no longer uses the deprecated `get_name()`.
+
+**Scripts:** `extract_radar_firmware.py` verifies the trailer CRC32 and
+reports MSTR word 1/2 correctly as file count / device ID. Tests updated
+(44 pass, 1 skipped).
+
 ## 2026-04-23 — Mode-scoped sensor reset on mode change
 
 HA used to keep showing the last-seen heart_rate, sleep_state, or

@@ -169,9 +169,10 @@ which skips the register address write).
 - **Radar debug log (0x0201)**: Handler captures debug strings from radar MCU
   but the radar's internal debug flag is off by default. No known SubID to
   enable it.
-- **NVS lux calibration**: The stock firmware reads calibration coefficients
-  (lux_low_k/b, lux_high_k/b) from NVS. Our OPT3001 driver reads raw values
-  without calibration. Accuracy is good but could be improved.
+- **Factory lux calibration**: `aqara_fp2_accel` reads the stock coefficients
+  (lux_low_k/b, lux_high_k/b, lux_low_max) from the `fctry` partition. This needs
+  `fctry` in the partition table and an un-erased partition (see FLASHING.md);
+  otherwise it falls back to raw OPT3001 values.
 - **Accelerometer calibration**: `calculate_calibration()` computes corrections
   but is never called. A calibration trigger mechanism is needed.
 - **HW version (0x0101)**: Handler exists but radar does not respond to READ
@@ -198,24 +199,26 @@ which skips the register address write).
 
 ### Architecture Considerations
 
-- **Frame decoder timeout**: The UART state machine has no timeout for partial
-  frames. If bytes arrive partially for a frame and then stop, the decoder
-  remains in a non-SYNC state until the next 0x55 byte. Consider adding a
-  timeout that resets to SYNC after ~100ms of inactivity.
+- **Frame decoder timeout**: implemented. A partial frame is dropped after
+  50 ms of UART silence. After a version-byte mismatch, the decoder treats a
+  `0x55` as the start of a new frame instead of discarding it.
 
 - **Location tracking rate**: Target data arrives at 10-20 Hz. Publishing
   per-zone counts at this rate may be excessive for HA. Consider adding a
   configurable throttle or only publishing on change.
 
-- **Zone people count and location reporting**: When `zone_people_count` is
-  configured, location reporting is auto-enabled and cannot be disabled via the
-  switch. This is intentional — the count depends on tracking data — but should
-  be documented clearly to users.
+- **Zone people count and location reporting**: the radar-side
+  LOCATION_REPORT_ENABLE is on in every mode except Fall Detection, whatever
+  the **Report Targets** switch says; the switch only controls whether target
+  frames are published to Home Assistant. Zone people counts need the
+  report-enable SubIDs 0x0158/0x0162, which the component turns on when a
+  zone `zone_people_count` sensor is configured.
 
 - **Edge grid required for global presence**: The radar does not send global
   presence/motion reports (0x0103, 0x0104) unless an edge grid is configured.
   Without it, the radar tracks targets but doesn't trigger binary presence.
-  Users should always configure a full-coverage `edge_grid`.
+  The component sends a full-coverage default for your `mounting_position`
+  when no `edge_grid` is configured.
 
 ## UART Sniffing (for Protocol Research)
 

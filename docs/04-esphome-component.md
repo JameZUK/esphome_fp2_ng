@@ -127,11 +127,11 @@ decoder is mode-aware via `sleep_mode_active_` and routes accordingly. See
 [02-uart-protocol.md](02-uart-protocol.md) and [07-firmware-analysis.md](07-firmware-analysis.md)
 for full details.*
 
-**Fall detection note:** Radar firmware analysis found that SubID 0x0121 is
-**not sent by the radar directly**. Fall detection data goes through SubID
-0x0155 (PEOPLE_COUNTING). The stock ESP32 firmware likely extracts fall
-events from 0x0155 and rebroadcasts as 0x0121. Our handler for 0x0121 may
-not receive data — this needs further investigation.
+**Fall detection note:** FW2 (work mode 8) emits fall events as SubID
+0x0121, an op-5 UINT8 report (non-zero = fall). It only fires on a ballistic
+upright-to-horizontal motion; lying down calmly doesn't trigger it. SubID
+0x0155 is people count plus dwell time, not a fall channel; an earlier
+version of this note said otherwise.
 
 ### Accelerometer / Light Sensor
 
@@ -156,8 +156,25 @@ and sends periodic REPORT frames with `[zone_id, count]`.
 ### Location Reporting and People Counting
 
 The radar's people counting depends on its internal location tracking being
-active. The component always enables `LOCATION_REPORT_ENABLE` (0x0112) during
-initialization to ensure counting works.
+active. The component enables `LOCATION_REPORT_ENABLE` (0x0112) during
+initialization in every mode except **Fall Detection**, which turns it off
+so that only fall events are reported (use **Fall + Positioning** to keep
+targets).
+
+The radar only sends its people-count reports when the matching
+report-enable SubIDs are on. The component turns each one on only if an
+entity that uses it is configured:
+
+| Entities configured | SubIDs set TRUE | Reports switched on |
+|---------------------|-----------------|---------------------|
+| Any zone `zone_people_count` | 0x0158 and 0x0162 | 0x0155, 0x0175 |
+| `people_count` | 0x0162 | 0x0164, 0x0165 |
+| Any zone `posture` | 0x0157 | 0x0154 |
+
+0x0163 (AI target type) stays off, because it forces presence sensitivity
+to 3. Set `disable_extended_reports: true` to send all of them FALSE (the
+behaviour before 2026-11) if presence or motion stops reporting on your
+unit.
 
 The **Report Targets** switch controls only whether target tracking data is
 published to the `target_tracking` text sensor in HA. It does **not** disable
@@ -198,11 +215,20 @@ Four button entities manage the radar's calibration:
   The radar identifies interference sources and sends back
   `INTERFERENCE_AUTO_SET` (0x0125) with the detected interference grid.
 
-- **`clear_edge`** — sends an empty (all-zero) grid to `EDGE_MAP` (0x0107),
-  resetting room boundary detection to uncalibrated. Updates the card sensor.
+- **`clear_edge`** — sends the **full-coverage default** grid to `EDGE_MAP`
+  (0x0107), not an empty one (an empty edge grid stops presence reports).
+  The default is every cell the radar can use for your `mounting_position`,
+  14 rows: wall `0xFFFF`, left corner `0xFFFC`, right corner `0x3FFF` per row.
+  Updates the card sensor.
 
 - **`clear_interference`** — sends an empty grid to `INTERFERENCE_MAP` (0x0110),
   clearing all interference source markers. Updates the card sensor.
+
+**Results last until the next ESP reboot.** Calibration results and clears
+are held in RAM, and later re-inits re-send them. At boot, the YAML grids
+(or the defaults) come back. To keep a calibration, copy the grid from the
+card's diagnostic sensor into `edge_grid:` / `interference_grid:` in your
+YAML.
 
 ## Operating Modes
 
@@ -272,7 +298,7 @@ Aqara ESP32 emits zero UART WRITEs on radar-ready (verified via Ghidra of
 0x400e6350`, and `after_radar_ready_poll @ 0x400e62b0` only issue lazy READs
 for 0x0102/0x0116/0x0128). The stock flow is purely event-driven —
 ZCL attribute writes from the Aqara app are forwarded 1-to-1 via
-`HandleCloud_Write_Dispatcher @ 0x400e3399`, never a startup blast.
+`HandleCloud_Write_Dispatcher` (function entry `0x400e335c`; the old label `0x400e3399` was 61 bytes into it), never a startup blast.
 
 Set **`emulate_stock: true`** in the YAML. The driver gates the init burst
 behind `!(emulate_stock_ && sleep_mode_active_)`, so Zone and Fall modes still
@@ -357,57 +383,88 @@ the two can get out of sync (e.g., after a stock-firmware reflash). When they
 disagree at boot, the driver does not force-resend `WORK_MODE`. To resync,
 simply cycle the select entity to a different value then back.
 
-## Radar Firmware OTA (EXPERIMENTAL)
+## Radar Firmware OTA (EXPERIMENTAL, repair only)
 
-> **WARNING: This feature is untested and experimental. Incorrect use could
-> brick the radar module, requiring physical access to recover. Use at your
-> own risk. Do not use unless you understand the implications.**
+> **WARNING:** radar OTA overwrites the radar's live firmware images in place.
+> An interrupted transfer leaves them partly overwritten, and the radar's
+> bootloader then falls back to a factory backup image. Use it only to repair
+> a radar whose own images are damaged. **Switching operating modes doesn't
+> need it**: all three images are already resident on the radar.
 
-The component can update the TI IWR6843AOP radar's firmware via XMODEM-1K
-over the existing UART connection. This is the same mechanism the stock
-Aqara firmware uses to apply radar updates from the cloud.
+The component can rewrite the TI IWR6843AOP radar's firmware via XMODEM-1K
+over the existing UART connection, the same mechanism the stock Aqara firmware
+uses. The trigger is WRITE 0x0127 = true, sent once without waiting for an
+ACK; the radar then answers with XMODEM `C`.
 
 ### Prerequisites
 
-- A valid TI IWR6843 firmware binary (must start with `MSTR` header)
-- The firmware file must be extracted from a stock Aqara flash dump
-  (offset 0x433000, typically ~2.4MB)
-- **There is no way to read the radar's current firmware back** — XMODEM is
-  one-way. Back up your stock flash dump before experimenting.
+- A 16 MB partition layout with `mcu_ota` (see FLASHING.md).
+- The stock radar image in `mcu_ota`. If you flashed as FLASHING.md describes
+  (erasing only up to 0x433000), it's still there. Otherwise write
+  `radar_firmware.bin` to 0x433000 over serial, or stage it over Wi-Fi.
+- **There is no way to read the radar's current firmware back.** XMODEM is
+  one-way.
 
 ### How It Works
 
-Two-step process for safety:
+1. **Stage** (optional; runs as a background task):
+   - erases the whole `mcu_ota` partition;
+   - downloads `radar_firmware_url`;
+   - verifies the result. A failed or unverifiable download is wiped.
+   - It doesn't touch the radar.
+2. **Flash**:
+   - verifies the staged image again;
+   - sends 0x0127 and waits for two `C` handshake bytes;
+   - streams 2,369 1 KB blocks (CRC-16/XMODEM, last block padded with 0xFF);
+   - sends EOT up to 5 times, accepting ACK or CAN.
 
-1. **Stage**: Downloads firmware from a URL to the ESP32's flash storage.
-   Validates the MSTR header before writing. Does not touch the radar.
-2. **Flash**: Reads staged firmware from ESP32 flash and transfers it to the
-   radar via XMODEM-1K. The radar enters bootloader mode, receives the
-   firmware, validates it, and restarts.
+   The radar writes the stream raw into its QSPI flash starting at `0x2C0000`.
+   After a confirmed EOT, the component waits up to 60 s for the radar to
+   restart by itself before pulsing reset.
 
 ### Configuration
 
 ```yaml
 aqara_fp2:
-  # URL to a TI IWR6843 firmware binary (MSTR format)
-  # Place the file in HA's /config/www/ folder and reference it here:
+  # Only needed for Wi-Fi staging. Place the file in HA's /config/www/ folder:
   radar_firmware_url: "http://homeassistant.local:8123/local/radar_firmware.bin"
 
   radar_fw_stage:
-    name: "Stage Radar Firmware"   # Downloads URL → ESP32 flash
+    name: "Stage Radar Firmware"   # Downloads URL → ESP32 flash (mcu_ota)
   radar_ota:
-    name: "Flash Radar Firmware"   # Transfers flash → radar via XMODEM
+    name: "Flash Radar Firmware"   # Transfers mcu_ota → radar via XMODEM
+  radar_ota_probe:
+    name: "Radar OTA Probe"        # Handshake test, sends no image data
 ```
 
 ### Safety Checks
 
-- Firmware must have valid `MSTR` magic header (TI format)
-- Minimum size 1KB, maximum 4MB
-- Flash is verified after write
-- The OTA button refuses to proceed without valid staged firmware
-- During XMODEM transfer, do **not** power off the device
+**Image check**, before staging is reported done and again before any transfer:
+- the data must start with `MSTR`;
+- it must end with the `www.aqara.com` trailer;
+- the trailer's CRC32 (zlib, little-endian) must match all the preceding bytes.
+
+This catches truncated downloads and stale data left behind by an earlier,
+larger image. It is the **only** integrity check: the radar's SBL compares 13
+marker bytes and doesn't check the CRC32.
+
+**Exclusion:** while staging, probe or transfer is running, the component
+refuses:
+- the other radar-update buttons;
+- Reset Radar;
+- operating-mode changes;
+- telnet radar commands.
+
+**Transfer handling**, matching stock:
+- CAN bytes are logged, not obeyed.
+- A block is retried up to 5 times with a 3 s timeout.
+- On abort, the component sends CAN x3 and resets the radar.
+
+During the transfer, do **not** power off the device or start an ESPHome OTA.
 
 ### Extracting Firmware from Stock Dump
+
+Use `scripts/extract_radar_firmware.py`, or:
 
 ```python
 # Extract radar firmware from a full flash dump
@@ -426,15 +483,14 @@ with open('radar_firmware.bin', 'wb') as f:
 
 ### Known Limitations
 
-- **Untested** — the XMODEM transfer has been implemented from reverse
-  engineering but has not been validated on real hardware
-- **No firmware source** — Aqara distributes radar firmware via their cloud
-  only. The only known source is extracting from a stock flash dump.
-- **No rollback** — if the transfer fails partway, the radar may be in an
-  indeterminate state. A power cycle should recover it to the previous
-  firmware (the radar validates before applying), but this is unconfirmed.
-- **No version check** — the component does not verify whether the firmware
-  is newer or compatible with the current radar hardware revision.
+- **Barely tested on hardware.** Earlier builds aborted at about 18–22% on
+  radar CAN bytes. CAN is now ignored as in stock, but this hasn't been
+  re-tested. Transfers run at about 720 ms per block, far slower than stock.
+- **No firmware source** other than a stock flash dump: Aqara distributes
+  radar firmware via their cloud only.
+- **No rollback** beyond the SBL's factory backup image.
+- **No version check:** the component doesn't check whether the firmware suits
+  the radar's hardware revision.
 
 ## OPT3001 Light Sensor
 
@@ -466,6 +522,7 @@ uart:
   tx_pin: GPIO19
   rx_pin: GPIO18
   baud_rate: 890000
+  rx_buffer_size: 2048
 
 external_components:
   - source: github://JameZUK/esphome_fp2_ng@main
@@ -616,6 +673,58 @@ api:
             data: !lambda |-
               id(fp2).json_get_map_data(root);
 ```
+
+### Other Options and Buttons
+
+| Option | Type | Effect |
+|--------|------|--------|
+| `fall_detection_sensitivity` | int 0–3 | FALL_SENSITIVITY (0x0123). Unset keeps the component default (1) |
+| `disable_extended_reports` | bool, default `false` | Send the posture/people-count report-enables (0x0157/0x0158/0x0162) as FALSE regardless of which entities exist (see *Location Reporting and People Counting*) |
+| `reset_absence` | button | Writes RESET_ABSENT_STATUS (0x0113) = true: forces the radar's presence state to "empty" |
+| `delete_false_targets` | button | Writes 0x0160 for track IDs 0–9, deleting every current track; real people are re-acquired within a few frames |
+| `reset_radar` | button | Pulses the radar reset line (500 ms) and re-runs init. Refused during radar OTA |
+| `reboot_sensor` | button | Clean ESPHome reboot (`App.safe_reboot()`) |
+| `orientation_sensor` | text_sensor | Accelerometer orientation reported to the radar as DEVICE_DIRECTION (0x0143) |
+| `radar_state` | text_sensor | Booting / Init sent / Re-init / Ready / Sleep / No response / Lost |
+
+**Radar watchdog:** if the radar sends no frame at all for 60 s, the
+component resets it and re-runs init. After three resets without a
+response it reports `Lost` and retries every 10 minutes. Without a
+`radar_reset_pin` it only reports `Lost`. The watchdog is **off in Sleep
+Monitoring**, because FW3 goes quiet with an empty bed and it isn't
+confirmed that its heartbeat keeps running. It is also off while the telnet
+bridge is in raw mode.
+
+**UART buffer:** at 890 kbaud the radar streams target frames at 10–20 Hz.
+Set `rx_buffer_size: 2048` on the `uart:` block (the examples do) so a busy
+main loop doesn't drop bytes.
+
+### Debugging Options
+
+These are off by default. Don't leave them enabled on a production device.
+
+| Option | Default | Effect |
+|--------|---------|--------|
+| `debug_mode` | `false` | Verbose per-frame UART logging |
+| `telnet_port` | *(unset, bridge off)* | Starts a raw TCP bridge to the radar UART on this port |
+
+**Telnet bridge (`telnet_port`).** It listens on every interface, including
+the fallback hotspot, and has **no authentication**. Anyone who can reach the
+port can inject arbitrary radar frames (including the bootloader-entry
+command), reset the radar or reboot the ESP. Enable it only while capturing
+traffic, e.g. with `scripts/probe_telnet.py`, then remove it. Each command line
+is executed on the main loop:
+
+| Command | Effect |
+|---------|--------|
+| `TX <hex>` | Write raw bytes to the radar UART |
+| `MODE RAW` / `MODE NORMAL` | Suspend or resume the component's own UART decoding |
+| `RESET RADAR` | Pulse the radar reset line and re-run init |
+| `REBOOT ESP` | Clean ESPHome reboot |
+| `STATUS`, `HELP` | Show state, list commands |
+
+The bridge streams `RX t=<ms> <hex>` for each UART burst from the radar and
+`TXLOG t=<ms> <hex>` for each frame the component sends.
 
 ## Accelerometer Component
 

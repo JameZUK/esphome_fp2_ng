@@ -45,7 +45,7 @@ Aqara internal project path: `Embedded_esp32_hsfp2`
 ### ESP32-WROOM-32U (Main Processor)
 
 - **Variant**: ESP32-SOLO1 (single-core), chip revision v1.1
-- **Flash**: 16Mbit SPI (external), part number unknown
+- **Flash**: 128 Mbit (16 MB) SPI (external), part number unknown
 - **PSRAM**: AP Memory 1604M-3SQR present on GPIO16 (CS). Not used by
   application firmware (no SPIRAM API calls found in RE). May be reserved
   for future use or factory testing.
@@ -101,7 +101,8 @@ esp32:
 - **Config**: Register 0x01. Stock firmware uses `0xC610` (single-shot mode,
   800ms conversion, auto-range). ESPHome driver uses `0xCE10` (continuous mode).
   Single-shot saves power; continuous is simpler to implement.
-- **Calibration**: Stock firmware applies NVS-stored linear coefficients per range:
+- **Calibration**: Stock firmware applies linear coefficients per range, stored in
+  the factory NVS partition `fctry` (namespace `fac`), not the main `nvs`:
   `lux_low_k`, `lux_low_b` (slope/intercept for low range),
   `lux_high_k`, `lux_high_b` (slope/intercept for high range),
   with `lux_low_min`, `lux_low_max`, `lux_high_min`, `lux_high_max` bounds
@@ -158,14 +159,14 @@ From the actual firmware dump (16MB flash):
 
 | Label | Offset | Size | Type | Sub-type | Description |
 |-------|--------|------|------|----------|-------------|
-| nvs | 0x9000 | 32KB | DATA | WIFI | Non-volatile storage (WiFi creds, calibration) |
+| nvs | 0x9000 | 32KB | DATA | nvs | Non-volatile storage (WiFi creds, calibration) |
 | otadata | 0x11000 | 8KB | DATA | OTA | OTA state tracking |
 | phy_init | 0x13000 | 4KB | DATA | RF | WiFi PHY calibration |
 | aqara_fw1 | 0x20000 | 2MB | APP | ota_0 | Main application firmware (slot 0) |
 | aqara_fw2 | 0x220000 | 2MB | APP | ota_1 | Application firmware (slot 1) |
 | test | 0x420000 | 76KB | APP | TEST | Test partition |
 | mcu_ota | 0x433000 | 4MB | DATA | 0xFE | **Radar firmware image** for XMODEM transfer |
-| fctry | 0x833000 | 24KB | DATA | WIFI | Factory calibration data |
+| fctry | 0x833000 | 24KB | DATA | nvs | Factory data: lux/accel calibration, HomeKit setup code + MFi token, serial, MAC |
 
 ## UART Test Points
 

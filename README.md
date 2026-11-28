@@ -4,7 +4,7 @@
 
 The Aqara FP2 is a remarkable piece of hardware — an ESP32 paired with a TI IWR6843AOP 60GHz mmWave radar capable of tracking individual people through walls, monitoring heart rate and respiration during sleep, and detecting falls. Unfortunately, Aqara locks most of this behind HomeKit and their cloud.
 
-This project replaces the stock ESP32 firmware with ESPHome, giving you local-only access to everything the radar can do: per-zone presence and motion detection, native people counting, sleep state monitoring with heart rate and respiration, fall detection with configurable overtime alerts, posture tracking (standing/sitting/lying), walking distance, and real-time target position streaming.
+This project replaces the stock ESP32 firmware with ESPHome, giving you local-only access to everything the radar can do: per-zone presence and motion detection, native people counting, sleep state monitoring with heart rate and respiration, fall detection, posture tracking (standing/sitting/lying), walking distance, and real-time target position streaming.
 
 Most features have been validated against the stock ESP32 firmware and the three per-mode TI radar firmwares (FW1 Zone / FW2 Fall / FW3 Sleep) through Ghidra reverse engineering, with 50+ SubIDs documented. A custom Lovelace card provides live radar visualisation with zone overlays and posture-aware target tracking. Sleep Monitoring (heart rate, respiration, sleep state, derived HR variability) now works end-to-end — see *Sleep Monitoring setup* below. Full-image radar OTA is still experimental; see [docs/06-changelog.md](docs/06-changelog.md) for the full history.
 
@@ -36,7 +36,7 @@ Replaces the stock ESP32 firmware on the Aqara FP2 with ESPHome, while keeping t
 
 ### Experimental / in progress
 
-- **Radar firmware OTA (XMODEM-1K)** — protocol proven working end-to-end (handshake confirms, blocks transfer at ~720 ms each) but transfers consistently cancel at ~18-22% with radar-emitted CAN bytes. Root cause unknown. Aqara's stock OTA completes in under a minute; the mechanism they use is still being investigated. Safe in that aborted transfers don't corrupt the three pre-installed image slots (commit only happens on successful EOT).
+- **Radar firmware OTA (XMODEM-1K)** — a repair tool; switching modes doesn't need it. The handshake works and blocks transfer at ~720 ms each. Earlier builds aborted at ~18-22% when the radar emitted CAN bytes; stock ignores CAN during the transfer, and the component now does too (untested on hardware). Aqara's stock OTA completes in under a minute; the speed difference is still being investigated. **Aborted transfers are not harmless:** the radar writes the stream straight over its live images (QSPI `0x2C0000` onwards), and its bootloader then falls back to a factory backup image. See *OTA Safety Notes*.
 
 All data stays local. No Aqara cloud dependency.
 
@@ -64,7 +64,7 @@ See [docs/06-changelog.md](docs/06-changelog.md) for the original changelog.
 - Global people count sensor
 - Per-zone native people counting (SubID 0x0175)
 - Per-zone posture tracking (standing/sitting/lying)
-- Fall detection via 0x0155 PEOPLE_COUNTING (Ghidra-confirmed source)
+- Fall detection via SubID 0x0121 (FW2, Fall Detection / Fall + Positioning modes)
 - Sleep monitoring: state, presence, heart rate, respiration, derived heart rate deviation
 - Walking distance sensor
 - Radar state diagnostic sensor (Booting/Init sent/Re-init/Ready/Presence)
@@ -77,9 +77,9 @@ See [docs/06-changelog.md](docs/06-changelog.md) for the original changelog.
 
 **Reverse engineering:**
 - Complete UART protocol spec with 43+ SubIDs documented
-- SubID 0x0203 zone config sync mechanism (fully traced)
-- SubID 0x0155 PEOPLE_COUNTING blob structure (7 bytes: zone, count, ontime)
-- Fall detection path: radar FUN_00015624 sends 0x0155, not 0x0121
+- SubID 0x0203 traced: it is the radar's sleep-stage setter, written once by stock after cloud-write failures (an earlier "zone config sync" reading was wrong)
+- SubID 0x0155 PEOPLE_COUNTING blob structure (7 bytes: zone, count, dwell time)
+- Fall events: FW2 emits SubID 0x0121 (an earlier note attributing falls to 0x0155 was wrong)
 - Radar OTA XMODEM-1K protocol (all parameters, function addresses)
 - NVS lux calibration algorithm (two-range piecewise linear)
 - Handler registration table (139 entries, 32 bytes each)
@@ -108,6 +108,8 @@ esphome:
 
 esp32:
   board: esp32-solo1
+  flash_size: 16MB                  # the FP2 has 16 MB; required for the layout below
+  partitions: partitions_fp2.csv    # copy from components/aqara_fp2/ — keeps mcu_ota + fctry
   framework:
     type: esp-idf
     sdkconfig_options:
@@ -144,6 +146,7 @@ uart:
   tx_pin: GPIO19
   rx_pin: GPIO18
   baud_rate: 890000
+  rx_buffer_size: 2048
 
 external_components:
   - source: github://JameZUK/esphome_fp2_ng@v1.2.0
@@ -172,9 +175,6 @@ aqara_fp2:
     name: "Total People"
   fall_detection:
     name: "Fall Detected"
-  fall_overtime:
-    name: "Fall Overtime"
-  fall_overtime_period: 30000ms     # Optional: prolonged fall timeout
   radar_temperature:
     name: "Radar Temperature"
   radar_software_version:
@@ -301,12 +301,12 @@ show_zone_labels: true  # Show zone labels (default: true)
 | Config Key | Type | Description |
 |------------|------|-------------|
 | `people_count` | sensor | Total detected person count |
-| `fall_detection` | binary_sensor | Fall detected (via SubID 0x0306 from radar fall state machine) |
-| `fall_overtime` | binary_sensor | Prolonged fall alert (person unable to get up) |
-| `fall_overtime_period` | config (ms) | Time before overtime triggers (e.g. `30000ms`) |
+| `fall_detection` | binary_sensor | Fall detected (SubID 0x0121 from FW2; Fall Detection / Fall + Positioning modes only) |
+| `fall_overtime` | binary_sensor | **Deprecated, never triggers** (stays off). No fall-overtime event exists on the wire |
+| `fall_overtime_period` | config (ms) | **Deprecated, no effect** (0x0134 is rejected by the radar) |
 | `fall_delay_time` | config (uint16) | Delay before confirming a fall event |
 | `falldown_blind_zone` | config (grid) | 14x14 ASCII grid for fall detection exclusion zones |
-| `radar_state` | text_sensor | Booting / Init sent / Re-init / Ready / Presence / Sleep |
+| `radar_state` | text_sensor | Booting / Init sent / Re-init / Ready / Presence / Sleep / No response / Lost (radar watchdog) |
 | `operating_mode` | select | Operating mode: Zone Detection / Fall Detection / Sleep Monitoring / Fall + Positioning |
 | `sleep_state` | text_sensor | none / awake / light / deep (requires sleep mode ON) |
 | `sleep_presence` | binary_sensor | Sleep zone occupancy (requires sleep mode ON) |
@@ -347,23 +347,31 @@ show_zone_labels: true  # Show zone labels (default: true)
 |------------|------|-------------|
 | `light_sensor` | sensor (lux) | OPT3001 ambient light with factory NVS calibration |
 
-### Radar Firmware OTA (EXPERIMENTAL)
+### Radar Firmware OTA (EXPERIMENTAL, repair only)
 
-> **WARNING: Untested. Incorrect use could brick the radar module.**
-> See [docs/04-esphome-component.md](docs/04-esphome-component.md) for full details.
+> **WARNING: overwrites the radar's live firmware in place. Only for repairing
+> a radar whose own images are damaged.** See *OTA Safety Notes* below and
+> [docs/04-esphome-component.md](docs/04-esphome-component.md).
 
 | Config Key | Type | Description |
 |------------|------|-------------|
-| `radar_firmware_url` | config | URL to TI IWR6843 firmware binary (MSTR format) |
-| `radar_fw_stage` | button | Download firmware from URL to ESP32 flash |
-| `radar_ota` | button | Flash staged firmware to radar via XMODEM-1K |
+| `radar_firmware_url` | config | URL of `radar_firmware.bin` (MSTR containers + `www.aqara.com` trailer) |
+| `radar_fw_stage` | button | Erase `mcu_ota`, download the file there and verify its CRC32 (background task) |
+| `radar_ota` | button | Verify the staged image, then send it to the radar via XMODEM-1K |
+| `radar_ota_probe` | button | Check the radar's XMODEM handshake without sending image data |
 
 ## Zone Grid
 
-Zones are defined as 14x14 ASCII grids. Each cell maps to a region of the detection area (~0.5m x 0.5m):
+Zones are defined as 14x14 ASCII grids. Each cell is 0.5 m x 0.5 m, so the grid covers 7 m x 7 m. Row 0 is nearest the sensor.
 
 - `.` or space = inactive
 - `X` or `x` = active detection cell
+
+The grid is placed on the radar's field of view according to `mounting_position`:
+- **Corner mounts:** the 14 columns are exactly the area the radar covers.
+- **Wall mount:** the grid is centred (±3.5 m).
+
+> **Changed 2026-11-28:** grids used to be placed as if every mount were a right corner. If you drew zones for a `left_corner` (the default) or `wall` mount under the old mapping, check them against the Lovelace card. On a left-corner mount the old grid sat two columns off, and its right-hand two columns could never trigger.
 
 ```yaml
 grid: |-
@@ -405,17 +413,25 @@ The stock Aqara app presents four operating modes. Each mode uses a **different 
 
 ### Radar Firmware Images
 
-The `mcu_ota` partition contains three TI IWR6843 MSTR firmware images. All images are **CRC32 verified** and structurally validated:
+The `mcu_ota` partition holds the radar firmware as a sequence of TI `MSTR`
+multicore containers, plus a trailer. In each `MSTR` header, word 1 is the
+number of files and word 2 is the device ID (0x37). Each container ends in its
+own CRC32:
 
-| Firmware | Offset | MSTR Size | Format | Source Path |
-|----------|--------|-----------|--------|-------------|
-| **FW1** | 0x000000 | MSS: 65KB (type 1) + DSS: 683KB (type 3) | SBL boot loader + people counting application | `../mss/` `../dss/Peoplecount.c` |
-| **FW2** | 0x0C0000 | MSS: 65KB (type 1) + DSS: 576KB (type 3) | SBL boot loader + 3D fall detection application | `E:/workspace/update12/3d_people_counting_*/` |
-| **FW3** | 0x1A0000 | DSS: 678KB (type 3) only | Standalone vital signs application (no SBL) | `C:/ti/mmwave_industrial_toolbox_4_11_0/Vital_Signs/` |
+| Firmware | Offset in `mcu_ota` | Containers | Source Path |
+|----------|--------|-----------|-------------|
+| **FW1** | 0x000000 | SBL (1 file) at 0x0; app (MSS + BSS + DSS) at 0x12000 | `../mss/` `../dss/Peoplecount.c` |
+| **FW2** | 0x0C0000 | SBL (1 file) at 0xC0000; app (MSS + BSS + DSS) at 0xD2000 | `E:/workspace/update12/3d_people_counting_*/` |
+| **FW3** | 0x1A0000 | App (MSS + BSS + DSS) only | `C:/ti/mmwave_industrial_toolbox_4_11_0/Vital_Signs/` |
+| Trailer | 0x250000 | `www.aqara.com` + CRC32 of everything before it | — |
 
-**Note:** The MSTR type 1 sections are SBL (Secondary Boot Loader) images. FW1's SBL contains `SBL_WORK_MODE_OFFSET` and `SBL_SLEEP_ENABLE_OFFSET` for multi-firmware switching. FW2's SBL does not. FW3 has no SBL — it relies on the SBL already present on the radar's QSPI flash.
-
-All three DSS/application images share an **identical TI-RTOS/SYS-BIOS runtime** (247KB, same SHA256 hash) — confirming they were built against the same TI SDK.
+**Notes:**
+- MSS is the Cortex-R4F application, BSS is TI's RF/radar-subsystem firmware,
+  and DSS is the C674x DSP code.
+- FW1's SBL contains `SBL_WORK_MODE_OFFSET` and `SBL_SLEEP_ENABLE_OFFSET` for
+  multi-firmware switching; FW2's SBL doesn't. FW3 has no SBL.
+- The identical 247 KB block in all three apps is the **BSS RF firmware**
+  (0x3C678 bytes, 12 sections), not a shared TI-RTOS runtime.
 
 ### Capabilities by Firmware (Confirmed via String Analysis)
 
@@ -449,24 +465,28 @@ All three DSS/application images share an **identical TI-RTOS/SYS-BIOS runtime**
 | **Sleep Monitoring** | FW3 | Bedside | Single | Vital signs: heart rate, respiration, sleep state |
 | **Fall + Positioning** | FW2 | Ceiling | Single | Same FW2 image as Fall Detection, but the driver also writes `LOCATION_REPORT_ENABLE=1` so the radar streams 0x0117 target positions. Fall Detection alone writes `LOCATION_REPORT_ENABLE=0` to suppress that stream. Written before WORK_MODE so the flash-save captures the correct value atomically. |
 
-**Note:** The firmware-to-mode mapping is inferred from capabilities matching the app mode descriptions. No direct mapping table was found in the stock ESP32 firmware. The selection mechanism uses `SBL_WORK_MODE_OFFSET` in the radar's boot loader.
+**Note:** The mapping is confirmed in the radar's SBL (main at `0x850`, at its
+real load address). It boots QSPI `0x2D2000` (FW1) by default, `0x392000` (FW2)
+for work mode 8, and `0x460000` (FW3) for work mode 9.
 
-### Current Implementation Status
+### How Mode Switching Works
 
-The `operating_mode` select currently switches the radar's **scene mode** (3, 8, or 9) within the active firmware (FW1). This works correctly for Zone Detection. However:
+All three firmware images are **resident in the radar's own QSPI flash**. The
+`operating_mode` select writes WORK_MODE (0x0116 = 3, 8 or 9); the radar saves it
+in its boot-parameter table and restarts, and its SBL boots the matching image.
+No radar OTA is needed to switch modes. All three images speak the same Aqara
+UART protocol, so the component's SubID handlers work with any of them.
 
-- **Sleep Monitoring** and **advanced Fall Detection** require **different radar firmware images** (FW3 and FW2 respectively). The scene mode switch alone is insufficient — the vital signs DSP code does not exist in FW1, and FW2's fall detection algorithm is fundamentally different from FW1's.
-- **Radar firmware OTA** (XMODEM-1K via SubID 0x0127) — endpoint verified on real hardware via the `radar_ota_probe` safe test. Full mode-switching OTA needs the 16 MB partition layout (see [FLASHING.md](FLASHING.md)).
-- All three firmware images share the same Aqara UART protocol, so the ESPHome component's SubID handlers work with any of them.
+### Radar Firmware OTA (repair tool)
 
-### Radar OTA Setup (requires 16 MB partition layout)
+Radar OTA rewrites the radar's firmware from the ESP32's `mcu_ota` partition
+over XMODEM-1K, triggered by SubID 0x0127. You only need it if the radar's own
+images are damaged. It requires the 16 MB partition layout (see
+[FLASHING.md](FLASHING.md)).
 
-Radar OTA needs a `mcu_ota` data partition on the ESP32 to stage the firmware
-blob before streaming it to the radar over XMODEM-1K. This is only available
-with the **16 MB partition layout** — see [FLASHING.md](FLASHING.md) for the
-one-time serial flash.
-
-Once on 16 MB, add to YAML:
+If you flashed as FLASHING.md describes, `mcu_ota` still holds the stock radar
+firmware and nothing needs staging. To stage it over Wi-Fi instead (e.g. after
+an older guide erased it), add:
 ```yaml
 aqara_fp2:
   radar_firmware_url: https://raw.githubusercontent.com/JameZUK/esphome_fp2_ng/main/backup/radar_firmware.bin
@@ -475,58 +495,73 @@ aqara_fp2:
   radar_ota:
     name: "Trigger Radar OTA"
   radar_ota_probe:
-    name: "Radar OTA Probe (safe test)"
+    name: "Radar OTA Probe"
 ```
 
 Flow:
-1. **Radar OTA Probe** — sends SubID 0x0127, waits for XMODEM 'C' handshake, immediately aborts with CAN. No flash writes. Safe to run anytime. Confirms the bootloader endpoint works.
-2. **Stage Radar Firmware** — HTTPS downloads `radar_firmware.bin` (2.4 MB) to the `mcu_ota` partition. ~15–60 s.
-3. **Trigger Radar OTA** — streams the staged firmware to the radar over XMODEM. ~3 minutes.
+1. **Radar OTA Probe** sends SubID 0x0127, waits for the XMODEM 'C'
+   handshake, aborts with CAN and resets the radar. It sends no image data.
+   Entering update mode may rewrite the radar's boot-parameter record, so treat
+   it as low-risk rather than zero-risk.
+2. **Stage Radar Firmware** (only if needed) runs as a background task:
+   - it erases the whole `mcu_ota` partition;
+   - it downloads `radar_firmware.bin` (2.4 MB), taking about 15–60 s;
+   - it verifies the image. A download that fails or doesn't verify is wiped.
+3. **Trigger Radar OTA** re-verifies the staged image, then streams it to the
+   radar. Takes about 3 minutes.
+
+Before anything is sent, both staging and OTA check the image: it must start
+with `MSTR` and end with the `www.aqara.com` trailer, and the trailer CRC32
+must match. While staging, probe or OTA is running, the component refuses:
+- the other radar-update buttons;
+- **Reset Radar**;
+- operating-mode changes;
+- telnet radar commands.
+
+Don't start an ESPHome OTA at the same time.
 
 ### What gets sent during radar OTA
 
 The shipped `backup/radar_firmware.bin` is a byte-identical copy of the stock
-Aqara `mcu_ota` partition content. It contains all three TI IWR6843 MSTR
-container images, packed contiguously, with **no stripping or transformation**:
-
-| Image | Offset      | Size    | MSTR version | Role |
-|-------|-------------|---------|--------------|------|
-| FW1   | `0x000000`  | 768 KB  | v1, 55 files | Zone Detection (default) |
-| FW2   | `0x0C0000`  | 896 KB  | v1, 55 files | Fall Detection (DSP scoring) |
-| FW3   | `0x1A0000`  | 708 KB  | v3, 55 files | Sleep Monitoring (vital signs) |
-
-Total 2,424,849 bytes,
+Aqara `mcu_ota` content (layout in the table above), with no stripping or
+transformation. Total 2,424,849 bytes (2,369 XMODEM blocks),
 SHA256 `964d1fc24a78b1dcb1b8c18e3b4167ef475bb4b7cb87c68485909407ba31d2c2`.
 
-When you trigger radar OTA, **the full 2.4 MB blob is streamed**, same as the
-stock Aqara app. The radar's SBL handles the multi-image container internally
-and selects which FW to run based on its boot parameter table.
+As in stock, the **whole 2.4 MB file is streamed**. The radar writes it raw
+into its QSPI flash starting at `0x2C0000`, so each image lands at
+`0x2C0000` + its offset in the file:
+
+| Image | QSPI address |
+|-------|--------------|
+| FW1 app | `0x2D2000` |
+| FW2 app | `0x392000` |
+| FW3 app | `0x460000` |
+| `www.aqara.com` marker | `0x510000` |
 
 ### OTA Safety Notes
 
-The SBL (Secondary Boot Loader) has a **backup factory image fallback** — if the
-main application fails to load after OTA, the SBL attempts to boot a backup image.
-This significantly reduces (but does not eliminate) the risk of bricking.
+Radar OTA **overwrites the radar's live firmware images in place**. There is no
+separate staging area on the radar.
 
-**Safety assessment (Ghidra-confirmed):**
-- **OTA writes to staging area (QSPI 0x510000)**, separate from application and
-  backup partitions. Application firmware is NOT modified during transfer.
-- **Backup images at separate addresses** (0x040000 for zone/sleep, 0x100000 for
-  fall). If OTA verification fails, SBL loads backup — confirmed in decompiled code.
-- **SBL boot loader at 0x000000** is not in any application area — survives OTA.
-- **Power loss during XMODEM** corrupts only the staging area — safe.
-- **CAN abort (safe probe)** — the probe sends CAN x3 after receiving the 'C' handshake. No flash writes occur.
+- **Interrupted transfer:** power loss or an abort mid-transfer leaves the live
+  images partly overwritten.
+- **Bootloader fallback:** if an image fails to load, the SBL falls back to a
+  factory backup image at `0x40000` (or `0x100000` for mode 8). So the radar
+  normally comes back, but on the factory image rather than the one it had.
+- **SBL is safe:** the SBL itself at QSPI `0x0` and the backups lie outside the
+  OTA write range (`0x2C0000`–`0x510011`).
+- **"Verification" is only a marker check:** the SBL compares 13 bytes at
+  `0x510000` against `www.aqara.com`. It checks neither the CRC32 nor any
+  signature, so the ESP-side CRC check above is the only integrity check.
+- **SBL has no XMODEM receiver:** the receiver is believed to be the running
+  radar app.
+- **After a successful transfer**, the component lets the radar restart by
+  itself and only pulses reset if no heartbeat arrives within 60 s, so it can't
+  cut off the radar's final flash write.
 
-**Requirements:**
-- Must use raw MSTR images from the `mcu_ota` partition (the shipped
-  `backup/radar_firmware.bin` is correct).
-- CRC32 trailer after MSTR data is included and verified by the SBL.
-- FW3 has no SBL — it requires the SBL already on the radar's QSPI flash.
-
-**Recommended test sequence:** Run `radar_ota_probe` first (zero-risk). If that
-succeeds, stage and trigger a FW1-to-FW1 OTA (same firmware) to validate the
-full flow before attempting FW2/FW3. See [07-firmware-analysis.md](docs/07-firmware-analysis.md)
-for the full SBL decompilation and QSPI flash map.
+**Recommended test sequence:** run the probe first. Run a real OTA only on a
+radar that actually needs repair, with stable power. See
+[07-firmware-analysis.md](docs/07-firmware-analysis.md) for the SBL analysis.
 
 ### AI Learning
 
@@ -562,7 +597,7 @@ If HR/BR stay unknown after the above:
   - `FALL_DELAY_TIME` (0x0179, U16) — **works** at the radar side. FW1 MSS has a real handler at `0x00026200` that decodes u16 and stores it, even though stock ESP never emits this SubID through its cloud-attr path.
   - `FALLDOWN_BLIND_ZONE` (0x0180, 40-byte BLOB2) — **works** at the radar side. FW1 MSS handler at `0x0001da24` memcmp's/memcpy's into its config.
   - `FALL_OVERTIME_PERIOD` (0x0134, U32) — **dead**. FW1 MSS dispatcher routes it to the unknown-SubID error path. YAML option retained for backwards-compat but no WRITE is sent; a warning is logged at setup if configured.
-  - `fall_overtime` binary sensor wired to SubIDs 0x0135/0x0136 — **dead**. Neither SubID carries a fall-overtime event in stock firmware; the sensor will remain "unknown".
+  - `fall_overtime` binary sensor wired to SubIDs 0x0135/0x0136 — **dead**. Neither SubID carries a fall-overtime event in stock firmware; the sensor is published as off and never changes.
 
 - **Sleep state** — Only values 0 (awake), 1 (light sleep), 2 (deep sleep) exist in the vital signs firmware. No REM detection.
 
@@ -574,16 +609,21 @@ If HR/BR stay unknown after the above:
 
 - **Presence delay after OTA** — The radar may take 2-5 minutes after an OTA flash before it starts producing presence reports. Target tracking works immediately. Use the `radar_state` sensor to monitor boot progress.
 
-- **Extracted binary naming** — `fp2_radar_mss.bin` is misnamed; it is actually FW1's DSS (application) content, not the MSS boot loader. The Ghidra analysis was performed on the correct data despite the naming.
+- **Extracted binary naming** — the radar `.bin` names used during RE don't match their contents. Each of `fp2_radar_mss.bin` (FW1), `fp2_radar_dsp.bin` (FW2) and `fp2_radar_vitalsigns.bin` (FW3) is a whole application container (MSS + BSS RF firmware + DSS), not a single core's image. See [docs/07-firmware-analysis.md](docs/07-firmware-analysis.md).
 
 ## Factory Calibration
 
-The component automatically reads per-unit calibration data from the factory NVS partition (`fctry`) if it was preserved during flashing:
+The component reads per-unit calibration data from the factory NVS partition (`fctry`, 24 KB at `0x833000`, namespace `fac`):
 
 - **Lux calibration**: two-range piecewise linear correction for the OPT3001
 - **Accelerometer corrections**: per-axis offset compensation
 
-This data is written during Aqara manufacturing and is unique to each unit. Back up your full flash before flashing ESPHome to preserve it.
+This data is written during Aqara manufacturing and is unique to each unit. Two things are needed for it to load:
+
+1. **Your partition table must include `fctry`.** The bundled `partitions_fp2.csv` does.
+2. **The partition must not have been erased.** Follow [FLASHING.md](FLASHING.md), which erases only up to `0x433000`. `esptool erase_flash` destroys it.
+
+The same partition holds the unit's HomeKit identity (setup code, MFi token) and serial number, so keep your full flash backup even after switching to ESPHome. If `fctry` was erased, FLASHING.md shows how to write it back from the backup. Check the log at boot: `Factory lux calibration: ...` means it loaded, and `Factory NVS partition not available` means it didn't.
 
 ## Documentation
 
@@ -592,12 +632,13 @@ Comprehensive technical documentation is in the [`docs/`](docs/) directory:
 | Document | Contents |
 |----------|----------|
 | [01-hardware.md](docs/01-hardware.md) | Hardware reference — ESP32, radar, accelerometer, light sensor, GPIO map |
-| [02-uart-protocol.md](docs/02-uart-protocol.md) | Complete UART protocol spec — frames, opcodes, 43+ SubIDs, zone sync |
+| [02-uart-protocol.md](docs/02-uart-protocol.md) | Complete UART protocol spec — frames, opcodes, ACKs, SubIDs, grid geometry |
 | [03-firmware.md](docs/03-firmware.md) | Firmware architecture — stock vs ESPHome, flash layout, data flow |
 | [04-esphome-component.md](docs/04-esphome-component.md) | ESPHome component reference — all entities, config, radar OTA, examples |
 | [05-development.md](docs/05-development.md) | Development guide — building, adding attributes, known limitations |
 | [06-changelog.md](docs/06-changelog.md) | All changes from upstream |
 | [07-firmware-analysis.md](docs/07-firmware-analysis.md) | Ghidra RE workflow — OTA protocol, NVS calibration, handler tables |
+| [08-radar-address-map.md](docs/08-radar-address-map.md) | Translates radar Ghidra addresses cited in the docs (old base-0 imports) to real load addresses |
 
 ## Requirements
 
