@@ -35,35 +35,107 @@ esptool.py --baud 230400 --port /dev/ttyUSB0 read_flash 0x0 0x1000000 fp2_stock.
 
 ### Install the ESP32 Flash Loader (Critical)
 
-**Do not use the raw binary loader** — it does not create cross-references and
-makes analysis nearly impossible. The flash loader correctly maps segments,
-imports SVD peripherals, and resolves ROM symbols.
+**Do not use the raw binary loader.** It doesn't create cross-references,
+which makes analysis nearly impossible. The flash loader maps segments,
+imports SVD peripherals and resolves ROM symbols.
+
+Clone with submodules. Without them `data/svd` is empty and no peripheral
+blocks are created.
 
 ```bash
-git clone https://github.com/dynacylabs/ghidra-esp32-flash-loader.git
+git clone --recursive https://github.com/dynacylabs/ghidra-esp32-flash-loader.git
 cd ghidra-esp32-flash-loader
-git checkout v12.0
-GHIDRA_INSTALL_DIR=/path/to/ghidra gradle buildExtension
+git checkout v12.0 && git submodule update --init
+GHIDRA_INSTALL_DIR=/path/to/ghidra ./gradlew buildExtension
 # Install: File → Install Extensions → select dist/*.zip → restart Ghidra
 ```
 
 ### Import the Firmware
 
-1. `File → Import File` → select the **full flash dump** (not an extracted partition)
-2. The flash loader auto-detects the ESP32 format and parses the partition table
-3. Language: **Xtensa:LE:32:default**
-4. Let auto-analysis run (~60 seconds, produces ~9,200 functions)
+1. Extract the `aqara_fw1` app partition (ota_0 at 0x20000 in the full dump).
+   That is v1.3.3, the active slot, and every ESP32 address in these docs
+   refers to it.
+2. `File → Import File` → choose the **ESP32 Flash Image** loader; language
+   **Xtensa:LE:32:default**. **Don't auto-analyse yet.**
+
+### Fix the Memory Map Before Analysing
+
+The loader has bugs that wreck decompilation if they're left alone:
+
+- **Clear Volatile on every `app_*` block.** The loader marks the flash code
+  block (named `app_IRAM0_400d0020`, but it's really IROM) and the IRAM/DRAM
+  blocks volatile. Then every literal decompiles as a `RamXXXXXXXX` read.
+- **Add `.bss`.** Delete the ROM ELF's `.bss_btdm` block, then add an
+  uninitialised RW block at `0x3FFB4AEC`–`0x3FFDC1FF`.
+- **Add peripherals.** Add volatile blocks at `0x3FF00000`–`0x3FF7FFFF` and
+  `0x60000000`–`0x6003FFFF`.
+- **Disable the "Shared Return Calls" analyzer.** It turns Xtensa
+  intra-function `j` into call+return and splits functions in half.
+
+### Analyse, Then Repair the Literal Pools
+
+Run auto-analysis. Then:
+
+- **Make every `l32r` target data** (pointer or dword), clearing any
+  instructions decoded over it first. The pools sit mostly 64–256 KB
+  *before* their functions, not just before them.
+- **Delete** default-named functions that don't start with an `entry`
+  instruction.
+- **Create** functions at 4-aligned `entry` instructions that follow a
+  return.
+
+The author's Ghidra script `RepairEsp32App.java` automates all of this
+(run it, run it again with `rounds=0`, then run `ApplyFidOnly.java` to apply
+Function ID without re-running every analyzer). These scripts aren't
+published in this repo yet.
+That combination brought bad-instruction bookmarks from 35,115 to 134 and
+literal slots decoded as code from 21,600 to 0.
+
+### Library Names (Function ID)
+
+The stock firmware is **ESP-IDF v4.4.6**; its Wi-Fi/PHY blob versions match
+exactly (PHY `Aug 16 2023`). It was built with idf.py at `-Og`, with SPIRAM
+support, the memw PSRAM cache workaround, and the `esp32-psram` newlib. A
+FidB built from plain v4.4.4 examples matched less than a third as many
+functions.
+
+- **Apply:** attach `esp-idf-v4.4.6-psram.fidb` (Tools → Function ID →
+  Attach existing FidDb), then run One Shot → Function ID. On fw1 that names
+  about 3,270 functions. The FidB and its build scripts aren't in this repo
+  yet.
+- **Rebuild:**
+  - clone esp-idf v4.4.6 with `--recursive`;
+  - build the three reference apps with `idf.py build` (they use `genrefs.py`
+    to reference every library function);
+  - import the ELFs;
+  - run `BuildEspIdfFidbV2.java out=… programs=programs.txt
+    common=common_symbols.txt exclude=exclude_names.txt`.
+- **Not covered:** the HomeKit ADK.
 
 ### Verify Proper Import
 
-After import, you should see proper segments:
-- `app_DROM0_3f400020` — flash-mapped read-only data (strings live here)
-- `app_IRAM0_40080000` — fast IRAM code
-- `app_IRAM0_400d0020` — flash-mapped code (main application)
-- `.text` — ROM code
-- Various `.bss_*` segments for BSS data
+After import you should see:
+- `app_DROM0_3f400020`: flash-mapped read-only data (strings live here)
+- `app_IRAM0_40080000`: fast IRAM code
+- `app_IRAM0_400d0020`: flash-mapped code (the main application; the name
+  is the loader's, really IROM)
+- `.text`: ROM code (about 2,400 ROM functions, named from `esp32_rom.elf`)
+- your added `.bss` and peripheral blocks
 
 If you only see a single `ram:` segment, the flash loader didn't work.
+Expect about 9,500 functions in total (about 7,500 in the app), and a few
+minutes of analysis, not seconds.
+
+### Radar Images
+
+Don't import the extracted radar `.bin` files as raw binaries at base 0;
+that is how the original project's radar addresses ended up shifted (see
+[08-radar-address-map.md](08-radar-address-map.md)). Parse each TI RPRC
+image in `mcu_ota` and create one block per section at its load address,
+language **ARM:LE:32:v7** (Cortex-R4F, ARM mode) for MSS and BSS. Add RAM
+blocks: TCMB `0x08000000`, L3 `0x51000000`, `0x52080000`, peripherals
+`0xFFF00000`. Ghidra has no C674x processor, so DSS sections can only be
+loaded as data.
 
 ## Step 3: Set Up Ghidra MCP
 
@@ -124,9 +196,27 @@ Connect via VNC to configure the plugin, then Claude Code connects via MCP.
 >   [08-radar-address-map.md](08-radar-address-map.md) translates every cited
 >   address to its real load address.
 > - Ten hand-named ESP32 functions in the original project sat on literal
->   words or mid-function (e.g. `HandleCloud_Write_Dispatcher` @ `0x400e3399`
->   is 61 bytes into the function at `0x400e335c`). Treat a label as a
->   pointer into the right area, not as a function start.
+>   words or mid-function, e.g. `HandleCloud_Write_Dispatcher` @ `0x400e3399`
+>   is 61 bytes into the real function at `0x400e335c`. They were moved in
+>   the 2026-11-28 repair:
+>
+>   | Name | Old address | Moved to |
+>   |------|-------------|----------|
+>   | `HandleCloud_Write_Dispatcher` | `0x400e3399` | `0x400e335c` |
+>   | `radar_cloud_attr_write_handlers_23` | `0x400e22b0` | `0x400e22b4` |
+>   | `radar_ranget_sync` | `0x400e3e48` | `0x400e3dfc` |
+>   | `radar_config_init_full` | `0x400e54d0` | `0x400e5478` |
+>   | `radar_ota_set_flag` | `0x400d17c4` (literal word) | `0x400e6f60`* |
+>   | `radar_ota_start_fn` | `0x400d1848` (literal word) | `0x400e75ac`* |
+>   | `radar_ota_xmodem_result` | `0x400d18c4` (literal word) | `0x400e7c80`* |
+>   | `init_radar_config_sequence` | `0x400de8f4` | inside `write_handler` `0x400de8f0` |
+>   | `cloud_sleep_data_process` | `0x400df3f0` | inside `cloud_sleep_data` `0x400df3b4` |
+>   | `radar_paraquery_sync` | `0x400d13c4` (literal word) | loaded by `HandleCloud_Write_Dispatcher` |
+>
+>   \* These three labels sat on literal words (probably the `__func__`
+>   strings used in log calls). They were moved to the function that loads
+>   the literal, which may be a caller rather than the named function itself:
+>   `0x400e6f60` is the function the docs call `radar_ota_start`.
 
 ### Completed: Light Sensor Driver
 
