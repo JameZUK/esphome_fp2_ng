@@ -134,6 +134,15 @@ api:
         - api.respond:
             data: !lambda |-
               id(fp2).json_get_map_data(root);
+    # Lets the card's map editor save zones and boundaries to the sensor.
+    - action: set_map_config
+      supports_response: only
+      variables:
+        config: string
+      then:
+        - api.respond:
+            data: !lambda |-
+              id(fp2).json_set_map_data(config, root);
 
 ota:
   - platform: esphome
@@ -277,22 +286,49 @@ light:
 
 ### 3. Lovelace Card (Optional)
 
-Install via HACS:
-1. HACS > Frontend > Custom repositories
+Install it from the Marketplace (HACS before Home Assistant 2026.11):
+1. Settings > Marketplace > Add from link (HACS: Frontend > Custom repositories)
 2. Add `https://github.com/JameZUK/esphome_fp2_ng`, category: Dashboard
-3. Install and restart HA
+3. Install, then reload the browser
 
-Add to a dashboard:
+Then add the **Aqara FP2** card to a dashboard and pick the FP2 in its
+editor. The card shows:
+- **The live map:** people moving with short trails, zones that fill when
+  occupied, excluded cells, interference spots and entrances, the sensor's
+  field of view and 1 m distance rings. Tap a person for distance, posture,
+  zone and speed. Tap a legend item to hide that layer.
+- **Status chips** for presence, people count, motion, falls, light level and
+  operating mode. Tap one to open the entity.
+- **A panel that follows the mode:** a zone list in Zone Detection, or heart
+  rate, breathing and sleep stage in Sleep Monitoring.
+- **The map editor:** tap the pencil to paint zones, excluded cells,
+  interference spots and entrances by dragging on the map. Set a zone's
+  sensitivity, run auto-detect, and press **Save** to store the map on the
+  sensor. No reflash is needed (see [Zone Grid](#zone-grid)). **YAML** shows
+  the grid in YAML form, for copying into your config.
+
+Saving needs the `set_map_config` API action from the config above. Without
+it the editor still works for copying grids into YAML.
+
 ```yaml
 type: custom:aqara-fp2-card
-entity_prefix: sensor.fp2_bedroom
-title: Bedroom FP2
-auto_tracking: true     # Auto-enable target tracking when card loads (default: false)
-display_mode: full      # full | zoomed (default: full)
-show_grid: true         # Show grid lines (default: true)
-show_sensor_position: true  # Show sensor marker (default: true)
-show_zone_labels: true  # Show zone labels (default: true)
+device: 1a2b3c...          # set by the card editor
+title: Bedroom             # default: the device name
+auto_tracking: true        # turn on Report Targets while the card is visible
+show_trails: true
+show_zone_list: true
+show_zone_labels: true
+show_grid: true
+display_mode: full         # full | zoomed (crop to the cells that aren't excluded)
 ```
+
+Older configs with `entity_prefix: sensor.fp2_bedroom` instead of `device`
+still work. The card finds the device's entities and actions on its own. If it
+can't, set `service_prefix` (the ESPHome node name, e.g. `fp2_bedroom`) or
+point it at entities with `entities: {targets: sensor.x_targets, ...}`.
+
+For a ready-made dashboard view that shows sleep or fall sections only in
+those modes, see [examples/fp2-dashboard.yaml](examples/fp2-dashboard.yaml).
 
 ## Exposed Entities
 
@@ -370,6 +406,18 @@ Zones are defined as 14x14 ASCII grids. Each cell is 0.5 m x 0.5 m, so the grid 
 The grid is placed on the radar's field of view according to `mounting_position`:
 - **Corner mounts:** the 14 columns are exactly the area the radar covers.
 - **Wall mount:** the grid is centred (±3.5 m).
+
+**Drawing zones in the card instead.** With the `set_map_config` action, the
+card's map editor saves grids and zone sensitivities to the sensor, and the
+radar uses them at once. Those saved grids replace the YAML ones, which
+become the defaults:
+- The auto-detect buttons and the Clear buttons save their result the same way.
+- **Reset to YAML** in the editor forgets every saved grid.
+- Changing a grid (or a zone's sensitivity) in the YAML discards the saved
+  copy of that grid at the next boot, so the newer edit always wins.
+- Zone names and entities still come from the YAML. Give a zone a `name:`
+  (e.g. `name: Bed`) to label it on the map; otherwise the card uses the
+  presence entity's name without " Presence".
 
 > **Changed 2026-11-28:** grids used to be placed as if every mount were a right corner. If you drew zones for a `left_corner` (the default) or `wall` mount under the old mapping, check them against the Lovelace card. On a left-corner mount the old grid sat two columns off, and its right-hand two columns could never trigger.
 

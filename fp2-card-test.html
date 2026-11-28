@@ -1,441 +1,243 @@
 <!doctype html>
 <html lang="en">
-    <head>
-        <meta charset="UTF-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-        <title>Aqara FP2 Card Test</title>
-        <style>
-            :root {
-                --primary-color: #03a9f4;
-                --text-primary-color: #ffffff;
-                --primary-text-color: #212121;
-                --secondary-text-color: #727272;
-                --divider-color: #e0e0e0;
-                --card-background-color: #ffffff;
-                --secondary-background-color: #f5f5f5;
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Aqara FP2 card test</title>
+    <!--
+      Local test page for card.js. Serve the repo root over HTTP, e.g.
+        python3 -m http.server 8765
+      and open http://localhost:8765/fp2-card-test.html
+      It stubs the Home Assistant elements the card uses, and fakes the sensor:
+      entities, two people walking around, and the get/set_map_config actions.
+    -->
+    <style>
+      :root, body.light {
+        --primary-color: #03a9f4; --rgb-primary-color: 3, 169, 244; --text-primary-color: #fff;
+        --primary-text-color: #212121; --secondary-text-color: #727272; --divider-color: #e0e0e0;
+        --card-background-color: #fff; --secondary-background-color: #f2f4f7; --success-color: #43a047;
+        --error-color: #db4437; --warning-color: #ffa600; --state-icon-color: #44739e;
+        background: #fafafa;
+      }
+      body.dark {
+        --primary-text-color: #e1e1e1; --secondary-text-color: #9b9b9b; --divider-color: rgba(225,225,225,.12);
+        --card-background-color: #1c1c1c; --secondary-background-color: #282828; --state-icon-color: #44739e;
+        background: #111;
+      }
+      body { font-family: Roboto, system-ui, sans-serif; margin: 0; padding: 16px; color: var(--primary-text-color); }
+      .bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+      .bar button { padding: 6px 10px; border-radius: 6px; border: 1px solid var(--divider-color); background: var(--card-background-color); color: var(--primary-text-color); cursor: pointer; }
+      #host { max-width: 560px; }
+      #host.narrow { max-width: 360px; }
+      #log { font: 12px monospace; white-space: pre-wrap; margin-top: 12px; color: var(--secondary-text-color); max-height: 200px; overflow: auto; }
+    </style>
+  </head>
+  <body class="dark">
+    <div class="bar">
+      <button id="theme">Light / dark</button>
+      <button id="width">Narrow / wide</button>
+      <button data-mode="Zone Detection">Zone mode</button>
+      <button data-mode="Sleep Monitoring">Sleep mode</button>
+      <button id="pause">Pause people</button>
+      <button id="nosave">Toggle set_map_config</button>
+    </div>
+    <div id="host"></div>
+    <div id="log"></div>
+
+    <script>
+      // ---- Home Assistant element stubs ----
+      class HaCard extends HTMLElement {
+        connectedCallback() {
+          this.style.display = "block";
+          this.style.background = "var(--card-background-color)";
+          this.style.borderRadius = "12px";
+          this.style.border = "1px solid var(--divider-color)";
+        }
+      }
+      class HaIcon extends HTMLElement {
+        static get observedAttributes() { return ["icon"]; }
+        connectedCallback() { this._r(); }
+        attributeChangedCallback() { this._r(); }
+        _r() {
+          const size = getComputedStyle(this).getPropertyValue("--mdc-icon-size").trim() || "24px";
+          this.style.cssText = `display:inline-block;width:${size};height:${size};border-radius:50%;border:2px solid currentColor;box-sizing:border-box;opacity:.7`;
+          this.title = this.getAttribute("icon") || "";
+        }
+      }
+      class HaForm extends HTMLElement {
+        set data(d) { this.textContent = "ha-form: " + JSON.stringify(d); }
+      }
+      customElements.define("ha-card", HaCard);
+      customElements.define("ha-icon", HaIcon);
+      customElements.define("ha-form", HaForm);
+
+      const log = (m) => { const el = document.getElementById("log"); el.textContent = `${new Date().toLocaleTimeString()} ${m}\n` + el.textContent; };
+
+      // ---- fake sensor ----
+      const OFF = 1; // wall mount
+      const userHex = (rows) => rows.map((r) => {
+        let w = 0;
+        [...r].forEach((c, x) => { if (c === "X") w |= 1 << (15 - (x + OFF)); });
+        return w.toString(16).padStart(4, "0");
+      }).join("");
+      const blank = Array(14).fill("..............");
+      const bed = blank.slice(); bed[1] = bed[2] = bed[3] = "...XXXX.......";
+      const desk = blank.slice(); desk[6] = desk[7] = "..........XXXX";
+      const edge = blank.slice(); edge[12] = edge[13] = "XXXXXXXXXXXXXX";
+      const exit = blank.slice(); exit[9] = "X.............";  exit[10] = "X.............";
+      const intf = blank.slice(); intf[4] = "............X.";
+
+      const fw = {
+        yaml: { edge_grid: "0".repeat(56), exit_grid: "0".repeat(56), interference_grid: "0".repeat(56), zones: [[userHex(bed), 3], [userHex(desk), 2]] },
+        live: null,
+        overrides: { edge: false, exit: false, interference: false },
+        zoneOverride: [false, false],
+      };
+      fw.live = { edge_grid: userHex(edge), exit_grid: userHex(exit), interference_grid: userHex(intf), zones: fw.yaml.zones.map(([g, s]) => ({ grid: g, sensitivity: s })) };
+      fw.overrides.edge = fw.overrides.exit = fw.overrides.interference = true;
+
+      const mapJson = () => ({
+        version: 2, mounting_position: "wall", grid_col_offset: OFF, left_right_reverse: false, posture_reports: true,
+        edge_grid: fw.live.edge_grid, exit_grid: fw.live.exit_grid, interference_grid: fw.live.interference_grid,
+        overrides: { ...fw.overrides },
+        zones: [
+          { index: 0, id: 1, label: "Bed", sensitivity: fw.live.zones[0].sensitivity, grid: fw.live.zones[0].grid, overridden: fw.zoneOverride[0], name: "Bed Presence",
+            entities: { presence: "Bed Presence", motion: "Bed Motion", people: "Bed People Count", posture: "Bed Posture" } },
+          { index: 1, id: 2, label: "Desk", sensitivity: fw.live.zones[1].sensitivity, grid: fw.live.zones[1].grid, overridden: fw.zoneOverride[1], name: "Desk Presence",
+            entities: { presence: "Desk Presence" } },
+        ],
+      });
+
+      // Mirrors FP2Component::apply_map_json_.
+      function setMap(cfgStr) {
+        let cfg;
+        try { cfg = JSON.parse(cfgStr); } catch (e) { return { success: false, error: "config is not valid JSON" }; }
+        if (cfg.reset) {
+          fw.live = { edge_grid: fw.yaml.edge_grid, exit_grid: fw.yaml.exit_grid, interference_grid: fw.yaml.interference_grid, zones: fw.yaml.zones.map(([g, s]) => ({ grid: g, sensitivity: s })) };
+          fw.overrides = { edge: false, exit: false, interference: false };
+          fw.zoneOverride = [false, false];
+          return { success: true, map: mapJson() };
+        }
+        const hexOk = (v) => typeof v === "string" && /^[0-9a-fA-F]{56}$/.test(v);
+        for (const k of ["edge_grid", "exit_grid", "interference_grid"]) if (k in cfg && !hexOk(cfg[k])) return { success: false, error: "grids must be 56-character hex strings" };
+        for (const z of cfg.zones || []) {
+          if (!(z.index >= 0 && z.index < 2)) return { success: false, error: "zone index out of range" };
+          if ("grid" in z && !hexOk(z.grid)) return { success: false, error: "zone grids must be 56-character hex strings" };
+          if ("sensitivity" in z && !(z.sensitivity >= 1 && z.sensitivity <= 3)) return { success: false, error: "zone sensitivity must be 1 (low), 2 (medium) or 3 (high)" };
+        }
+        for (const k of ["edge_grid", "exit_grid", "interference_grid"]) if (k in cfg) { fw.live[k] = cfg[k]; fw.overrides[k.replace("_grid", "")] = true; }
+        for (const z of cfg.zones || []) {
+          if (z.grid) fw.live.zones[z.index].grid = z.grid;
+          if (z.sensitivity) fw.live.zones[z.index].sensitivity = z.sensitivity;
+          fw.zoneOverride[z.index] = true;
+        }
+        return { success: true, map: mapJson() };
+      }
+
+      // ---- fake hass ----
+      const DEV = "dev_fp2";
+      const ents = {
+        "sensor.fp2_bedroom_targets": "Targets", "binary_sensor.fp2_bedroom_global_presence": "Global Presence",
+        "binary_sensor.fp2_bedroom_global_motion": "Global Motion", "sensor.fp2_bedroom_total_people": "Total People",
+        "switch.fp2_bedroom_report_targets": "Report Targets", "select.fp2_bedroom_operating_mode": "Operating Mode",
+        "sensor.fp2_bedroom_radar_state": "Radar State", "sensor.fp2_bedroom_ambient_light": "Ambient Light",
+        "sensor.fp2_bedroom_heart_rate": "Heart Rate", "sensor.fp2_bedroom_respiration_rate": "Respiration Rate",
+        "sensor.fp2_bedroom_sleep_state": "Sleep State", "binary_sensor.fp2_bedroom_sleep_presence": "Sleep Presence",
+        "binary_sensor.fp2_bedroom_fall_detected": "Fall Detected",
+        "button.fp2_bedroom_calibrate_room_boundaries": "Calibrate Room Boundaries", "button.fp2_bedroom_calibrate_interference": "Calibrate Interference",
+        "binary_sensor.fp2_bedroom_bed_presence": "Bed Presence", "binary_sensor.fp2_bedroom_bed_motion": "Bed Motion",
+        "sensor.fp2_bedroom_bed_people_count": "Bed People Count", "sensor.fp2_bedroom_bed_posture": "Bed Posture",
+        "binary_sensor.fp2_bedroom_desk_presence": "Desk Presence",
+      };
+      const states = {};
+      const set = (id, state, attrs = {}) => (states[id] = { entity_id: id, state: String(state), attributes: { friendly_name: `FP2 Bedroom ${ents[id] || id}`, ...attrs }, last_changed: new Date().toISOString() });
+      set("binary_sensor.fp2_bedroom_global_presence", "on");
+      set("binary_sensor.fp2_bedroom_global_motion", "on");
+      set("sensor.fp2_bedroom_total_people", 2);
+      set("switch.fp2_bedroom_report_targets", "on");
+      set("select.fp2_bedroom_operating_mode", "Zone Detection");
+      set("sensor.fp2_bedroom_radar_state", "Ready");
+      set("sensor.fp2_bedroom_ambient_light", 143.2);
+      set("sensor.fp2_bedroom_heart_rate", 62);
+      set("sensor.fp2_bedroom_respiration_rate", 14);
+      set("sensor.fp2_bedroom_sleep_state", "Light sleep");
+      set("binary_sensor.fp2_bedroom_sleep_presence", "on");
+      set("binary_sensor.fp2_bedroom_fall_detected", "off");
+      set("button.fp2_bedroom_calibrate_room_boundaries", "unknown");
+      set("button.fp2_bedroom_calibrate_interference", "unknown");
+      set("binary_sensor.fp2_bedroom_bed_presence", "off");
+      set("binary_sensor.fp2_bedroom_bed_motion", "off");
+      set("sensor.fp2_bedroom_bed_people_count", 0);
+      set("sensor.fp2_bedroom_bed_posture", "none");
+      set("binary_sensor.fp2_bedroom_desk_presence", "off");
+
+      let saveEnabled = true;
+      const services = () => ({ esphome: { fp2_bedroom_get_map_config: {}, ...(saveEnabled ? { fp2_bedroom_set_map_config: {} } : {}) } });
+
+      function makeHass() {
+        return {
+          states: { ...states },
+          entities: Object.fromEntries(Object.keys(ents).map((id) => [id, { entity_id: id, device_id: DEV, platform: "esphome" }])),
+          devices: { [DEV]: { id: DEV, name: "FP2 Bedroom", name_by_user: null } },
+          services: services(),
+          callService: async (domain, service, data, target, notify, returnResponse) => {
+            log(`callService ${domain}.${service} ${data ? JSON.stringify(data).slice(0, 160) : ""}`);
+            if (domain === "esphome" && service === "fp2_bedroom_get_map_config") return { response: mapJson() };
+            if (domain === "esphome" && service === "fp2_bedroom_set_map_config") {
+              await new Promise((r) => setTimeout(r, 400));
+              return { response: setMap(data.config) };
             }
+            if (domain === "switch") set(data.entity_id, service === "turn_on" ? "on" : "off");
+            push();
+            return {};
+          },
+        };
+      }
 
-            body {
-                font-family:
-                    -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
-                    sans-serif;
-                background: #f0f0f0;
-                padding: 20px;
-                margin: 0;
-            }
+      // ---- two people walking ----
+      let t0 = Date.now(), paused = false;
+      function targetsB64() {
+        const t = (Date.now() - t0) / 1000;
+        const people = [
+          { id: 0, x: 150 + 120 * Math.sin(t / 4), y: 150 + 40 * Math.cos(t / 3), speed: 40, posture: 2, zone: 1 },
+          { id: 3, x: -150 + 60 * Math.cos(t / 5), y: 330 + 80 * Math.sin(t / 6), speed: 80, posture: 1, zone: 2 },
+        ];
+        const bytes = [people.length];
+        const i16 = (v) => { v = Math.round(v) & 0xffff; bytes.push(v >> 8, v & 0xff); };
+        for (const p of people) {
+          bytes.push(p.id); i16(p.x); i16(p.y); i16(0); i16(p.speed); i16(0); bytes.push(0, p.posture, p.zone);
+        }
+        return { b64: btoa(String.fromCharCode(...bytes)), people };
+      }
 
-            .container {
-                max-width: 800px;
-                margin: 0 auto;
-            }
+      let card;
+      function push() {
+        if (!paused) {
+          const { b64, people } = targetsB64();
+          set("sensor.fp2_bedroom_targets", b64);
+          const inBed = people.some((p) => p.zone === 1 && p.x > 100);
+          set("binary_sensor.fp2_bedroom_bed_presence", inBed ? "on" : "off");
+          set("sensor.fp2_bedroom_bed_people_count", inBed ? 1 : 0);
+          set("sensor.fp2_bedroom_bed_posture", inBed ? "sitting" : "none");
+          set("binary_sensor.fp2_bedroom_desk_presence", "on");
+        }
+        if (card) card.hass = makeHass();
+      }
 
-            .test-controls {
-                background: white;
-                padding: 20px;
-                margin-bottom: 20px;
-                border-radius: 8px;
-                box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
-            }
-
-            .test-controls h2 {
-                margin-top: 0;
-            }
-
-            .control-group {
-                margin-bottom: 15px;
-            }
-
-            .control-group label {
-                display: inline-block;
-                width: 150px;
-                font-weight: 500;
-            }
-
-            .control-group button {
-                padding: 8px 16px;
-                margin-right: 8px;
-                background: var(--primary-color);
-                color: white;
-                border: none;
-                border-radius: 4px;
-                cursor: pointer;
-            }
-
-            .control-group button:hover {
-                opacity: 0.9;
-            }
-
-            /* Mock ha-card styles */
-            ha-card {
-                display: block;
-                background: var(--card-background-color);
-                border-radius: 8px;
-                box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
-            }
-
-            /* Mock ha-icon */
-            ha-icon {
-                display: inline-block;
-                width: 24px;
-                height: 24px;
-            }
-
-            ha-icon::before {
-                content: "⚙️";
-                font-size: 20px;
-            }
-        </style>
-    </head>
-    <body>
-        <div class="container">
-            <h1>Aqara FP2 Card Test Environment</h1>
-
-            <div class="test-controls">
-                <h2>Test Controls</h2>
-
-                <div class="control-group">
-                    <label>Zone Occupancy:</label>
-                    <button onclick="toggleZoneOccupancy(1)">
-                        Toggle Zone 1
-                    </button>
-                    <button onclick="toggleZoneOccupancy(2)">
-                        Toggle Zone 2
-                    </button>
-                </div>
-
-                <div class="control-group">
-                    <label>Targets:</label>
-                    <button onclick="addRandomTarget()">Add Target</button>
-                    <button onclick="removeTarget()">Remove Target</button>
-                    <button onclick="clearTargets()">Clear All</button>
-                </div>
-
-                <div class="control-group">
-                    <label>Mounting:</label>
-                    <button onclick="setMounting('wall')">Wall</button>
-                    <button onclick="setMounting('left_upper_corner')">
-                        Left Corner
-                    </button>
-                    <button onclick="setMounting('right_upper_corner')">
-                        Right Corner
-                    </button>
-                </div>
-
-                <div class="control-group">
-                    <label>Animation:</label>
-                    <button onclick="toggleAnimation()">
-                        Start/Stop Target Movement
-                    </button>
-                </div>
-            </div>
-
-            <aqara-fp2-card id="test-card"></aqara-fp2-card>
-        </div>
-
-        <script>
-            // Mock Home Assistant API and data
-            let mockHassStates = {};
-            let mockHassDevices = {};
-            let mockHassEntities = {};
-            let animationInterval = null;
-
-            // Device and entity IDs
-            const MAIN_DEVICE_ID = "fp2_test_main_device";
-            const ZONE1_DEVICE_ID = "fp2_test_zone_1_device";
-            const ZONE2_DEVICE_ID = "fp2_test_zone_2_device";
-
-            // Helper to create a grid hex bitmap string (14 rows × 4 hex chars = 56 chars)
-            // Each row is represented by 4 hex characters (2 bytes), with the 14 LSBs indicating cell states
-            function createGrid(cellCallback) {
-                let grid = "";
-                for (let y = 0; y < 14; y++) {
-                    let rowBits = 0;
-                    // Pack 14 cells into a 16-bit value (only 14 LSBs used)
-                    for (let x = 0; x < 14; x++) {
-                        if (cellCallback(x, y)) {
-                            rowBits |= 1 << x;
-                        }
-                    }
-                    // Write as 4 hex characters (zero-padded)
-                    grid += rowBits.toString(16).padStart(4, "0");
-                }
-                return grid;
-            }
-
-            // Initialize mock entities
-            function initMockEntities() {
-                const prefix = "sensor.fp2_test";
-
-                // --- Device Registry Setup ---
-                // Main FP2 device
-                mockHassDevices[MAIN_DEVICE_ID] = {
-                    id: MAIN_DEVICE_ID,
-                    name: "Test FP2 Sensor",
-                    model: "Aqara FP2",
-                    manufacturer: "Aqara",
-                };
-
-                // Zone 1 sub-device
-                mockHassDevices[ZONE1_DEVICE_ID] = {
-                    id: ZONE1_DEVICE_ID,
-                    name: "Zone 1 - Living Area",
-                    via_device_id: MAIN_DEVICE_ID,
-                };
-
-                // Zone 2 sub-device
-                mockHassDevices[ZONE2_DEVICE_ID] = {
-                    id: ZONE2_DEVICE_ID,
-                    name: "Zone 2 - Desk Area",
-                    via_device_id: MAIN_DEVICE_ID,
-                };
-
-                // --- Static Zone Definitions (Global Text Sensors) ---
-                // These are global zones that define the sensor's static configuration
-
-                // Edge label grid - marks cells that are outside the detection area
-                mockHassStates[`${prefix}_edge_label_grid`] = {
-                    state: createGrid((x, y) => {
-                        return x < 1 || x > 12 || y < 1 || y > 12;
-                    }),
-                    attributes: {},
-                };
-                mockHassEntities[`${prefix}_edge_label_grid`] = {
-                    entity_id: `${prefix}_edge_label_grid`,
-                    device_id: MAIN_DEVICE_ID,
-                };
-
-                // Entry/exit zone grid - marks cells designated as entry/exit areas
-                mockHassStates[`${prefix}_entry_exit_grid`] = {
-                    state: createGrid((x, y) => {
-                        return x === 7 && y === 1; // Door at top center
-                    }),
-                    attributes: {},
-                };
-                mockHassEntities[`${prefix}_entry_exit_grid`] = {
-                    entity_id: `${prefix}_entry_exit_grid`,
-                    device_id: MAIN_DEVICE_ID,
-                };
-
-                // Interference source grid - marks cells with known interference sources
-                mockHassStates[`${prefix}_interference_grid`] = {
-                    state: createGrid((x, y) => {
-                        return x === 10 && y === 10; // Fan in corner
-                    }),
-                    attributes: {},
-                };
-                mockHassEntities[`${prefix}_interference_grid`] = {
-                    entity_id: `${prefix}_interference_grid`,
-                    device_id: MAIN_DEVICE_ID,
-                };
-
-                // --- Detection Zones (Sub-Devices) ---
-                // Each zone is registered as a sub-device (via_device_id points to main FP2 device)
-                // Each zone sub-device has: map, occupancy state, and motion sensors
-
-                // Zone 1 - Living area (4x4 zone)
-                const zone1Prefix = `${prefix}_zone_1`;
-                mockHassStates[`${zone1Prefix}_map`] = {
-                    state: createGrid((x, y) => {
-                        return x >= 3 && x <= 6 && y >= 3 && y <= 6;
-                    }),
-                    attributes: {},
-                };
-                mockHassEntities[`${zone1Prefix}_map`] = {
-                    entity_id: `${zone1Prefix}_map`,
-                    device_id: ZONE1_DEVICE_ID,
-                };
-
-                mockHassStates[`${zone1Prefix}_occupancy`] = {
-                    state: "off",
-                    attributes: {},
-                };
-                mockHassEntities[`${zone1Prefix}_occupancy`] = {
-                    entity_id: `${zone1Prefix}_occupancy`,
-                    device_id: ZONE1_DEVICE_ID,
-                };
-
-                mockHassStates[`${zone1Prefix}_motion`] = {
-                    state: "none",
-                    attributes: {},
-                };
-                mockHassEntities[`${zone1Prefix}_motion`] = {
-                    entity_id: `${zone1Prefix}_motion`,
-                    device_id: ZONE1_DEVICE_ID,
-                };
-
-                // Zone 2 - Desk area (3x3 zone)
-                const zone2Prefix = `${prefix}_zone_2`;
-                mockHassStates[`${zone2Prefix}_map`] = {
-                    state: createGrid((x, y) => {
-                        return x >= 8 && x <= 10 && y >= 5 && y <= 7;
-                    }),
-                    attributes: {},
-                };
-                mockHassEntities[`${zone2Prefix}_map`] = {
-                    entity_id: `${zone2Prefix}_map`,
-                    device_id: ZONE2_DEVICE_ID,
-                };
-
-                mockHassStates[`${zone2Prefix}_occupancy`] = {
-                    state: "off",
-                    attributes: {},
-                };
-                mockHassEntities[`${zone2Prefix}_occupancy`] = {
-                    entity_id: `${zone2Prefix}_occupancy`,
-                    device_id: ZONE2_DEVICE_ID,
-                };
-
-                mockHassStates[`${zone2Prefix}_motion`] = {
-                    state: "none",
-                    attributes: {},
-                };
-                mockHassEntities[`${zone2Prefix}_motion`] = {
-                    entity_id: `${zone2Prefix}_motion`,
-                    device_id: ZONE2_DEVICE_ID,
-                };
-
-                // --- Full Location Data Sensor ---
-                // Text sensor containing JSON array with all target locations
-                // Format: [{ id, x, y, velocity_x, velocity_y }, ...]
-                mockHassStates[`${prefix}_targets`] = {
-                    state: JSON.stringify([]),
-                    attributes: {},
-                };
-                mockHassEntities[`${prefix}_targets`] = {
-                    entity_id: `${prefix}_targets`,
-                    device_id: MAIN_DEVICE_ID,
-                };
-            }
-
-            // Mock Home Assistant object
-            const mockHass = {
-                states: mockHassStates,
-                devices: mockHassDevices,
-                entities: mockHassEntities,
-                callService: function (domain, service, data) {
-                    console.log("Mock service call:", domain, service, data);
-                },
-            };
-
-            // Test control functions
-            function toggleZoneOccupancy(zoneId) {
-                const prefix = "sensor.fp2_test";
-                const zonePrefix = `${prefix}_zone_${zoneId}`;
-                const entity = mockHassStates[`${zonePrefix}_occupancy`];
-                if (entity) {
-                    entity.state = entity.state === "on" ? "off" : "on";
-                    updateCard();
-                }
-            }
-
-            function addRandomTarget() {
-                const prefix = "sensor.fp2_test";
-                const targetsEntity = mockHassStates[`${prefix}_targets`];
-                const targets = JSON.parse(targetsEntity.state);
-
-                // Positions are in fixed-point format (1/100 scale)
-                // Grid positions 2-12, so 200-1200 in fixed-point
-                const newTarget = {
-                    id: targets.length + 1,
-                    x: Math.round((2 + Math.random() * 10) * 100),
-                    y: Math.round((2 + Math.random() * 10) * 100),
-                    velocity_x: Math.round((Math.random() - 0.5) * 200),
-                    velocity_y: Math.round((Math.random() - 0.5) * 200),
-                };
-
-                targets.push(newTarget);
-                targetsEntity.state = JSON.stringify(targets);
-                updateCard();
-            }
-
-            function removeTarget() {
-                const prefix = "sensor.fp2_test";
-                const targetsEntity = mockHassStates[`${prefix}_targets`];
-                const targets = JSON.parse(targetsEntity.state);
-
-                if (targets.length > 0) {
-                    targets.pop();
-                    targetsEntity.state = JSON.stringify(targets);
-                    updateCard();
-                }
-            }
-
-            function clearTargets() {
-                const prefix = "sensor.fp2_test";
-                mockHassStates[`${prefix}_targets`].state = JSON.stringify([]);
-                updateCard();
-            }
-
-            function setMounting(position) {
-                const card = document.getElementById("test-card");
-                card.config.mounting_position = position;
-                updateCard();
-            }
-
-            function toggleAnimation() {
-                if (animationInterval) {
-                    clearInterval(animationInterval);
-                    animationInterval = null;
-                } else {
-                    animationInterval = setInterval(() => {
-                        const prefix = "sensor.fp2_test";
-                        const targetsEntity =
-                            mockHassStates[`${prefix}_targets`];
-                        const targets = JSON.parse(targetsEntity.state);
-
-                        // Move targets based on velocity
-                        // Positions and velocities are in fixed-point format (1/100 scale)
-                        targets.forEach((target) => {
-                            target.x += Math.round(target.velocity_x * 0.1);
-                            target.y += Math.round(target.velocity_y * 0.1);
-
-                            // Bounce off edges (considering edge labels)
-                            // Grid boundaries are 2-12, so 200-1200 in fixed-point
-                            if (target.x < 200 || target.x > 1200)
-                                target.velocity_x *= -1;
-                            if (target.y < 200 || target.y > 1200)
-                                target.velocity_y *= -1;
-
-                            // Clamp position
-                            target.x = Math.max(200, Math.min(1200, target.x));
-                            target.y = Math.max(200, Math.min(1200, target.y));
-                        });
-
-                        targetsEntity.state = JSON.stringify(targets);
-                        updateCard();
-                    }, 100);
-                }
-            }
-
-            function updateCard() {
-                const card = document.getElementById("test-card");
-                card.hass = mockHass;
-            }
-
-            // Initialize when page loads
-            window.addEventListener("DOMContentLoaded", () => {
-                initMockEntities();
-
-                const card = document.getElementById("test-card");
-                card.setConfig({
-                    entity_prefix: "sensor.fp2_test",
-                    title: "Test FP2 Sensor",
-                    display_mode: "full",
-                    show_grid: true,
-                    show_sensor_position: true,
-                    show_zone_labels: true,
-                    mounting_position: "wall",
-                    // Position conversion settings (for debugging if values don't match):
-                    // position_scale: 0.01,    // Default: 0.01 (1/100 fixed-point)
-                    // position_bias_x: 0,      // Default: 0 (no X offset)
-                    // position_bias_y: 0,      // Default: 0 (no Y offset)
-                });
-
-                card.hass = mockHass;
-            });
-        </script>
-
-        <!-- Include the card implementation from card.js -->
-        <script src="card.js"></script>
-    </body>
+      document.getElementById("theme").onclick = () => { document.body.classList.toggle("dark"); document.body.classList.toggle("light"); };
+      document.getElementById("width").onclick = () => document.getElementById("host").classList.toggle("narrow");
+      document.getElementById("pause").onclick = () => (paused = !paused);
+      document.getElementById("nosave").onclick = () => { saveEnabled = !saveEnabled; log(`set_map_config ${saveEnabled ? "on" : "off"}`); push(); };
+      document.querySelectorAll("[data-mode]").forEach((b) => (b.onclick = () => { set("select.fp2_bedroom_operating_mode", b.dataset.mode); push(); }));
+      window.__fp2 = { fw, setMap, mapJson, push, states };
+    </script>
+    <script type="module">
+      import "./card.js";
+      card = document.createElement("aqara-fp2-card");
+      card.setConfig({ device: "dev_fp2", auto_tracking: true });
+      document.getElementById("host").append(card);
+      push();
+      setInterval(push, 500);
+    </script>
+  </body>
 </html>

@@ -1,726 +1,1323 @@
 /**
- * Aqara FP2 Presence Sensor Card for Home Assistant
+ * Aqara FP2 card for Home Assistant (esphome_fp2_ng), v2.
  *
- * Configuration options:
- * - entity_prefix: (required) The entity prefix for the FP2 sensor (e.g., "sensor.fp2_living_room")
- * - title: (optional) Card title
- * - display_mode: (optional) "full" or "zoomed" - Default: "full"
- * - show_grid: (optional) Show grid lines - Default: true
- * - show_sensor_position: (optional) Show sensor position marker - Default: true
- * - show_zone_labels: (optional) Show zone labels - Default: true
- * - auto_tracking: (optional) Automatically enable target tracking when card loads - Default: false
+ * Live radar map with zones, room boundaries, interference and entrance
+ * areas, moving people with trails, and an editor that saves the map to the
+ * sensor (needs the `set_map_config` API action, see README).
+ *
+ * Config:
+ *   type: custom:aqara-fp2-card
+ *   device: <device id>            # pick it in the visual editor
+ *   entity_prefix: sensor.fp2_x    # older alternative to `device`
+ *   title: Bedroom                 # default: the device name
+ *   auto_tracking: true            # turn Report Targets on while the card is shown
+ *   show_trails: true
+ *   show_grid: true
+ *   show_zone_labels: true
+ *   show_zone_list: true
+ *   display_mode: full             # full | zoomed (crop to the non-excluded area)
+ *   service_prefix: fp2_bedroom    # only if the card can't find the device's actions
+ *   entities: { targets: sensor.x_targets, ... }   # only to override discovery
+ *
+ * The DOM is built with createElement/textContent only (no HTML strings).
  */
+
+const CARD_VERSION = "2.0.0";
+const GRID = 14; // user grid: 14 x 14 cells of 0.5 m
+const TRAIL_MS = 12000;
+const TRAIL_POINTS = 40;
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+const ZONE_COLORS = ["#4f8ef7", "#b46ee0", "#26a69a", "#f0a030", "#ec5f9a", "#5c6bc0", "#8bc34a", "#a1887f", "#26c6da", "#d4c22a"];
+const TARGET_COLORS = ["#ff9f1c", "#2ec4b6", "#e71d73", "#9b5de5", "#00bbf9", "#f15bb5", "#a7c957", "#fee440", "#ff595e", "#8ac926"];
+
+// 0x0117 byte 12 / 0x0154 posture values (names follow the component; still
+// unverified against the radar firmware).
+const POSTURES = {
+  1: { label: "standing", icon: "mdi:human-handsdown" },
+  2: { label: "sitting", icon: "mdi:seat-recline-normal" },
+  3: { label: "lying", icon: "mdi:bed" },
+};
+
+const LAYERS = {
+  zones: { label: "Zones", icon: "mdi:vector-square" },
+  edge: { label: "Excluded", icon: "mdi:border-none-variant", key: "edge_grid", yaml: "edge_grid" },
+  interference: { label: "Interference", icon: "mdi:signal-off", key: "interference_grid", yaml: "interference_grid" },
+  exit: { label: "Entrances", icon: "mdi:door-open", key: "exit_grid", yaml: "exit_grid" },
+  targets: { label: "People", icon: "mdi:account" },
+  trails: { label: "Trails", icon: "mdi:chart-timeline-variant" },
+};
+
+// role -> [domain, entity_id suffixes]
+const ROLES = {
+  targets: ["sensor", ["targets"]],
+  presence: ["binary_sensor", ["global_presence"]],
+  motion: ["binary_sensor", ["global_motion"]],
+  people: ["sensor", ["total_people"]],
+  report: ["switch", ["report_targets"]],
+  mode: ["select", ["operating_mode"]],
+  radar_state: ["sensor", ["radar_state"]],
+  light: ["sensor", ["ambient_light"]],
+  heart_rate: ["sensor", ["heart_rate"]],
+  respiration: ["sensor", ["respiration_rate"]],
+  sleep_state: ["sensor", ["sleep_state"]],
+  sleep_presence: ["binary_sensor", ["sleep_presence"]],
+  fall: ["binary_sensor", ["fall_detected"]],
+  calibrate_edge: ["button", ["calibrate_room_boundaries"]],
+  calibrate_interference: ["button", ["calibrate_interference"]],
+};
+
+// ---------- DOM helpers ----------
+
+function append(el, children) {
+  for (const c of children.flat(Infinity)) {
+    if (c === null || c === undefined || c === false || c === "") continue;
+    el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return el;
+}
+
+// HTML element. props: class, text, style {prop: value}, dataset, on<event>, attributes.
+function h(tag, props, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k === "text") el.textContent = v;
+    else if (k === "style") for (const [sk, sv2] of Object.entries(v)) el.style.setProperty(sk, sv2);
+    else if (k === "dataset") Object.assign(el.dataset, v);
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k, v === true ? "" : String(v));
+  }
+  return append(el, children);
+}
+
+// SVG element.
+function sv(tag, attrs, ...children) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === "text") el.textContent = v;
+    else if (k === "style") for (const [sk, sv2] of Object.entries(v)) el.style.setProperty(sk, sv2);
+    else el.setAttribute(k, String(v));
+  }
+  return append(el, children);
+}
+
+const icon = (name) => h("ha-icon", { icon: name });
+
+// Home Assistant's slugify(): strip accents and apostrophes, lowercase,
+// everything else to "_".
+const slugify = (v) =>
+  String(v ?? "")
+    .normalize("NFKD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase()
+    .replace(/['’]/g, "")
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+
+// ---------- grid helpers ----------
+
+const emptyCells = () => Array.from({ length: GRID }, () => Array(GRID).fill(false));
+const cloneCells = (c) => c.map((r) => r.slice());
+const sameCells = (a, b) => a.every((r, y) => r.every((v, x) => v === b[y][x]));
+const countCells = (c) => c.reduce((n, r) => n + r.filter(Boolean).length, 0);
+
+// 56-hex card format (radar row words 0-13, bit 15 = radar column 0) <-> user cells.
+function hexToCells(hex, off) {
+  const cells = emptyCells();
+  if (typeof hex !== "string" || hex.length < GRID * 4) return cells;
+  for (let y = 0; y < GRID; y++) {
+    const word = parseInt(hex.substr(y * 4, 4), 16) || 0;
+    for (let x = 0; x < GRID; x++) cells[y][x] = ((word >> (15 - (x + off))) & 1) === 1;
+  }
+  return cells;
+}
+
+// Keeps the radar columns outside the user window as they were in `orig`.
+function cellsToHex(cells, off, orig) {
+  let windowMask = 0;
+  for (let x = 0; x < GRID; x++) windowMask |= 1 << (15 - (x + off));
+  let out = "";
+  for (let y = 0; y < GRID; y++) {
+    const prev = typeof orig === "string" && orig.length >= GRID * 4 ? parseInt(orig.substr(y * 4, 4), 16) || 0 : 0;
+    let word = prev & ~windowMask & 0xffff;
+    for (let x = 0; x < GRID; x++) if (cells[y][x]) word |= 1 << (15 - (x + off));
+    out += word.toString(16).padStart(4, "0");
+  }
+  return out;
+}
+
+const cellsToYaml = (cells) => cells.map((r) => r.map((v) => (v ? "X" : ".")).join("")).join("\n");
+
+// Path of unit squares for every set cell, the outline between set and unset
+// cells, and an X in every set cell.
+function cellsPath(cells) {
+  let d = "";
+  for (let y = 0; y < GRID; y++) for (let x = 0; x < GRID; x++) if (cells[y][x]) d += `M${x} ${y}h1v1h-1z`;
+  return d;
+}
+function outlinePath(cells) {
+  const on = (x, y) => x >= 0 && y >= 0 && x < GRID && y < GRID && cells[y][x];
+  let d = "";
+  for (let y = 0; y < GRID; y++)
+    for (let x = 0; x < GRID; x++) {
+      if (!cells[y][x]) continue;
+      if (!on(x, y - 1)) d += `M${x} ${y}h1`;
+      if (!on(x, y + 1)) d += `M${x} ${y + 1}h1`;
+      if (!on(x - 1, y)) d += `M${x} ${y}v1`;
+      if (!on(x + 1, y)) d += `M${x + 1} ${y}v1`;
+    }
+  return d;
+}
+function crossPath(cells) {
+  let d = "";
+  for (let y = 0; y < GRID; y++)
+    for (let x = 0; x < GRID; x++) if (cells[y][x]) d += `M${x + 0.25} ${y + 0.25}l0.5 0.5M${x + 0.75} ${y + 0.25}l-0.5 0.5`;
+  return d;
+}
+
+function decodeTargets(b64) {
+  if (!b64 || b64 === "unknown" || b64 === "unavailable") return [];
+  try {
+    const bin = atob(b64);
+    const b = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+    const i16 = (o) => {
+      const v = (b[o] << 8) | b[o + 1];
+      return v > 32767 ? v - 65536 : v;
+    };
+    const out = [];
+    for (let i = 0; i < (b[0] || 0); i++) {
+      const o = 1 + i * 14;
+      if (o + 14 > b.length) break;
+      // 0x0117 record: id, x/y cm, [5-6] 0, [7-8] speed*100, [11] flag,
+      // [12] posture (0xFF = none), [13] zone id.
+      out.push({ id: b[o], x: i16(o + 1), y: i16(o + 3), speed: i16(o + 7), posture: b[o + 12], zone: b[o + 13] });
+    }
+    return out;
+  } catch (e) {
+    return [];
+  }
+}
+
 class AqaraFP2Card extends HTMLElement {
-  // Entity names and the card title come from user config; never put them
-  // into innerHTML unescaped.
-  // Same rules as Home Assistant's slugify(): strip accents and apostrophes,
-  // lowercase, collapse everything else to "_".
-  static slugify(value) {
-    return String(value).normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
-      .toLowerCase().replace(/['\u2019]/g, "").replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+  static getConfigElement() {
+    return document.createElement("aqara-fp2-card-editor");
   }
 
-  static escapeHtml(value) {
-    return String(value).replace(/[&<>"']/g, (c) => ({
-      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-    })[c]);
+  static getStubConfig(hass) {
+    const ent = Object.values(hass?.entities || {}).find(
+      (e) => e.platform === "esphome" && /^sensor\..+_targets$/.test(e.entity_id) && e.device_id,
+    );
+    return ent ? { device: ent.device_id } : { entity_prefix: "sensor.fp2" };
   }
 
   constructor() {
     super();
-    this.config = {};
-    this.displayMode = "full";
-    this.showGrid = true;
-    this.showSensorPosition = true;
-    this.showZoneLabels = true;
-    this.gridSize = 14;
-    this._lastRender = 0;
-    this._pendingUpdate = null;
+    this.attachShadow({ mode: "open" });
+    this._config = {};
+    this._mapConfig = null;
+    this._mapError = null;
+    this._layers = { zones: true, edge: true, interference: true, exit: true, targets: true, trails: true };
+    this._trails = new Map();
+    this._targetEls = new Map();
+    this._edit = null;
+    this._selectedTarget = null;
+    this._lastUpdate = 0;
+    this._pending = null;
+  }
+
+  setConfig(config) {
+    if (!config || (!config.device && !config.entity_prefix && !config.entities?.targets)) {
+      throw new Error("Pick the FP2 device (or set entity_prefix)");
+    }
+    const changed = JSON.stringify(config) !== JSON.stringify(this._config);
+    this._config = { ...config };
+    this._layers.trails = config.show_trails !== false;
+    if (changed) {
+      this._resolved = null;
+      this._mapConfig = null;
+      this._mapError = null;
+      this._built = false;
+      if (this._hass) this._update(true);
+    }
   }
 
   set hass(hass) {
     this._hass = hass;
-    if (!this.content) {
-      this.initializeCard();
-    }
-    // Throttle updates — radar streams at 2-3Hz but hass fires on ANY state change
-    const now = Date.now();
-    if (now - this._lastRender < 250) {
-      if (!this._pendingUpdate) {
-        this._pendingUpdate = setTimeout(() => {
-          this._pendingUpdate = null;
-          this._doUpdate();
-        }, 250 - (now - this._lastRender));
-      }
+    if (!this._built) {
+      this._update(true);
       return;
     }
-    this._doUpdate();
-  }
-
-  _doUpdate() {
-    this._lastRender = Date.now();
-    if (!this._hass || !this.canvas) return;
-    const data = this.gatherEntityData();
-    this.updateLiveViewButton();
-    this.renderCanvas(data);
-    this.updateInfoPanel(data);
-  }
-
-  setConfig(config) {
-    if (!config.entity_prefix) {
-      throw new Error("You need to define entity_prefix");
+    const wait = 200 - (Date.now() - this._lastUpdate);
+    if (wait > 0) {
+      if (!this._pending)
+        this._pending = setTimeout(() => {
+          this._pending = null;
+          this._update();
+        }, wait);
+      return;
     }
-    this.config = config;
-    this.displayMode = config.display_mode || "full";
-    this.showGrid = config.show_grid !== false;
-    this.showSensorPosition = config.show_sensor_position !== false;
-    this.showZoneLabels = config.show_zone_labels !== false;
-    this.autoTracking = config.auto_tracking === true;
+    this._update();
   }
 
-  getReportTargetsSwitchEntity() {
-    const prefix = this.config.entity_prefix;
-    const deviceName = prefix.replace(/^[^.]+\./, '');
-    return `switch.${deviceName}_report_targets`;
+  connectedCallback() {
+    if (this._config.auto_tracking && this._hass) this._setTracking(true, true);
   }
 
-  toggleLiveView() {
-    const switchEntity = this.getReportTargetsSwitchEntity();
-    const switchState = this._hass.states[switchEntity];
-    if (!switchState) return;
-    const service = switchState.state === 'on' ? 'turn_off' : 'turn_on';
-    this._hass.callService('switch', service, { entity_id: switchEntity });
+  disconnectedCallback() {
+    if (this._pending) clearTimeout(this._pending);
+    this._pending = null;
+    if (this._autoTracked) this._setTracking(false, true);
   }
 
-  async fetchMapConfig() {
-    const deviceName = this.config.entity_prefix.replace(/^[^.]+\./, '');
-    const service = `${deviceName}_get_map_config`;
-    try {
-      const response = await this._hass.callService('esphome', service, {}, undefined, undefined, true);
-      this.mapConfig = response.response;
-      this._doUpdate();
-    } catch (e) {
-      console.error(`[FP2 Card] Failed to fetch map config:`, e);
-    }
+  getCardSize() {
+    return 9;
   }
 
-  // Resolve CSS variable to actual color for canvas (canvas can't use var())
-  _resolveColor(varName, fallback) {
-    if (!this._computedStyle) {
-      this._computedStyle = getComputedStyle(this);
-    }
-    return this._computedStyle.getPropertyValue(varName).trim() || fallback;
+  getGridOptions() {
+    return { columns: 12, rows: "auto", min_columns: 6 };
   }
 
-  initializeCard() {
-    this.innerHTML = `
-      <ha-card>
-        <div class="fp2-header">
-          <div class="fp2-title">${AqaraFP2Card.escapeHtml(this.config.title || "Aqara FP2")}</div>
-          <div class="fp2-controls">
-            <button class="fp2-btn live-view-toggle" title="Toggle Live Tracking">
-              <ha-icon icon="mdi:crosshairs-gps"></ha-icon>
-            </button>
-          </div>
-        </div>
-        <div class="fp2-content">
-          <canvas id="fp2-canvas"></canvas>
-        </div>
-        <div class="fp2-info"></div>
-      </ha-card>
-      <style>
-        ha-card {
-          padding: 16px;
-          overflow: hidden;
-        }
-        .fp2-header {
-          display: flex;
-          justify-content: space-between;
-          align-items: center;
-          margin-bottom: 12px;
-        }
-        .fp2-title {
-          font-size: 18px;
-          font-weight: 500;
-          color: var(--primary-text-color);
-        }
-        .fp2-controls {
-          display: flex;
-          gap: 8px;
-        }
-        .fp2-btn {
-          background: var(--secondary-background-color);
-          border: 1px solid var(--divider-color);
-          border-radius: 8px;
-          padding: 6px 8px;
-          cursor: pointer;
-          color: var(--primary-text-color);
-          transition: all 0.2s ease;
-        }
-        .fp2-btn:hover {
-          background: var(--primary-color);
-          color: var(--text-primary-color);
-        }
-        .fp2-btn.active {
-          background: var(--primary-color);
-          color: var(--text-primary-color);
-          box-shadow: 0 0 8px rgba(var(--rgb-primary-color), 0.4);
-        }
-        .fp2-content {
-          display: flex;
-          flex-direction: column;
-        }
-        .fp2-content {
-          position: relative;
-        }
-        #fp2-canvas {
-          width: 100%;
-          height: auto;
-          max-width: 100%;
-          display: block;
-          border-radius: 8px;
-          box-sizing: border-box;
-        }
-        .fp2-info {
-          position: absolute;
-          bottom: 8px;
-          left: 8px;
-          right: 8px;
-          display: flex;
-          flex-wrap: wrap;
-          gap: 8px;
-          padding: 6px 10px;
-          background: rgba(0,0,0,0.6);
-          backdrop-filter: blur(4px);
-          border-radius: 6px;
-          font-size: 13px;
-          color: var(--secondary-text-color);
-        }
-        .fp2-info .fp2-stat {
-          display: flex;
-          align-items: center;
-          gap: 4px;
-        }
-        .fp2-info .fp2-dot {
-          width: 8px;
-          height: 8px;
-          border-radius: 50%;
-          display: inline-block;
-        }
-        .fp2-info .fp2-dot.presence { background: #4CAF50; }
-        .fp2-info .fp2-dot.no-presence { background: #666; }
-        .fp2-info .fp2-dot.target { background: #FF9800; }
-        .fp2-info .fp2-dot.zone-on { background: #42A5F5; }
-        .fp2-info .fp2-dot.zone-off { background: rgba(66,165,245,0.3); }
-      </style>
-    `;
+  // ---------- entity and action discovery ----------
 
-    this.content = this.querySelector(".fp2-content");
-    this.canvas = this.querySelector("#fp2-canvas");
-    this.ctx = this.canvas.getContext("2d");
-    this.infoPanel = this.querySelector(".fp2-info");
-
-    this.querySelector(".live-view-toggle").addEventListener("click", () => this.toggleLiveView());
-    this.canvas.addEventListener("click", (e) => this.handleCanvasClick(e));
-
-    this.resizeObserver = new ResizeObserver(() => this._doUpdate());
-    this.resizeObserver.observe(this.content);
-
-    this.fetchMapConfig();
-
-    // Auto-enable tracking when card loads
-    if (this.autoTracking) {
-      this._enableTracking();
-    }
-  }
-
-  _enableTracking() {
-    const switchEntity = this.getReportTargetsSwitchEntity();
-    const switchState = this._hass && this._hass.states[switchEntity];
-    if (switchState && switchState.state === 'off') {
-      this._hass.callService('switch', 'turn_on', { entity_id: switchEntity });
-      this._autoTrackingEnabled = true;
-    }
-  }
-
-  _disableTracking() {
-    if (!this._autoTrackingEnabled) return;
-    const switchEntity = this.getReportTargetsSwitchEntity();
-    const switchState = this._hass && this._hass.states[switchEntity];
-    if (switchState && switchState.state === 'on') {
-      this._hass.callService('switch', 'turn_off', { entity_id: switchEntity });
-    }
-    this._autoTrackingEnabled = false;
-  }
-
-  updateLiveViewButton() {
-    const switchEntity = this.getReportTargetsSwitchEntity();
-    const switchState = this._hass.states[switchEntity];
-    const button = this.querySelector(".live-view-toggle");
-    if (!button) return;
-    button.classList.toggle('active', switchState && switchState.state === 'on');
-  }
-
-  gatherEntityData() {
-    const prefix = this.config.entity_prefix;
+  _resolve() {
     const hass = this._hass;
-    const deviceName = prefix.replace(/^[^.]+\./, '');
+    const cfg = this._config;
+    const regEntities = hass.entities || {};
+    if (this._resolved && this._resolved.reg === regEntities && this._resolved.map === this._mapConfig) return this._resolved;
 
-    const getState = (entityId) => {
-      const s = hass.states[entityId];
-      return s ? s.state : null;
-    };
-
-    const decodeTargets = (base64String) => {
-      if (!base64String || base64String === "" || base64String === "unknown") return [];
-      try {
-        const bin = atob(base64String);
-        const bytes = new Uint8Array(bin.length);
-        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-        if (bytes.length < 1) return [];
-        const count = bytes[0];
-        const targets = [];
-        const i16 = (o) => { const v = (bytes[o] << 8) | bytes[o+1]; return v > 32767 ? v - 65536 : v; };
-        for (let i = 0; i < count; i++) {
-          const o = 1 + (i * 14);
-          if (o + 14 > bytes.length) break;
-          targets.push({
-            // 0x0117 per-target record (FW1 FUN_00012f4c): x/y in cm, [5-6]
-            // always 0, [7-8] speed*100, [11] status flag, [12] posture or
-            // 0xFF, [13] the zone ID the radar placed the target in.
-            id: bytes[o], x: i16(o+1), y: i16(o+3), z: i16(o+5),
-            velocity: i16(o+7), snr: i16(o+9),
-            classifier: bytes[o+11], posture: bytes[o+12], zone: bytes[o+13],
-          });
-        }
-        return targets;
-      } catch (e) { return []; }
-    };
-
-    const mapConfig = this.mapConfig || {};
-    // User grid column x is radar column x + colOffset (0 left corner,
-    // 1 wall, 2 right corner). Older firmware didn't send it and used 2.
-    const colOffset = (typeof mapConfig.grid_col_offset === "number") ? mapConfig.grid_col_offset : 2;
-
-    // Each row is the radar's 16-bit row word (bit 15 = radar column 0).
-    const parseGrid = (gridString) => {
-      if (!gridString || gridString.length !== 56) {
-        return Array(14).fill(null).map(() => Array(14).fill(0));
-      }
-      const grid = [];
-      for (let y = 0; y < 14; y++) {
-        grid[y] = [];
-        const rowBits = parseInt(gridString.substr(y * 4, 4), 16);
-        for (let x = 0; x < 14; x++) grid[y][x] = (rowBits >> (15 - (x + colOffset))) & 1;
-      }
-      return grid;
-    };
-
-    const zones = [];
-    if (mapConfig.zones && Array.isArray(mapConfig.zones)) {
-      mapConfig.zones.forEach((zc, i) => {
-        let occupancy = false;
-        // Home Assistant names ESPHome entities binary_sensor.<device>_<slug
-        // of the friendly name>. This won't match if the entity was renamed
-        // in HA; set the zone's presence name to something unique instead.
-        const entityId = zc.name ? `binary_sensor.${deviceName}_${AqaraFP2Card.slugify(zc.name)}` : null;
-        if (entityId) {
-          occupancy = getState(entityId) === "on";
-        }
-        zones.push({
-          id: entityId || `zone_${i}`,
-          name: zc.name || `Zone ${i+1}`,
-          map: parseGrid(zc.grid),
-          occupancy,
-        });
-      });
+    let deviceId = cfg.device || null;
+    let candidates = [];
+    const legacyBase = cfg.entity_prefix ? cfg.entity_prefix.replace(/^[^.]+\./, "") : null;
+    if (!deviceId && legacyBase) {
+      const t = regEntities[`sensor.${legacyBase}_targets`];
+      if (t?.device_id) deviceId = t.device_id;
+    }
+    if (deviceId) {
+      candidates = Object.values(regEntities)
+        .filter((e) => e.device_id === deviceId)
+        .map((e) => e.entity_id);
+    }
+    if (!candidates.length && legacyBase) {
+      candidates = Object.keys(hass.states).filter((id) => id.split(".")[1]?.startsWith(`${legacyBase}_`));
     }
 
-    const targetsBase64 = getState(`${prefix}_targets`);
-    const globalPresence = getState(`binary_sensor.${deviceName}_global_presence`);
-    const totalPeople = getState(`${prefix}_total_people`);
+    const find = (domain, suffixes) =>
+      candidates.find((id) => id.startsWith(`${domain}.`) && suffixes.some((s) => id.endsWith(`_${s}`) || id === `${domain}.${s}`)) ||
+      null;
+    const roles = {};
+    for (const [role, [domain, suffixes]] of Object.entries(ROLES)) {
+      roles[role] = cfg.entities?.[role] || find(domain, suffixes) || (legacyBase ? `${domain}.${legacyBase}_${suffixes[0]}` : null);
+    }
 
-    return {
-      edgeLabelGrid: parseGrid(mapConfig.edge_grid),
-      entryExitGrid: parseGrid(mapConfig.exit_grid),
-      interferenceGrid: parseGrid(mapConfig.interference_grid),
-      mountingPosition: mapConfig.mounting_position || "wall",
-      gridColOffset: colOffset,
-      zones,
-      targets: decodeTargets(targetsBase64),
-      globalPresence: globalPresence === "on",
-      totalPeople: totalPeople ? parseFloat(totalPeople) : 0,
+    // Zone entities: match the friendly names the sensor reports.
+    const byName = (domain, name) => {
+      if (!name) return null;
+      const lname = name.toLowerCase();
+      const slug = slugify(name);
+      return (
+        candidates.find((id) => id.startsWith(`${domain}.`) && (hass.states[id]?.attributes?.friendly_name || "").toLowerCase().endsWith(lname)) ||
+        candidates.find((id) => id.startsWith(`${domain}.`) && id.endsWith(`_${slug}`)) ||
+        (legacyBase ? `${domain}.${legacyBase}_${slug}` : null)
+      );
     };
+    const zones = (this._mapConfig?.zones || []).map((z, i) => {
+      const names = z.entities || { presence: z.name };
+      return {
+        index: z.index ?? i,
+        presence: byName("binary_sensor", names.presence),
+        motion: byName("binary_sensor", names.motion),
+        people: byName("sensor", names.people),
+        posture: byName("sensor", names.posture),
+      };
+    });
+
+    const device = deviceId ? hass.devices?.[deviceId] : null;
+    this._resolved = {
+      reg: regEntities,
+      map: this._mapConfig,
+      deviceId,
+      device,
+      roles,
+      zones,
+      servicePrefix: this._servicePrefix(device, roles.targets, legacyBase),
+    };
+    return this._resolved;
   }
 
-  renderCanvas(data) {
-    const containerWidth = this.content.clientWidth;
-    if (!containerWidth) return;
+  _servicePrefix(device, targetsId, legacyBase) {
+    if (this._config.service_prefix) return this._config.service_prefix;
+    const services = Object.keys(this._hass.services?.esphome || {});
+    const prefixes = services.filter((s) => s.endsWith("_get_map_config")).map((s) => s.slice(0, -"_get_map_config".length));
+    const guesses = [device?.name, device?.name_by_user, legacyBase].filter(Boolean).map(slugify);
+    for (const g of guesses) if (prefixes.includes(g)) return g;
+    const objectId = targetsId ? targetsId.split(".")[1] : "";
+    const byEntity = prefixes.find((p) => objectId.startsWith(`${p}_`));
+    if (byEntity) return byEntity;
+    return prefixes.length === 1 ? prefixes[0] : guesses[0] || null;
+  }
 
-    // Invalidate cached computed style on resize
-    this._computedStyle = null;
+  _hasService(action) {
+    const p = this._resolve().servicePrefix;
+    return !!(p && this._hass.services?.esphome?.[`${p}_${action}`]);
+  }
 
-    const dpr = window.devicePixelRatio || 1;
-    let minX = 0, maxX = 13, minY = 0, maxY = 13;
+  async _fetchMap() {
+    if (this._fetching) return;
+    const r = this._resolve();
+    if (!this._hasService("get_map_config")) {
+      this._mapError = "missing_get";
+      return;
+    }
+    this._fetching = true;
+    try {
+      const res = await this._hass.callService("esphome", `${r.servicePrefix}_get_map_config`, {}, undefined, false, true);
+      this._mapConfig = res?.response || {};
+      this._mapError = null;
+      this._resolved = null;
+      this._renderStatic(true);
+      this._update();
+    } catch (e) {
+      this._mapError = "fetch_failed";
+      console.warn("[FP2 card] get_map_config failed", e);
+    } finally {
+      this._fetching = false;
+    }
+  }
 
-    if (this.displayMode === "zoomed") {
+  _state(id) {
+    return id ? this._hass.states[id] : undefined;
+  }
+
+  _setTracking(on, auto) {
+    const id = this._resolve().roles.report;
+    const st = this._state(id);
+    if (!st) return;
+    if (on && st.state === "off") {
+      this._hass.callService("switch", "turn_on", { entity_id: id });
+      if (auto) this._autoTracked = true;
+    } else if (!on && st.state === "on" && (!auto || this._autoTracked)) {
+      this._hass.callService("switch", "turn_off", { entity_id: id });
+      this._autoTracked = false;
+    }
+  }
+
+  _moreInfo(entityId) {
+    if (!entityId) return;
+    this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId }, bubbles: true, composed: true }));
+  }
+
+  _toast(message) {
+    this.dispatchEvent(new CustomEvent("hass-notification", { detail: { message }, bubbles: true, composed: true }));
+  }
+
+  // ---------- model ----------
+
+  get _off() {
+    const o = this._mapConfig?.grid_col_offset;
+    return typeof o === "number" ? o : 1;
+  }
+
+  _layerCells(layer) {
+    if (this._edit) return this._edit.layers[layer];
+    return hexToCells(this._mapConfig?.[LAYERS[layer].key], this._off);
+  }
+
+  _zoneModels() {
+    const r = this._resolve();
+    const src = this._mapConfig?.zones || [];
+    return src.map((z, i) => {
+      const ents = r.zones[i] || {};
+      const presence = this._state(ents.presence);
+      const people = this._state(ents.people);
+      const posture = this._state(ents.posture);
+      const motion = this._state(ents.motion);
+      return {
+        index: z.index ?? i,
+        id: z.id,
+        label: z.label || (z.name || "").replace(/ (Presence|Occupancy)$/i, "") || `Zone ${i + 1}`,
+        color: ZONE_COLORS[i % ZONE_COLORS.length],
+        cells: this._edit ? this._edit.zones[i].cells : hexToCells(z.grid, this._off),
+        sensitivity: this._edit ? this._edit.zones[i].sensitivity : z.sensitivity || 2,
+        occupied: presence?.state === "on",
+        motion: motion?.state === "on",
+        people: people && !isNaN(parseFloat(people.state)) ? parseFloat(people.state) : null,
+        posture: posture && !["none", "unknown", "unavailable"].includes(posture.state) ? posture.state : null,
+        entities: ents,
+      };
+    });
+  }
+
+  _mode() {
+    return this._state(this._resolve().roles.mode)?.state || "";
+  }
+
+  // ---------- rendering ----------
+
+  _update(force) {
+    this._lastUpdate = Date.now();
+    if (!this._hass) return;
+    if (!this._built || force) this._build();
+    if (!this._mapConfig && !this._mapError && !this._fetching) this._fetchMap();
+    this._renderStatic();
+    this._renderTargets();
+    this._renderPanels();
+  }
+
+  _build() {
+    this._built = true;
+    const root = this.shadowRoot;
+    root.replaceChildren();
+    const els = {};
+    els.title = h("div", { class: "title" });
+    els.subtitle = h("div", { class: "subtitle" });
+    els.live = h("button", {
+      class: "icon-btn live",
+      "aria-label": "Live tracking",
+      onclick: () => {
+        const st = this._state(this._resolve().roles.report);
+        if (st) this._setTracking(st.state !== "on", false);
+      },
+    }, icon("mdi:crosshairs-gps"));
+    els.edit = h("button", {
+      class: "icon-btn edit",
+      "aria-label": "Edit map",
+      title: "Edit map",
+      onclick: () => (this._edit ? this._cancelEdit() : this._startEdit()),
+    }, icon("mdi:pencil-ruler"));
+    els.chips = h("div", { class: "chips" });
+    els.banner = h("div", { class: "banner", hidden: true });
+    els.svg = sv("svg", { class: "map", role: "img", "aria-label": "Radar map" });
+    els.labels = h("div", { class: "labels" });
+    els.overlay = h("div", { class: "overlay" }, els.labels);
+    els.wrap = h("div", { class: "map-wrap" }, els.svg, els.overlay);
+    els.legend = h("div", { class: "legend" });
+    els.editor = h("div", { class: "editor", hidden: true });
+    els.panel = h("div", { class: "panel" });
+
+    root.append(
+      h("style", { text: STYLES }),
+      h("ha-card", {},
+        h("div", { class: "header" }, h("div", { class: "titles" }, els.title, els.subtitle), h("div", { class: "actions" }, els.live, els.edit)),
+        els.chips, els.banner, els.wrap, els.legend, els.editor, els.panel),
+    );
+    this._els = els;
+
+    // delegated clicks
+    const moreInfoFrom = (e) => {
+      const b = e.target.closest("[data-entity]");
+      if (b) this._moreInfo(b.dataset.entity);
+    };
+    els.chips.addEventListener("click", moreInfoFrom);
+    els.panel.addEventListener("click", moreInfoFrom);
+    els.legend.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-layer]");
+      if (!b) return;
+      this._layers[b.dataset.layer] = !this._layers[b.dataset.layer];
+      this._renderStatic(true);
+      this._renderTargets();
+    });
+    els.overlay.addEventListener("click", (e) => {
+      const t = e.target.closest(".target");
+      this._selectedTarget = t && this._selectedTarget !== t.dataset.id ? t.dataset.id : null;
+      this._renderTargets();
+    });
+    els.editor.addEventListener("click", (ev) => this._onEditorClick(ev));
+    this._bindPainting();
+    this._staticSig = null;
+    this._panelSig = null;
+    this._targetEls.clear();
+  }
+
+  _viewBox() {
+    let minX = 0, maxX = GRID - 1, minY = 0, maxY = GRID - 1;
+    if (this._config.display_mode === "zoomed" && !this._edit) {
+      const edge = this._layerCells("edge");
       let found = false;
-      minX = 13; maxX = 0; minY = 13; maxY = 0;
-      for (let y = 0; y < 14; y++) {
-        for (let x = 0; x < 14; x++) {
-          if (!data.edgeLabelGrid[y][x]) {
+      minX = GRID; maxX = -1; minY = GRID; maxY = -1;
+      for (let y = 0; y < GRID; y++)
+        for (let x = 0; x < GRID; x++)
+          if (!edge[y][x]) {
             found = true;
             minX = Math.min(minX, x); maxX = Math.max(maxX, x);
             minY = Math.min(minY, y); maxY = Math.max(maxY, y);
           }
-        }
-      }
-      if (!found) { minX = 0; maxX = 13; minY = 0; maxY = 13; }
+      if (!found) { minX = 0; maxX = GRID - 1; minY = 0; maxY = GRID - 1; }
     }
-
-    const gridWidth = maxX - minX + 1;
-    const gridHeight = maxY - minY + 1;
-    const idealCellSize = containerWidth / gridWidth;
-    const canvasWidth = containerWidth;
-    // Cap canvas height to prevent overflow on mobile (max 65% of viewport)
-    const maxCanvasHeight = window.innerHeight * 0.65;
-    const idealHeight = idealCellSize * gridHeight;
-    const canvasHeight = Math.min(idealHeight, maxCanvasHeight);
-    const cellSize = canvasHeight / gridHeight;
-
-    this.canvas.width = canvasWidth * dpr;
-    this.canvas.height = canvasHeight * dpr;
-    this.canvas.style.width = `${canvasWidth}px`;
-    this.canvas.style.height = `${canvasHeight}px`;
-    this.ctx.scale(dpr, dpr);
-
-    this.renderParams = { minX, maxX, minY, maxY, cellSize, canvasWidth, canvasHeight };
-
-    // Background
-    const bgColor = this._resolveColor('--card-background-color', '#1c1c1c');
-    this.ctx.fillStyle = bgColor;
-    this.ctx.fillRect(0, 0, canvasWidth, canvasHeight);
-
-    // Draw layers
-    this.drawBaseGrid(data, minX, maxX, minY, maxY, cellSize);
-    this.drawEdgeLabels(data, minX, maxX, minY, maxY, cellSize);
-    this.drawInterferenceSources(data, minX, maxX, minY, maxY, cellSize);
-    this.drawEntryExitZones(data, minX, maxX, minY, maxY, cellSize);
-    this.drawDetectionZones(data, minX, maxX, minY, maxY, cellSize);
-    this.drawTargets(data, minX, maxX, minY, maxY, cellSize);
-    if (this.showSensorPosition) {
-      this.drawSensorPosition(data, minX, maxX, minY, maxY, cellSize);
-    }
+    const padL = 0.75, padT = 0.95, padR = 0.25, padB = 0.25;
+    const top = Math.min(minY, 0);
+    return { x: minX - padL, y: top - padT, w: maxX - minX + 1 + padL + padR, h: maxY - top + 1 + padT + padB };
   }
 
-  drawBaseGrid(data, minX, maxX, minY, maxY, cellSize) {
-    if (!this.showGrid) return;
-    this.ctx.strokeStyle = "rgba(255,255,255,0.06)";
-    this.ctx.lineWidth = 0.5;
-    for (let y = minY; y <= maxY + 1; y++) {
-      const yPos = (y - minY) * cellSize;
-      this.ctx.beginPath(); this.ctx.moveTo(0, yPos); this.ctx.lineTo((maxX - minX + 1) * cellSize, yPos); this.ctx.stroke();
+  _renderStatic(force) {
+    if (!this._els) return;
+    const zones = this._zoneModels();
+    const editing = !!this._edit;
+    const sig = JSON.stringify([
+      this._mapConfig, this._layers, this._config.display_mode, this._config.show_grid, this._config.show_zone_labels,
+      editing && [this._edit.rev, this._edit.layer, this._edit.zone],
+      zones.map((z) => [z.occupied, z.people]),
+    ]);
+    if (!force && sig === this._staticSig) return;
+    this._staticSig = sig;
+
+    const vb = this._viewBox();
+    this._vb = vb;
+    const svg = this._els.svg;
+    svg.setAttribute("viewBox", `${vb.x} ${vb.y} ${vb.w} ${vb.h}`);
+    const sx = 8 - this._off; // radar x = 0 sits on user column 8 - offset, row 0
+    const active = editing ? this._edit.layer : null;
+    const dim = (layer) => (editing && active !== layer ? " dimmed" : "");
+    const parts = [];
+
+    parts.push(
+      sv("defs", {},
+        sv("clipPath", { id: "grid-clip" }, sv("rect", { x: 0, y: 0, width: GRID, height: GRID })),
+        sv("pattern", { id: "hatch", width: 0.25, height: 0.25, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" },
+          sv("rect", { width: 0.25, height: 0.25, class: "hatch-bg" }),
+          sv("line", { x1: 0, y1: 0, x2: 0, y2: 0.25, class: "hatch-line" }))),
+      sv("rect", { class: "floor", x: 0, y: 0, width: GRID, height: GRID, rx: 0.15 }),
+    );
+
+    // field of view and 1 m distance rings (the radar looks down the grid)
+    const a = (60 * Math.PI) / 180, r = 30;
+    const fan = `M${sx} 0L${sx - r * Math.sin(a)} ${r * Math.cos(a)}A${r} ${r} 0 0 0 ${sx + r * Math.sin(a)} ${r * Math.cos(a)}Z`;
+    const view = sv("g", { "clip-path": "url(#grid-clip)" }, sv("path", { class: "fov", d: fan }));
+    for (let m = 1; m <= 10; m++) view.append(sv("circle", { class: "ring", cx: sx, cy: 0, r: m * 2 }));
+    parts.push(view);
+
+    if (this._config.show_grid !== false) {
+      let d = "";
+      for (let i = 1; i < GRID; i++) d += `M${i} 0V${GRID}M0 ${i}H${GRID}`;
+      parts.push(sv("path", { class: "gridline", d }));
     }
-    for (let x = minX; x <= maxX + 1; x++) {
-      const xPos = (x - minX) * cellSize;
-      this.ctx.beginPath(); this.ctx.moveTo(xPos, 0); this.ctx.lineTo(xPos, (maxY - minY + 1) * cellSize); this.ctx.stroke();
+    for (let m = 1; m <= GRID / 2; m++) parts.push(sv("text", { class: "tick", x: -0.12, y: m * 2 + 0.14, "text-anchor": "end", text: `${m}m` }));
+
+    if (this._layers.edge || active === "edge") {
+      parts.push(sv("path", { class: `edge${dim("edge")}`, d: cellsPath(this._layerCells("edge")) }));
     }
-  }
-
-  drawEdgeLabels(data, minX, maxX, minY, maxY, cellSize) {
-    for (let y = minY; y <= maxY; y++) {
-      for (let x = minX; x <= maxX; x++) {
-        if (!data.edgeLabelGrid[y][x]) continue;
-        const xPos = (x - minX) * cellSize;
-        const yPos = (y - minY) * cellSize;
-        // Subtle dark fill for out-of-bounds
-        this.ctx.fillStyle = "rgba(0,0,0,0.3)";
-        this.ctx.fillRect(xPos, yPos, cellSize, cellSize);
-        // Diagonal hash
-        this.ctx.strokeStyle = "rgba(255,255,255,0.05)";
-        this.ctx.lineWidth = 0.5;
-        this.ctx.beginPath();
-        this.ctx.moveTo(xPos, yPos); this.ctx.lineTo(xPos + cellSize, yPos + cellSize);
-        this.ctx.stroke();
-      }
+    if (this._layers.interference || active === "interference") {
+      const c = this._layerCells("interference");
+      parts.push(sv("path", { class: `interference${dim("interference")}`, d: cellsPath(c) }));
+      parts.push(sv("path", { class: `interference-x${dim("interference")}`, d: crossPath(c) }));
     }
-  }
-
-  drawInterferenceSources(data, minX, maxX, minY, maxY, cellSize) {
-    for (let y = minY; y <= maxY; y++) {
-      for (let x = minX; x <= maxX; x++) {
-        if (!data.interferenceGrid[y][x]) continue;
-        const xPos = (x - minX) * cellSize;
-        const yPos = (y - minY) * cellSize;
-        this.ctx.fillStyle = "rgba(244,67,54,0.25)";
-        this.ctx.fillRect(xPos, yPos, cellSize, cellSize);
-        // X pattern for interference
-        this.ctx.strokeStyle = "rgba(244,67,54,0.4)";
-        this.ctx.lineWidth = 1;
-        this.ctx.beginPath();
-        this.ctx.moveTo(xPos + 2, yPos + 2); this.ctx.lineTo(xPos + cellSize - 2, yPos + cellSize - 2);
-        this.ctx.moveTo(xPos + cellSize - 2, yPos + 2); this.ctx.lineTo(xPos + 2, yPos + cellSize - 2);
-        this.ctx.stroke();
-      }
+    if (this._layers.exit || active === "exit") {
+      const c = this._layerCells("exit");
+      parts.push(sv("path", { class: `exit${dim("exit")}`, d: cellsPath(c) }));
+      parts.push(sv("path", { class: `exit-line${dim("exit")}`, d: outlinePath(c) }));
     }
-  }
-
-  drawEntryExitZones(data, minX, maxX, minY, maxY, cellSize) {
-    for (let y = minY; y <= maxY; y++) {
-      for (let x = minX; x <= maxX; x++) {
-        if (!data.entryExitGrid[y][x]) continue;
-        const xPos = (x - minX) * cellSize;
-        const yPos = (y - minY) * cellSize;
-        this.ctx.fillStyle = "rgba(76,175,80,0.15)";
-        this.ctx.fillRect(xPos, yPos, cellSize, cellSize);
-        this.ctx.strokeStyle = "rgba(76,175,80,0.5)";
-        this.ctx.lineWidth = 1;
-        this.ctx.strokeRect(xPos + 1, yPos + 1, cellSize - 2, cellSize - 2);
-      }
-    }
-  }
-
-  drawDetectionZones(data, minX, maxX, minY, maxY, cellSize) {
-    data.zones.forEach((zone) => {
-      const occupied = zone.occupancy;
-      const fillColor = occupied ? "rgba(66,165,245,0.35)" : "rgba(66,165,245,0.08)";
-      const borderColor = occupied ? "rgba(33,150,243,0.9)" : "rgba(33,150,243,0.25)";
-
-      // Collect zone cells and find bounds
-      let zMinX = 14, zMaxX = -1, zMinY = 14, zMaxY = -1;
-      for (let y = 0; y < 14; y++) {
-        for (let x = 0; x < 14; x++) {
-          if (zone.map[y][x]) {
-            zMinX = Math.min(zMinX, x); zMaxX = Math.max(zMaxX, x);
-            zMinY = Math.min(zMinY, y); zMaxY = Math.max(zMaxY, y);
-          }
-        }
-      }
-
-      // Fill zone cells
-      this.ctx.fillStyle = fillColor;
-      for (let y = minY; y <= maxY; y++) {
-        for (let x = minX; x <= maxX; x++) {
-          if (zone.map[y][x]) {
-            this.ctx.fillRect((x - minX) * cellSize, (y - minY) * cellSize, cellSize, cellSize);
-          }
-        }
-      }
-
-      // Draw clean outer border around the zone bounding box
-      if (zMinX <= zMaxX && zMinX >= minX && zMaxX <= maxX && zMinY >= minY && zMaxY <= maxY) {
-        const bx = (zMinX - minX) * cellSize;
-        const by = (zMinY - minY) * cellSize;
-        const bw = (zMaxX - zMinX + 1) * cellSize;
-        const bh = (zMaxY - zMinY + 1) * cellSize;
-        this.ctx.strokeStyle = borderColor;
-        this.ctx.lineWidth = occupied ? 2.5 : 1.5;
-        this.ctx.setLineDash(occupied ? [] : [4, 4]);
-        this.ctx.strokeRect(bx + 1, by + 1, bw - 2, bh - 2);
-        this.ctx.setLineDash([]);
-
-        // Zone label
-        if (this.showZoneLabels) {
-          const cx = bx + bw / 2;
-          const cy = by + bh / 2;
-          const label = zone.name || zone.id;
-          const fontSize = Math.min(cellSize * 0.5, 14);
-          this.ctx.font = `600 ${fontSize}px system-ui, sans-serif`;
-          this.ctx.textAlign = "center";
-          this.ctx.textBaseline = "middle";
-          const tw = this.ctx.measureText(label).width;
-          const pad = 6;
-
-          // Label background pill
-          const rx = cx - tw / 2 - pad;
-          const ry = cy - fontSize / 2 - pad / 2;
-          const rw = tw + pad * 2;
-          const rh = fontSize + pad;
-          const r = rh / 2;
-          this.ctx.fillStyle = occupied ? "rgba(33,150,243,0.85)" : "rgba(33,150,243,0.4)";
-          this.ctx.beginPath();
-          this.ctx.moveTo(rx + r, ry);
-          this.ctx.lineTo(rx + rw - r, ry);
-          this.ctx.arcTo(rx + rw, ry, rx + rw, ry + r, r);
-          this.ctx.lineTo(rx + rw, ry + rh - r);
-          this.ctx.arcTo(rx + rw, ry + rh, rx + rw - r, ry + rh, r);
-          this.ctx.lineTo(rx + r, ry + rh);
-          this.ctx.arcTo(rx, ry + rh, rx, ry + rh - r, r);
-          this.ctx.lineTo(rx, ry + r);
-          this.ctx.arcTo(rx, ry, rx + r, ry, r);
-          this.ctx.closePath();
-          this.ctx.fill();
-
-          this.ctx.fillStyle = "#fff";
-          this.ctx.fillText(label, cx, cy);
-        }
-      }
-    });
-  }
-
-  drawTargets(data, minX, maxX, minY, maxY, cellSize) {
-    if (!data.targets || !data.targets.length) return;
-
-    const postureIcons = { 0: "\u{1F9CD}", 1: "\u{1F9CE}", 2: "\u{1F6CC}" }; // standing, kneeling, sleeping
-    const postureLabels = { 0: "Standing", 1: "Sitting", 2: "Lying" };
-
-    data.targets.forEach((target) => {
-      // Radar cells are 0.5 m: column = (400 - x_cm) / 50, row = y_cm / 50
-      // (FW1 zone lookup FUN_0001e494). Shift into the 14x14 user grid.
-      const gridX = (400 - target.x) / 50.0 - data.gridColOffset;
-      const gridY = target.y / 50.0;
-      if (gridX < minX || gridX > maxX + 1 || gridY < minY || gridY > maxY + 1) return;
-
-      const xPos = (gridX - minX) * cellSize;
-      const yPos = (gridY - minY) * cellSize;
-      const radius = Math.min(cellSize * 0.35, 18);
-
-      // Glow effect
-      const gradient = this.ctx.createRadialGradient(xPos, yPos, 0, xPos, yPos, radius * 2.5);
-      gradient.addColorStop(0, "rgba(255,152,0,0.3)");
-      gradient.addColorStop(1, "rgba(255,152,0,0)");
-      this.ctx.fillStyle = gradient;
-      this.ctx.beginPath();
-      this.ctx.arc(xPos, yPos, radius * 2.5, 0, Math.PI * 2);
-      this.ctx.fill();
-
-      // Target circle
-      this.ctx.fillStyle = "rgba(255,152,0,0.9)";
-      this.ctx.strokeStyle = "rgba(255,111,0,1)";
-      this.ctx.lineWidth = 2;
-      this.ctx.beginPath();
-      this.ctx.arc(xPos, yPos, radius, 0, Math.PI * 2);
-      this.ctx.fill();
-      this.ctx.stroke();
-
-      // Posture icon or ID
-      const fontSize = Math.min(cellSize * 0.45, 14);
-      this.ctx.font = `bold ${fontSize}px system-ui, sans-serif`;
-      this.ctx.textAlign = "center";
-      this.ctx.textBaseline = "middle";
-      this.ctx.fillStyle = "#000";
-
-      const posture = target.posture;
-      if (posture in postureLabels) {
-        // Show posture initial: S(tanding), s(itting), L(ying)
-        const initials = { 0: "S", 1: "s", 2: "L" };
-        this.ctx.fillText(initials[posture] || target.id, xPos, yPos);
-      } else {
-        this.ctx.fillText(target.id, xPos, yPos);
-      }
-
-      // Velocity indicator (small arrow showing movement direction)
-      if (Math.abs(target.velocity) > 5) {
-        const speed = Math.min(Math.abs(target.velocity) / 100, 1);
-        const arrowLen = radius * 1.5 * speed;
-        const angle = target.velocity > 0 ? -Math.PI / 2 : Math.PI / 2; // towards/away from sensor
-        this.ctx.strokeStyle = "rgba(255,255,255,0.7)";
-        this.ctx.lineWidth = 2;
-        this.ctx.beginPath();
-        this.ctx.moveTo(xPos, yPos + radius + 2);
-        this.ctx.lineTo(xPos, yPos + radius + 2 + arrowLen);
-        this.ctx.stroke();
-      }
-    });
-  }
-
-  drawSensorPosition(data, minX, maxX, minY, maxY, cellSize) {
-    let sensorX, sensorY;
-    switch (data.mountingPosition) {
-      case "left_upper_corner": case "left_corner": sensorX = 0; sensorY = 0; break;
-      case "right_upper_corner": case "right_corner": sensorX = 14; sensorY = 0; break;
-      case "wall": default: sensorX = 7; sensorY = 0; break;
-    }
-    if (sensorX < minX - 1 || sensorX > maxX + 1 || sensorY < minY - 1 || sensorY > maxY + 1) return;
-
-    const xPos = (sensorX - minX) * cellSize;
-    const yPos = (sensorY - minY) * cellSize;
-    const size = cellSize * 0.3;
-
-    // Radar wave arcs
-    for (let i = 0; i < 3; i++) {
-      this.ctx.strokeStyle = `rgba(244,67,54,${0.5 - i * 0.15})`;
-      this.ctx.lineWidth = 1.5;
-      this.ctx.beginPath();
-      this.ctx.arc(xPos, yPos, size + i * 7, 0, Math.PI);
-      this.ctx.stroke();
-    }
-
-    // Sensor dot
-    this.ctx.fillStyle = "#f44336";
-    this.ctx.beginPath();
-    this.ctx.arc(xPos, yPos, 4, 0, Math.PI * 2);
-    this.ctx.fill();
-
-    // Label
-    this.ctx.font = "bold 10px system-ui, sans-serif";
-    this.ctx.fillStyle = "rgba(244,67,54,0.9)";
-    this.ctx.textAlign = "center";
-    this.ctx.textBaseline = "top";
-    this.ctx.fillText("SENSOR", xPos, yPos + size + 22);
-  }
-
-  updateInfoPanel(data) {
-    const activeZones = data.zones.filter(z => z.occupancy);
-    const targetCount = data.targets ? data.targets.length : 0;
-    const postureLabels = { 0: "Standing", 1: "Sitting", 2: "Lying" };
-
-    let html = '';
-
-    // Presence status
-    const presClass = data.globalPresence ? "presence" : "no-presence";
-    html += `<span class="fp2-stat"><span class="fp2-dot ${presClass}"></span>${data.globalPresence ? "Occupied" : "Clear"}</span>`;
-
-    // People count
-    if (data.totalPeople > 0) {
-      html += `<span class="fp2-stat"><span class="fp2-dot target"></span>${data.totalPeople} ${data.totalPeople === 1 ? "person" : "people"}</span>`;
-    }
-
-    // Zone status
-    data.zones.forEach(z => {
-      const cls = z.occupancy ? "zone-on" : "zone-off";
-      const name = AqaraFP2Card.escapeHtml(z.name || z.id);
-      html += `<span class="fp2-stat"><span class="fp2-dot ${cls}"></span>${name}</span>`;
-    });
-
-    // Target details
-    if (targetCount > 0) {
-      data.targets.forEach(t => {
-        const posture = postureLabels[t.posture] || "?";
-        html += `<span class="fp2-stat"><span class="fp2-dot target"></span>T${t.id}: ${posture}</span>`;
+    if (this._layers.zones || active === "zones") {
+      zones.forEach((z, i) => {
+        const sel = editing && active === "zones" && this._edit.zone === i;
+        const cls = `zone${z.occupied ? " occupied" : ""}${editing && !sel ? " dimmed" : ""}${sel ? " selected" : ""}`;
+        parts.push(sv("g", { class: cls, style: { "--zc": z.color } },
+          sv("path", { class: "zone-fill", d: cellsPath(z.cells) }),
+          sv("path", { class: "zone-line", d: outlinePath(z.cells) })));
       });
     }
+    const showLabels = (this._layers.zones || active === "zones") && this._config.show_zone_labels !== false;
 
-    this.infoPanel.innerHTML = html;
+    this._trailGroup = sv("g", { class: "trails" });
+    parts.push(this._trailGroup);
+    parts.push(sv("g", { class: "sensor", transform: `translate(${sx} -0.42)` },
+      sv("rect", { x: -0.7, y: -0.34, width: 1.4, height: 0.68, rx: 0.34 }),
+      sv("text", { y: 0.14, "text-anchor": "middle", text: "FP2" })));
+    if (editing) parts.push(sv("rect", { class: "hit", x: 0, y: 0, width: GRID, height: GRID }));
+    svg.replaceChildren(...parts);
+    this._els.wrap.classList.toggle("editing", editing);
+    this._els.labels.replaceChildren(...(showLabels ? zones.map((z) => this._zoneLabel(z, editing && !(active === "zones" && this._edit.zone === zones.indexOf(z)))).filter(Boolean) : []));
+
+    this._els.legend.replaceChildren(
+      ...Object.entries(LAYERS).map(([k, v]) =>
+        h("button", { class: `legend-item l-${k}${this._layers[k] ? "" : " off"}`, dataset: { layer: k }, "aria-pressed": String(!!this._layers[k]), title: `Show or hide ${v.label.toLowerCase()}` },
+          h("span", { class: "swatch" }), v.label)),
+    );
+    this._renderTrails();
   }
 
-  handleCanvasClick(e) {
-    if (!this.renderParams) return;
-    const rect = this.canvas.getBoundingClientRect();
-    const { minX, minY, cellSize } = this.renderParams;
-    const gridX = Math.floor((e.clientX - rect.left) / cellSize) + minX;
-    const gridY = Math.floor((e.clientY - rect.top) / cellSize) + minY;
-    // Could show cell details in a popup
+  // Zone name tag, as HTML over the map so it stays readable at any size.
+  _zoneLabel(z, dimmed) {
+    let n = 0, sx = 0, sy = 0, top = GRID;
+    for (let y = 0; y < GRID; y++)
+      for (let x = 0; x < GRID; x++)
+        if (z.cells[y][x]) {
+          n++; sx += x + 0.5; sy += y + 0.5;
+          top = Math.min(top, y);
+        }
+    if (!n) return null;
+    let cx = sx / n, cy = sy / n;
+    if (!z.cells[Math.floor(cy)]?.[Math.floor(cx)]) {
+      // centroid outside an L-shaped zone: use its first cell
+      cy = top + 0.5;
+      cx = z.cells[top].indexOf(true) + 0.5;
+    }
+    const [px, py] = this._toPct(cx, cy);
+    return h("div", { class: `zone-tag${z.occupied ? " occupied" : ""}${dimmed ? " dimmed" : ""}`, style: { "--zc": z.color, left: `${px}%`, top: `${py}%` } },
+      z.label, z.people ? h("span", { class: "count", text: String(z.people) }) : null);
   }
 
-  disconnectedCallback() {
-    if (this.resizeObserver) this.resizeObserver.disconnect();
-    if (this._pendingUpdate) clearTimeout(this._pendingUpdate);
-    if (this.autoTracking) this._disableTracking();
+  _toPct(gx, gy) {
+    const vb = this._vb;
+    return [((gx - vb.x) / vb.w) * 100, ((gy - vb.y) / vb.h) * 100];
   }
 
-  getCardSize() { return 8; }
+  _renderTargets() {
+    if (!this._els || !this._vb) return;
+    const r = this._resolve();
+    const show = this._layers.targets;
+    const targets = show ? decodeTargets(this._state(r.roles.targets)?.state) : [];
+    const off = this._off;
+    const now = Date.now();
+    const zoneLabel = (id) => {
+      const z = (this._mapConfig?.zones || []).find((zz) => zz.id === id);
+      return z ? z.label || z.name : null;
+    };
+    const seen = new Set();
 
-  getGridOptions() {
-    return { rows: "auto", columns: 6, min_rows: 4, max_rows: 12 };
+    for (const t of targets) {
+      const key = String(t.id);
+      seen.add(key);
+      const gx = (400 - t.x) / 50 - off;
+      const gy = t.y / 50;
+      const trail = this._trails.get(key) || [];
+      const last = trail[trail.length - 1];
+      if (!last || Math.hypot(last.x - gx, last.y - gy) > 0.05) trail.push({ x: gx, y: gy, t: now });
+      while (trail.length > TRAIL_POINTS || (trail.length && now - trail[0].t > TRAIL_MS)) trail.shift();
+      this._trails.set(key, trail);
+
+      let el = this._targetEls.get(key);
+      if (!el) {
+        el = h("div", { class: "target entering", dataset: { id: key }, tabindex: 0, role: "button" },
+          h("div", { class: "ping" }), h("div", { class: "dot" }, icon("mdi:account")), h("div", { class: "tip" }));
+        this._els.overlay.append(el);
+        this._targetEls.set(key, el);
+        requestAnimationFrame(() => el.classList.remove("entering"));
+      }
+      const [px, py] = this._toPct(gx, gy);
+      el.style.left = `${px}%`;
+      el.style.top = `${py}%`;
+      el.style.setProperty("--tc", TARGET_COLORS[t.id % TARGET_COLORS.length]);
+      // Byte 12 is only a real posture while the sensor has posture reports on.
+      const p = this._mapConfig?.posture_reports ? POSTURES[t.posture] : null;
+      const iconEl = el.querySelector("ha-icon");
+      const iconName = p ? p.icon : "mdi:account";
+      if (iconEl.getAttribute("icon") !== iconName) iconEl.setAttribute("icon", iconName);
+
+      const dist = Math.hypot(t.x, t.y) / 100;
+      const speed = Math.abs(t.speed) / 100;
+      const zl = t.zone ? zoneLabel(t.zone) : null;
+      const lines = [h("b", { text: `Person ${t.id}` }), h("span", { text: `${dist.toFixed(1)} m from the sensor${p ? `, ${p.label}` : ""}` })];
+      if (zl) lines.push(h("span", { text: `In ${zl}` }));
+      if (speed > 0.05) lines.push(h("span", { text: `Moving ${speed.toFixed(1)} m/s` }));
+      el.querySelector(".tip").replaceChildren(...lines);
+      el.setAttribute("aria-label", `Person ${t.id}, ${dist.toFixed(1)} metres from the sensor`);
+      el.classList.toggle("selected", this._selectedTarget === key);
+      el.classList.toggle("moving", speed > 0.05);
+    }
+
+    for (const [key, el] of this._targetEls) {
+      if (!seen.has(key)) {
+        el.remove();
+        this._targetEls.delete(key);
+      }
+    }
+    for (const [key, trail] of this._trails) {
+      if (seen.has(key)) continue;
+      while (trail.length && now - trail[0].t > TRAIL_MS) trail.shift();
+      if (!trail.length) this._trails.delete(key);
+    }
+    this._renderTrails();
+  }
+
+  _renderTrails() {
+    const g = this._trailGroup;
+    if (!g) return;
+    const lines = [];
+    if (this._layers.targets && this._layers.trails) {
+      for (const [key, tr] of this._trails) {
+        if (tr.length < 2) continue;
+        lines.push(sv("polyline", {
+          style: { "--tc": TARGET_COLORS[Number(key) % TARGET_COLORS.length] },
+          points: tr.map((p) => `${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(" "),
+        }));
+      }
+    }
+    g.replaceChildren(...lines);
+  }
+
+  _chip(stateObj, iconName, text, kind) {
+    return h("button", { class: `chip${kind ? ` ${kind}` : ""}`, dataset: { entity: stateObj.entity_id } }, icon(iconName), text);
+  }
+
+  _renderPanels() {
+    if (!this._els) return;
+    const r = this._resolve();
+    const st = (role) => this._state(r.roles[role]);
+    const mode = this._mode();
+    const radar = st("radar_state")?.state;
+    const report = st("report");
+    const zones = this._zoneModels();
+    const sig = JSON.stringify([
+      this._config.title, r.device?.name, r.device?.name_by_user, mode, radar, this._mapError, !!this._mapConfig, !!this._edit,
+      ...["report", "presence", "people", "motion", "fall", "light", "mode", "heart_rate", "respiration", "sleep_state", "sleep_presence"].map((k) => st(k)?.state),
+      zones.map((z) => [z.label, z.occupied, z.people, z.posture, z.motion]),
+    ]);
+    if (sig === this._panelSig) return;
+    this._panelSig = sig;
+
+    this._els.title.textContent = this._config.title || r.device?.name_by_user || r.device?.name || "Aqara FP2";
+    const radarIssue = radar && !["Ready", "ready", "unknown"].includes(radar) ? `Radar: ${radar}` : "";
+    this._els.subtitle.textContent = radarIssue;
+    this._els.subtitle.hidden = !radarIssue;
+
+    const live = report?.state === "on";
+    this._els.live.classList.toggle("on", live);
+    this._els.live.hidden = !report;
+    this._els.live.title = live ? "Live tracking is on. Tap to stop." : "Live tracking is off. Tap to start.";
+    this._els.live.setAttribute("aria-pressed", String(live));
+    this._els.edit.classList.toggle("on", !!this._edit);
+    this._els.edit.hidden = !this._mapConfig;
+
+    // status chips
+    const chips = [];
+    const presence = st("presence");
+    if (presence) {
+      const on = presence.state === "on";
+      chips.push(this._chip(presence, on ? "mdi:home-account" : "mdi:home-outline", on ? "Occupied" : "Clear", on ? "good" : ""));
+    }
+    const people = st("people");
+    if (people && !isNaN(parseFloat(people.state))) {
+      const n = parseFloat(people.state);
+      chips.push(this._chip(people, "mdi:account-group", `${n} ${n === 1 ? "person" : "people"}`));
+    }
+    const motion = st("motion");
+    if (motion?.state === "on") chips.push(this._chip(motion, "mdi:motion-sensor", "Motion", "accent"));
+    const fall = st("fall");
+    if (fall?.state === "on") chips.push(this._chip(fall, "mdi:alert", "Fall detected", "bad"));
+    const light = st("light");
+    if (light && !isNaN(parseFloat(light.state))) chips.push(this._chip(light, "mdi:brightness-5", `${Math.round(parseFloat(light.state))} lx`));
+    const modeEnt = st("mode");
+    if (modeEnt) chips.push(this._chip(modeEnt, "mdi:radar", modeEnt.state));
+    this._els.chips.replaceChildren(...chips);
+
+    // banner
+    const banner = [];
+    if (this._mapError === "missing_get")
+      banner.push(h("div", {}, "The sensor has no ", h("code", { text: "get_map_config" }), " action, so zones and boundaries can't be shown. Add it to the device YAML (see the README)."));
+    if (report && !live && !this._config.auto_tracking) banner.push(h("div", {}, "Live tracking is off. Tap ", icon("mdi:crosshairs-gps"), " to see people on the map."));
+    this._els.banner.hidden = !banner.length;
+    this._els.banner.replaceChildren(...banner);
+
+    if (this._edit) {
+      this._els.panel.replaceChildren();
+      return;
+    }
+
+    // mode-aware panel
+    const panel = [];
+    if (/sleep/i.test(mode)) {
+      const stat = (s, iconName, label, unit) => {
+        if (!s) return null;
+        const n = parseFloat(s.state);
+        const value = isNaN(n) ? s.state : String(Math.round(n));
+        return h("button", { class: "stat", dataset: { entity: s.entity_id } },
+          icon(iconName), h("span", { class: "v" }, value, unit ? h("small", { text: unit }) : null), h("span", { class: "l", text: label }));
+      };
+      const sp = st("sleep_presence");
+      panel.push(h("div", { class: "stats" },
+        sp ? h("button", { class: "stat", dataset: { entity: sp.entity_id } }, icon("mdi:bed"), h("span", { class: "v", text: sp.state === "on" ? "Yes" : "No" }), h("span", { class: "l", text: "In bed" })) : null,
+        stat(st("sleep_state"), "mdi:sleep", "Sleep"),
+        stat(st("heart_rate"), "mdi:heart-pulse", "Heart rate", "bpm"),
+        stat(st("respiration"), "mdi:lungs", "Breathing", "/min")));
+    } else if (this._config.show_zone_list !== false && zones.length) {
+      panel.push(h("div", { class: "zones" }, ...zones.map((z) => {
+        const ent = z.entities.presence || z.entities.people;
+        const detail = [];
+        if (z.people) detail.push(`${z.people} ${z.people === 1 ? "person" : "people"}`);
+        if (z.posture) detail.push(z.posture);
+        if (z.motion) detail.push("moving");
+        return h("button", { class: `zone-row${z.occupied ? " occupied" : ""}`, style: { "--zc": z.color }, dataset: ent ? { entity: ent } : undefined },
+          h("span", { class: "zone-dot" }),
+          h("span", { class: "zone-name", text: z.label }),
+          h("span", { class: "zone-detail", text: detail.join(" · ") }),
+          h("span", { class: "zone-state", text: z.occupied ? "Occupied" : "Clear" }));
+      })));
+    }
+    this._els.panel.replaceChildren(...panel);
+  }
+
+  // ---------- editor ----------
+
+  _startEdit() {
+    if (!this._mapConfig) return;
+    const off = this._off;
+    const layers = {};
+    for (const k of ["edge", "interference", "exit"]) layers[k] = hexToCells(this._mapConfig[LAYERS[k].key], off);
+    const zones = (this._mapConfig.zones || []).map((z) => ({ cells: hexToCells(z.grid, off), sensitivity: z.sensitivity || 2 }));
+    this._edit = {
+      layer: zones.length ? "zones" : "edge",
+      zone: 0,
+      layers,
+      zones,
+      orig: {
+        layers: Object.fromEntries(Object.entries(layers).map(([k, v]) => [k, cloneCells(v)])),
+        zones: zones.map((z) => ({ cells: cloneCells(z.cells), sensitivity: z.sensitivity })),
+      },
+      rev: 0,
+      saving: false,
+      error: null,
+      confirmReset: false,
+      yaml: null,
+    };
+    this._setTracking(true, true);
+    this._panelSig = null;
+    this._renderStatic(true);
+    this._renderEditor();
+    this._renderPanels();
+  }
+
+  _cancelEdit() {
+    this._edit = null;
+    this._els.editor.hidden = true;
+    this._panelSig = null;
+    this._renderStatic(true);
+    this._renderPanels();
+  }
+
+  _changes() {
+    const e = this._edit;
+    const layers = ["edge", "interference", "exit"].filter((k) => !sameCells(e.layers[k], e.orig.layers[k]));
+    const zones = e.zones
+      .map((z, i) => i)
+      .filter((i) => !sameCells(e.zones[i].cells, e.orig.zones[i].cells) || e.zones[i].sensitivity !== e.orig.zones[i].sensitivity);
+    return { layers, zones, count: layers.length + zones.length };
+  }
+
+  _activeCells() {
+    const e = this._edit;
+    return e.layer === "zones" ? e.zones[e.zone].cells : e.layers[e.layer];
+  }
+
+  _renderEditor() {
+    const e = this._edit;
+    const el = this._els.editor;
+    if (!e) {
+      el.hidden = true;
+      return;
+    }
+    el.hidden = false;
+    const zones = this._zoneModels();
+    const canSave = this._hasService("set_map_config");
+    const ch = this._changes();
+    const btn = (props, ...kids) => h("button", { class: "btn", ...props }, ...kids);
+    const children = [];
+
+    const tabs = [["zones", "Zones"], ["edge", "Excluded"], ["interference", "Interference"], ["exit", "Entrances"]].filter(([k]) => k !== "zones" || zones.length);
+    children.push(h("div", { class: "segs", role: "tablist" },
+      ...tabs.map(([k, label]) => h("button", { class: `seg${e.layer === k ? " active" : ""}`, role: "tab", "aria-selected": String(e.layer === k), dataset: { tab: k } }, icon(LAYERS[k].icon), label))));
+
+    const hints = {
+      zones: "Drag on the map to paint the selected zone. Start on a painted cell to erase.",
+      edge: "Cells the radar ignores, such as space outside the room or behind a wall. Leave empty to track everywhere.",
+      interference: "Spots with moving objects (fans, curtains, plants) that cause false targets.",
+      exit: "Doorways. People leaving through these cells are cleared faster.",
+    };
+    children.push(h("div", { class: "hint", text: hints[e.layer] }));
+
+    if (e.layer === "zones") {
+      children.push(h("div", { class: "zone-picker" },
+        ...zones.map((z, i) => h("button", { class: `zone-pick${e.zone === i ? " active" : ""}`, style: { "--zc": z.color }, dataset: { zone: String(i) } },
+          h("span", { class: "zone-dot" }), z.label, h("small", { text: `${countCells(z.cells)} cells` })))));
+      const sens = e.zones[e.zone]?.sensitivity || 2;
+      children.push(h("div", { class: "row" }, h("span", { class: "row-label", text: "Sensitivity" }),
+        h("div", { class: "segs small" }, ...[[1, "Low"], [2, "Medium"], [3, "High"]].map(([v, l]) =>
+          h("button", { class: `seg${sens === v ? " active" : ""}`, dataset: { sens: String(v) } }, l)))));
+    }
+
+    const calib = {
+      edge: ["calibrate_edge", "Walk along the room's walls while it runs (about a minute)."],
+      interference: ["calibrate_interference", "Leave the room empty while it runs."],
+    }[e.layer];
+    const calibEnt = calib && this._resolve().roles[calib[0]];
+    children.push(h("div", { class: "row tools" },
+      btn({ dataset: { act: "clear" } }, icon("mdi:eraser"), "Clear"),
+      btn({ dataset: { act: "yaml" }, title: "Show this grid as YAML" }, icon("mdi:code-braces"), "YAML"),
+      calib && this._state(calibEnt) ? btn({ dataset: { act: "calibrate" }, title: calib[1] }, icon("mdi:auto-fix"), "Auto-detect") : null));
+    if (calib && this._state(calibEnt)) children.push(h("div", { class: "hint small", text: `Auto-detect: ${calib[1]} The result is saved on the sensor when it finishes.` }));
+
+    if (e.yaml !== null) {
+      const ta = h("textarea", { class: "yaml", readonly: true, rows: 16, "aria-label": "Grid as YAML" });
+      ta.value = e.yaml;
+      children.push(ta);
+    }
+    if (e.error) children.push(h("div", { class: "error", text: e.error }));
+    if (!canSave)
+      children.push(h("div", { class: "warn" }, "To save from here, add the ", h("code", { text: "set_map_config" }),
+        " action to the device YAML (see the README). Until then, use YAML to copy the grid into your config."));
+
+    const footer = [];
+    if (e.confirmReset) {
+      footer.push(h("button", { class: "btn danger", dataset: { act: "reset-yes" } }, "Reset every grid to YAML"), btn({ dataset: { act: "reset-no" } }, "Keep"));
+    } else {
+      footer.push(h("button", { class: "btn subtle", dataset: { act: "reset" }, disabled: !canSave, title: "Forget the map saved on the sensor and use the grids from the YAML" }, "Reset to YAML"));
+    }
+    footer.push(h("span", { class: "spacer" }));
+    footer.push(btn({ dataset: { act: "cancel" } }, "Cancel"));
+    const saveLabel = e.saving ? "Saving…" : ch.count ? `Save ${ch.count} change${ch.count > 1 ? "s" : ""}` : "Save";
+    footer.push(h("button", { class: "btn primary", dataset: { act: "save" }, disabled: !canSave || !ch.count || e.saving }, saveLabel));
+    children.push(h("div", { class: "row footer" }, ...footer));
+
+    el.replaceChildren(...children);
+  }
+
+  _onEditorClick(ev) {
+    const e = this._edit;
+    if (!e) return;
+    const b = ev.target.closest("button");
+    if (!b || b.disabled) return;
+    if (b.dataset.tab) {
+      e.layer = b.dataset.tab;
+      e.yaml = null;
+      if (e.layer !== "zones") this._layers[e.layer] = true;
+    } else if (b.dataset.zone !== undefined) {
+      e.zone = Number(b.dataset.zone);
+      e.yaml = null;
+    } else if (b.dataset.sens) {
+      e.zones[e.zone].sensitivity = Number(b.dataset.sens);
+    } else {
+      switch (b.dataset.act) {
+        case "clear":
+          this._activeCells().forEach((row) => row.fill(false));
+          break;
+        case "yaml": {
+          const name = e.layer === "zones" ? "grid" : LAYERS[e.layer].yaml;
+          e.yaml = `${name}: |-\n${cellsToYaml(this._activeCells()).replace(/^/gm, "  ")}`;
+          if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(e.yaml).then(() => this._toast("Copied the grid YAML"), () => {});
+          break;
+        }
+        case "calibrate": {
+          const id = this._resolve().roles[e.layer === "edge" ? "calibrate_edge" : "calibrate_interference"];
+          if (id) this._hass.callService("button", "press", { entity_id: id });
+          this._toast("Auto-detect started on the sensor");
+          break;
+        }
+        case "reset":
+          e.confirmReset = true;
+          break;
+        case "reset-no":
+          e.confirmReset = false;
+          break;
+        case "reset-yes":
+          this._save(true);
+          return;
+        case "cancel":
+          this._cancelEdit();
+          return;
+        case "save":
+          this._save(false);
+          return;
+        default:
+          return;
+      }
+    }
+    e.rev++;
+    this._renderStatic();
+    this._renderEditor();
+  }
+
+  _bindPainting() {
+    const svg = this._els.svg;
+    const cellAt = (ev) => {
+      const ctm = svg.getScreenCTM();
+      if (!ctm) return null;
+      const p = new DOMPoint(ev.clientX, ev.clientY).matrixTransform(ctm.inverse());
+      const x = Math.floor(p.x), y = Math.floor(p.y);
+      return x >= 0 && y >= 0 && x < GRID && y < GRID ? [x, y] : null;
+    };
+    const paint = (ev) => {
+      const c = cellAt(ev);
+      if (!c || !this._paint || !this._edit) return;
+      const cells = this._activeCells();
+      const [x, y] = c;
+      if (cells[y][x] !== this._paint.value) {
+        cells[y][x] = this._paint.value;
+        this._edit.rev++;
+        this._renderStatic();
+        this._renderEditor();
+      }
+    };
+    svg.addEventListener("pointerdown", (ev) => {
+      if (!this._edit || this._edit.saving) return;
+      const c = cellAt(ev);
+      if (!c) return;
+      ev.preventDefault();
+      this._paint = { value: !this._activeCells()[c[1]][c[0]] };
+      if (svg.setPointerCapture) svg.setPointerCapture(ev.pointerId);
+      paint(ev);
+    });
+    svg.addEventListener("pointermove", (ev) => {
+      if (this._paint) paint(ev);
+    });
+    const end = () => {
+      this._paint = null;
+    };
+    svg.addEventListener("pointerup", end);
+    svg.addEventListener("pointercancel", end);
+  }
+
+  async _save(reset) {
+    const e = this._edit;
+    const r = this._resolve();
+    const off = this._off;
+    let payload;
+    if (reset) {
+      payload = { reset: true };
+    } else {
+      const ch = this._changes();
+      payload = {};
+      for (const k of ch.layers) payload[LAYERS[k].key] = cellsToHex(e.layers[k], off, this._mapConfig[LAYERS[k].key]);
+      if (ch.zones.length)
+        payload.zones = ch.zones.map((i) => ({
+          index: this._mapConfig.zones[i].index ?? i,
+          grid: cellsToHex(e.zones[i].cells, off, this._mapConfig.zones[i].grid),
+          sensitivity: e.zones[i].sensitivity,
+        }));
+    }
+    e.saving = true;
+    e.error = null;
+    e.confirmReset = false;
+    this._renderEditor();
+    try {
+      const res = await this._hass.callService("esphome", `${r.servicePrefix}_set_map_config`, { config: JSON.stringify(payload) }, undefined, false, true);
+      const out = res?.response || {};
+      if (!out.success) throw new Error(out.error || "the sensor didn't accept the map");
+      this._mapConfig = out.map || null;
+      this._resolved = null;
+      this._edit = null;
+      this._els.editor.hidden = true;
+      this._panelSig = null;
+      this._toast(reset ? "Map reset to the YAML grids" : "Map saved to the sensor");
+      if (!this._mapConfig) this._fetchMap();
+      this._renderStatic(true);
+      this._renderPanels();
+    } catch (err) {
+      e.saving = false;
+      e.error = `Couldn't save: ${err?.message || err}`;
+      this._renderEditor();
+    }
   }
 }
 
-customElements.define("aqara-fp2-card", AqaraFP2Card);
-window.customCards = window.customCards || [];
-window.customCards.push({
-  type: "aqara-fp2-card",
-  name: "Aqara FP2 Presence Sensor Card",
-  description: "Visualizes Aqara FP2 presence sensor data with zones and target tracking",
-  preview: true,
-});
+const STYLES = `
+  :host { --fp2-floor: rgba(127,127,127,0.07); --fp2-line: rgba(127,127,127,0.16); --fp2-text2: var(--secondary-text-color); }
+  ha-card { overflow: hidden; padding: 12px 12px 8px; }
+  button { font: inherit; color: inherit; }
+  [hidden] { display: none !important; }
+  .header { display: flex; align-items: center; gap: 8px; padding: 2px 4px 6px; }
+  .titles { flex: 1; min-width: 0; }
+  .title { font-size: 1.15rem; font-weight: 500; color: var(--primary-text-color); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .subtitle { font-size: 0.85rem; color: var(--warning-color, #ffa000); }
+  .actions { display: flex; gap: 6px; }
+  .icon-btn { width: 40px; height: 40px; border-radius: 12px; border: none; cursor: pointer; display: grid; place-items: center;
+    background: var(--secondary-background-color, rgba(127,127,127,0.12)); color: var(--primary-text-color); transition: background .2s, color .2s; }
+  .icon-btn:hover { background: rgba(var(--rgb-primary-color, 3,169,244), 0.18); }
+  .icon-btn.on { background: var(--primary-color); color: var(--text-primary-color, #fff); }
+  .icon-btn:focus-visible, .chip:focus-visible, .btn:focus-visible, .seg:focus-visible, .legend-item:focus-visible, .zone-row:focus-visible, .target:focus-visible {
+    outline: 2px solid var(--primary-color); outline-offset: 2px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 4px 10px; }
+  .chip { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 10px 0 8px; border-radius: 14px; border: 1px solid var(--divider-color);
+    background: transparent; cursor: pointer; font-size: 0.85rem; color: var(--primary-text-color); --mdc-icon-size: 16px; }
+  .chip.good { border-color: transparent; background: rgba(76,175,80,0.18); color: var(--success-color, #43a047); }
+  .chip.accent { border-color: transparent; background: rgba(var(--rgb-primary-color, 3,169,244), 0.16); color: var(--primary-color); }
+  .chip.bad { border-color: transparent; background: rgba(244,67,54,0.2); color: var(--error-color, #e53935); }
+  .banner { margin: 0 4px 10px; padding: 8px 12px; border-radius: 10px; background: rgba(var(--rgb-primary-color, 3,169,244), 0.1); font-size: 0.85rem;
+    color: var(--primary-text-color); --mdc-icon-size: 16px; }
+  .banner > div + div { margin-top: 4px; }
+  .map-wrap { position: relative; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+  .map-wrap.editing { touch-action: none; }
+  svg.map { display: block; width: 100%; height: auto; max-height: 70vh; overflow: visible; }
+  .floor { fill: var(--fp2-floor); }
+  .fov { fill: rgba(var(--rgb-primary-color, 3,169,244), 0.07); }
+  .ring { fill: none; stroke: rgba(var(--rgb-primary-color, 3,169,244), 0.18); stroke-width: 0.03; stroke-dasharray: 0.12 0.12; }
+  .gridline { stroke: var(--fp2-line); stroke-width: 0.02; }
+  .tick { font-size: 0.4px; fill: var(--fp2-text2); }
+  .hatch-bg { fill: rgba(0,0,0,0.12); } .hatch-line { stroke: rgba(127,127,127,0.45); stroke-width: 0.06; }
+  .edge { fill: url(#hatch); }
+  .interference { fill: rgba(239,83,80,0.18); }
+  .interference-x { stroke: rgba(239,83,80,0.65); stroke-width: 0.05; stroke-linecap: round; }
+  .exit { fill: rgba(76,175,80,0.16); }
+  .exit-line { stroke: rgba(76,175,80,0.8); stroke-width: 0.06; fill: none; }
+  .zone .zone-fill { fill: var(--zc); fill-opacity: 0.12; transition: fill-opacity .3s; }
+  .zone .zone-line { stroke: var(--zc); stroke-width: 0.06; stroke-opacity: 0.6; fill: none; stroke-linecap: round; }
+  .zone.occupied .zone-fill { fill-opacity: 0.3; }
+  .zone.occupied .zone-line { stroke-opacity: 1; stroke-width: 0.09; }
+  .zone.selected .zone-fill { fill-opacity: 0.32; }
+  .zone.selected .zone-line { stroke-opacity: 1; stroke-width: 0.1; stroke-dasharray: 0.2 0.12; }
+  .dimmed { opacity: 0.35; }
+  .labels { position: absolute; inset: 0; }
+  .zone-tag { position: absolute; transform: translate(-50%,-50%); display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 11px;
+    font-size: 0.75rem; font-weight: 600; white-space: nowrap; background: var(--card-background-color, #1c1c1c); color: var(--primary-text-color);
+    border: 1.5px solid var(--zc); box-shadow: 0 1px 3px rgba(0,0,0,.2); transition: background .3s, color .3s; }
+  .zone-tag.occupied { background: var(--zc); color: #fff; border-color: var(--zc); }
+  .zone-tag .count { display: inline-grid; place-items: center; min-width: 16px; height: 16px; border-radius: 8px; font-size: 0.7rem; background: rgba(255,255,255,.25); }
+  .trails polyline { fill: none; stroke: var(--tc); stroke-width: 0.08; stroke-opacity: 0.45; stroke-linecap: round; stroke-linejoin: round; }
+  .sensor rect { fill: var(--primary-color); }
+  .sensor text { font-size: 0.38px; font-weight: 700; fill: var(--text-primary-color, #fff); }
+  .hit { fill: transparent; cursor: crosshair; }
+  .overlay { position: absolute; inset: 0; pointer-events: none; }
+  .target { position: absolute; width: 0; height: 0; pointer-events: auto; transition: left .45s linear, top .45s linear; z-index: 1; cursor: pointer; }
+  .target .dot { position: absolute; width: 30px; height: 30px; transform: translate(-50%,-50%); border-radius: 50%; display: grid; place-items: center;
+    background: var(--tc); color: #111; box-shadow: 0 0 0 3px color-mix(in srgb, var(--tc) 30%, transparent), 0 2px 6px rgba(0,0,0,0.35);
+    transition: transform .3s, opacity .3s; --mdc-icon-size: 18px; }
+  .target.entering .dot { transform: translate(-50%,-50%) scale(0.2); opacity: 0; }
+  .target .ping { position: absolute; width: 30px; height: 30px; transform: translate(-50%,-50%); border-radius: 50%; background: var(--tc); opacity: 0; }
+  .target.moving .ping { animation: ping 1.6s ease-out infinite; }
+  @keyframes ping { 0% { transform: translate(-50%,-50%) scale(1); opacity: .45; } 100% { transform: translate(-50%,-50%) scale(2.2); opacity: 0; } }
+  .target .tip { position: absolute; left: 0; bottom: 20px; transform: translateX(-50%); display: none; flex-direction: column; gap: 1px; white-space: nowrap;
+    background: var(--card-background-color, #222); color: var(--primary-text-color); border: 1px solid var(--divider-color); border-radius: 8px;
+    padding: 6px 9px; font-size: 0.8rem; box-shadow: 0 4px 12px rgba(0,0,0,.25); }
+  .target .tip span { color: var(--fp2-text2); }
+  .target:hover .tip, .target.selected .tip, .target:focus-visible .tip { display: flex; }
+  .map-wrap.editing .target { pointer-events: none; opacity: 0.75; }
+  @media (prefers-reduced-motion: reduce) { .target { transition: none; } .target.moving .ping { animation: none; } }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 8px 4px 2px; }
+  .legend-item { display: inline-flex; align-items: center; gap: 6px; border: none; background: none; cursor: pointer; padding: 2px 0; font-size: 0.8rem; color: var(--fp2-text2); }
+  .legend-item.off { opacity: 0.45; text-decoration: line-through; }
+  .swatch { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+  .legend-item.l-zones .swatch { background: ${ZONE_COLORS[0]}; }
+  .legend-item.l-edge .swatch { background: repeating-linear-gradient(45deg, rgba(127,127,127,.55) 0 2px, rgba(0,0,0,.12) 2px 4px); }
+  .legend-item.l-interference .swatch { background: rgba(239,83,80,0.55); }
+  .legend-item.l-exit .swatch { background: rgba(76,175,80,0.6); }
+  .legend-item.l-targets .swatch { background: ${TARGET_COLORS[0]}; border-radius: 50%; }
+  .legend-item.l-trails .swatch { background: linear-gradient(90deg, transparent, ${TARGET_COLORS[0]}); height: 3px; }
+  .panel:empty { display: none; }
+  .panel { padding: 8px 0 2px; }
+  .zones { display: flex; flex-direction: column; gap: 4px; }
+  .zone-row { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 10px; border: none; border-radius: 10px; cursor: pointer;
+    background: var(--secondary-background-color, rgba(127,127,127,0.08)); text-align: left; }
+  .zone-row.occupied { background: color-mix(in srgb, var(--zc) 16%, transparent); }
+  .zone-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--zc); flex: none; }
+  .zone-name { font-weight: 500; }
+  .zone-detail { flex: 1; color: var(--fp2-text2); font-size: 0.85rem; }
+  .zone-state { font-size: 0.8rem; color: var(--fp2-text2); }
+  .zone-row.occupied .zone-state { color: var(--zc); font-weight: 600; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 6px; }
+  .stat { display: grid; grid-template-columns: auto 1fr; grid-template-rows: auto auto; column-gap: 8px; align-items: center; padding: 10px; border: none;
+    border-radius: 12px; background: var(--secondary-background-color, rgba(127,127,127,0.08)); cursor: pointer; text-align: left; }
+  .stat ha-icon { grid-row: span 2; color: var(--state-icon-color, var(--primary-color)); }
+  .stat .v { font-size: 1.1rem; font-weight: 500; }
+  .stat .v small { font-size: 0.75rem; color: var(--fp2-text2); margin-left: 2px; }
+  .stat .l { font-size: 0.75rem; color: var(--fp2-text2); }
+  .editor { margin-top: 8px; padding: 10px; border-radius: 12px; background: var(--secondary-background-color, rgba(127,127,127,0.08));
+    display: flex; flex-direction: column; gap: 10px; }
+  .segs { display: flex; flex-wrap: wrap; gap: 4px; }
+  .seg { display: inline-flex; align-items: center; gap: 4px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--divider-color);
+    background: var(--card-background-color); cursor: pointer; font-size: 0.85rem; --mdc-icon-size: 16px; }
+  .seg.active { background: var(--primary-color); color: var(--text-primary-color, #fff); border-color: var(--primary-color); }
+  .segs.small .seg { padding: 4px 10px; }
+  .hint { font-size: 0.85rem; color: var(--fp2-text2); }
+  .hint.small { font-size: 0.78rem; margin-top: -4px; }
+  .zone-picker { display: flex; flex-wrap: wrap; gap: 6px; }
+  .zone-pick { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 16px; border: 1px solid var(--divider-color);
+    background: var(--card-background-color); cursor: pointer; font-size: 0.85rem; }
+  .zone-pick small { color: var(--fp2-text2); }
+  .zone-pick.active { border-color: var(--zc); box-shadow: inset 0 0 0 1px var(--zc); }
+  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .row-label { font-size: 0.85rem; color: var(--fp2-text2); }
+  .spacer { flex: 1; }
+  .btn { display: inline-flex; align-items: center; gap: 4px; padding: 7px 12px; border-radius: 8px; border: 1px solid var(--divider-color);
+    background: var(--card-background-color); cursor: pointer; font-size: 0.85rem; --mdc-icon-size: 16px; }
+  .btn.primary { background: var(--primary-color); border-color: var(--primary-color); color: var(--text-primary-color, #fff); font-weight: 500; }
+  .btn.danger { background: var(--error-color, #e53935); border-color: transparent; color: #fff; }
+  .btn.subtle { border-color: transparent; background: none; color: var(--fp2-text2); }
+  .btn[disabled] { opacity: 0.45; cursor: default; }
+  .yaml { width: 100%; box-sizing: border-box; font-family: var(--code-font-family, monospace); font-size: 0.8rem; border-radius: 8px;
+    border: 1px solid var(--divider-color); background: var(--card-background-color); color: var(--primary-text-color); padding: 8px; resize: vertical; }
+  .error { color: var(--error-color, #e53935); font-size: 0.85rem; }
+  .warn { font-size: 0.8rem; color: var(--warning-color, #ffa000); }
+  code { font-family: var(--code-font-family, monospace); font-size: 0.9em; }
+`;
+
+class AqaraFP2CardEditor extends HTMLElement {
+  setConfig(config) {
+    this._config = { ...config };
+    this._render();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (this._form) this._form.hass = hass;
+    else this._render();
+  }
+
+  _render() {
+    if (!this._hass || !this._config) return;
+    if (!this._form) {
+      this._form = document.createElement("ha-form");
+      this._form.computeLabel = (s) =>
+        ({
+          device: "FP2 device",
+          title: "Title (default: the device name)",
+          auto_tracking: "Live tracking while the card is visible",
+          show_trails: "Movement trails",
+          show_zone_list: "Zone list",
+          show_grid: "Grid lines",
+          show_zone_labels: "Zone labels",
+          display_mode: "Map area",
+        })[s.name] || s.name;
+      this._form.addEventListener("value-changed", (ev) => {
+        const config = { ...this._config, ...ev.detail.value };
+        if (config.device) delete config.entity_prefix;
+        for (const k of Object.keys(config)) if (config[k] === "" || config[k] === undefined) delete config[k];
+        this._config = config;
+        this.dispatchEvent(new CustomEvent("config-changed", { detail: { config }, bubbles: true, composed: true }));
+      });
+      this.append(this._form);
+    }
+    this._form.hass = this._hass;
+    this._form.schema = [
+      { name: "device", selector: { device: { filter: { integration: "esphome" } } } },
+      { name: "title", selector: { text: {} } },
+      {
+        type: "grid",
+        name: "",
+        schema: [
+          { name: "auto_tracking", selector: { boolean: {} } },
+          { name: "show_trails", selector: { boolean: {} } },
+          { name: "show_zone_list", selector: { boolean: {} } },
+          { name: "show_zone_labels", selector: { boolean: {} } },
+          { name: "show_grid", selector: { boolean: {} } },
+        ],
+      },
+      {
+        name: "display_mode",
+        selector: {
+          select: {
+            mode: "dropdown",
+            options: [
+              { value: "full", label: "Whole radar area" },
+              { value: "zoomed", label: "Room only (crop excluded cells)" },
+            ],
+          },
+        },
+      },
+    ];
+    this._form.data = { show_trails: true, show_zone_list: true, show_zone_labels: true, show_grid: true, display_mode: "full", ...this._config };
+  }
+}
+
+if (!customElements.get("aqara-fp2-card")) {
+  customElements.define("aqara-fp2-card", AqaraFP2Card);
+  customElements.define("aqara-fp2-card-editor", AqaraFP2CardEditor);
+  window.customCards = window.customCards || [];
+  window.customCards.push({
+    type: "aqara-fp2-card",
+    name: "Aqara FP2",
+    description: "Live radar map of an Aqara FP2 (esphome_fp2_ng) with zones, people and a map editor",
+    preview: false,
+    documentationURL: "https://github.com/JameZUK/esphome_fp2_ng#3-lovelace-card-optional",
+  });
+  console.info(`%c AQARA-FP2-CARD %c ${CARD_VERSION} `, "background:#4f8ef7;color:#fff;border-radius:3px 0 0 3px", "background:#444;color:#fff;border-radius:0 3px 3px 0");
+}
