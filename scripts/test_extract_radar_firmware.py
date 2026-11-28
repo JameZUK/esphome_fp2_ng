@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import io
 import struct
+import zlib
 import subprocess
 import sys
 import tempfile
@@ -62,9 +63,15 @@ def build_partition_table(entries: list[bytes], include_md5: bool = True) -> byt
     return payload.ljust(erf.PT_SECTOR_SIZE, b"\xff")
 
 
-def build_mstr_header(version: int = 1, num_files: int = 55) -> bytes:
-    """Minimal TI MSTR container header (12 bytes)."""
-    return b"MSTR" + struct.pack("<II", version, num_files)
+def build_mstr_header(num_files: int = 3, device_id: int = 0x37) -> bytes:
+    """Minimal TI MSTR container header (12 bytes): magic, file count, device ID."""
+    return b"MSTR" + struct.pack("<II", num_files, device_id)
+
+
+def append_trailer(data: bytes) -> bytes:
+    """Append the Aqara trailer: b'www.aqara.com' + LE CRC32 of everything before the CRC."""
+    body = data + b"www.aqara.com"
+    return body + struct.pack("<I", zlib.crc32(body) & 0xFFFFFFFF)
 
 
 def build_synthetic_flash(
@@ -97,17 +104,21 @@ def build_synthetic_flash(
 def build_canonical_radar_blob() -> bytes:
     """Build a minimum-viable radar blob with all 3 MSTR headers in place."""
     # Total: 2 MB. Enough to cover FW1/FW2/FW3 offsets with room for content.
-    blob = bytearray(b"\xff" * 0x200000)
-    # FW1 at 0x000000
-    blob[0x000000:0x000000 + 12] = build_mstr_header(version=1, num_files=55)
+    # Content up to 0x1A1000, then the trailer (as stock: data, then marker+CRC).
+    blob = bytearray(b"\xff" * 0x1A1000)
+    # FW1: SBL container (1 file) at 0x000000
+    blob[0x000000:0x000000 + 12] = build_mstr_header(num_files=1)
     blob[0x000010:0x000020] = b"FW1-content-here"
-    # FW2 at 0x0C0000
-    blob[0x0C0000:0x0C0000 + 12] = build_mstr_header(version=1, num_files=55)
+    # FW2: SBL container (1 file) at 0x0C0000
+    blob[0x0C0000:0x0C0000 + 12] = build_mstr_header(num_files=1)
     blob[0x0C0010:0x0C0020] = b"FW2-content-here"
-    # FW3 at 0x1A0000
-    blob[0x1A0000:0x1A0000 + 12] = build_mstr_header(version=3, num_files=55)
+    # FW3: app container (MSS + BSS + DSS) at 0x1A0000
+    blob[0x1A0000:0x1A0000 + 12] = build_mstr_header(num_files=3)
     blob[0x1A0010:0x1A0020] = b"FW3-content-here"
-    return bytes(blob)
+    blob[0x1A0FF0:0x1A1000] = b"end-of-content!!"
+    out = append_trailer(bytes(blob))
+    assert out[-1] != 0xFF  # keep the fixture free of trailing-0xFF CRC bytes
+    return out
 
 
 # Canonical ESPHome 4MB layout parts (used when a full PT is needed)
@@ -240,10 +251,49 @@ class ValidateMstrImagesTests(unittest.TestCase):
         images = erf.validate_mstr_images(blob, strict=True)
         self.assertEqual(len(images), 3)
         self.assertEqual(images[0].offset, 0x000000)
-        self.assertEqual(images[0].version, 1)
+        self.assertEqual(images[0].num_files, 1)
+        self.assertEqual(images[0].device_id, 0x37)
         self.assertEqual(images[1].offset, 0x0C0000)
         self.assertEqual(images[2].offset, 0x1A0000)
-        self.assertEqual(images[2].version, 3)
+        self.assertEqual(images[2].num_files, 3)
+
+
+class VerifyTrailerTests(unittest.TestCase):
+
+    def test_valid_trailer(self):
+        blob = build_canonical_radar_blob()
+        length, crc = erf.verify_trailer(blob)
+        self.assertEqual(length, len(blob))
+        self.assertEqual(crc, struct.unpack("<I", blob[-4:])[0])
+
+    def test_truncated_blob_rejected(self):
+        blob = build_canonical_radar_blob()
+        with self.assertRaises(erf.ExtractError) as cm:
+            erf.verify_trailer(blob[:0x150000])
+        self.assertEqual(cm.exception.exit_code, 3)
+        self.assertIn("trailer", str(cm.exception))
+
+    def test_corrupted_blob_rejected(self):
+        blob = bytearray(build_canonical_radar_blob())
+        blob[0x50000] ^= 0x01
+        with self.assertRaises(erf.ExtractError) as cm:
+            erf.verify_trailer(bytes(blob))
+        self.assertIn("CRC32 mismatch", str(cm.exception))
+
+    def test_crc_with_trailing_ff_bytes(self):
+        # Find content whose CRC32 ends in 0xFF, trim it as extraction would,
+        # and check the trailer is still recognised and the length restored.
+        for n in range(5000):
+            body = b"x" * 1100 + n.to_bytes(4, "little") + b"www.aqara.com"
+            crc = struct.pack("<I", zlib.crc32(body) & 0xFFFFFFFF)
+            if crc[-1] == 0xFF:
+                full = body + crc
+                break
+        else:
+            self.skipTest("no CRC ending in 0xFF found")
+        trimmed = erf.trim_trailing_ff(full)
+        length, _ = erf.verify_trailer(trimmed)
+        self.assertEqual(length, len(full))
 
     def test_missing_fw2_strict(self):
         blob = bytearray(build_canonical_radar_blob())
@@ -289,9 +339,10 @@ class ExtractRadarFirmwareIntegrationTests(unittest.TestCase):
             self.assertEqual(mcu.label, "mcu_ota")
             self.assertEqual(mcu.offset, 0x433000)
             self.assertEqual(len(images), 3)
-            # Trimmed output should be the last meaningful byte of FW3
-            # (the 16-byte content block we wrote ends at 0x1A0020)
-            self.assertEqual(len(blob), 0x1A0020)
+            # Trimmed output ends with the www.aqara.com trailer
+            # (content to 0x1A1000, then 13-byte marker + 4-byte CRC32)
+            self.assertEqual(len(blob), 0x1A1000 + 17)
+            self.assertEqual(blob[-17:-4], b"www.aqara.com")
 
     def test_truncated_flash(self):
         with tempfile.TemporaryDirectory() as tmp:
