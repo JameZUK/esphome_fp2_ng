@@ -159,13 +159,19 @@ class AqaraFP2Accel : public Component {
   uint8_t opt3001_read_counter_{0};
   sensor::Sensor *light_sensor_{nullptr};
 
-  // Factory NVS lux calibration (two-range piecewise linear)
-  bool lux_calibration_loaded_{false};
+  // Factory NVS lux calibration (two-range piecewise linear), all in lux.
+  // Mirrors stock fw1 FUN_400e8238: each range is usable only when its k > 0
+  // and its max bound is non-zero.
+  bool lux_low_valid_{false};
+  bool lux_high_valid_{false};
   float lux_low_k_{0.0f};
   float lux_low_b_{0.0f};
   float lux_high_k_{0.0f};
   float lux_high_b_{0.0f};
-  int32_t lux_low_max_{0};   // crossover point (centilux)
+  int32_t lux_low_max_{0};   // crossover point (lux, compared against uncalibrated lux)
+  int32_t lux_high_min_{0};  // lower bound for the high range (lux)
+  int32_t lux_high_max_{0};  // only tested for != 0 by stock
+  float calibrate_lux_(float raw_lux) const;
 
   // Factory NVS loading
   void load_factory_calibration_();

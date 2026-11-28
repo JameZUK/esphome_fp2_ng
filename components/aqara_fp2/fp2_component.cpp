@@ -5,6 +5,7 @@
 #include "esphome/core/helpers.h"
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
+#include <cerrno>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -33,6 +34,62 @@ static uint32_t diag_init_at = 0;
 static bool diag_init_used_ready = false;
 
 // CRC16-MODBUS
+// Target-tracking payload with zero targets: base64 of the single count byte
+// 0x00. Published to clear the card. set_has_state(false) only flips a local
+// flag; Home Assistant never hears about it until the API reconnects.
+static const char *const EMPTY_TARGET_FRAME = "AA==";
+
+// Standard base64 (RFC 4648, with padding). Kept local because ESPHome
+// 2026.x removed esphome::base64_encode() from core/helpers.h.
+static std::string base64_encode_(const std::vector<uint8_t> &in) {
+  static const char ALPHABET[] =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string out;
+  out.reserve(((in.size() + 2) / 3) * 4);
+  size_t i = 0;
+  for (; i + 2 < in.size(); i += 3) {
+    uint32_t v = (uint32_t(in[i]) << 16) | (uint32_t(in[i + 1]) << 8) | in[i + 2];
+    out.push_back(ALPHABET[(v >> 18) & 0x3F]);
+    out.push_back(ALPHABET[(v >> 12) & 0x3F]);
+    out.push_back(ALPHABET[(v >> 6) & 0x3F]);
+    out.push_back(ALPHABET[v & 0x3F]);
+  }
+  size_t rem = in.size() - i;
+  if (rem == 1) {
+    uint32_t v = uint32_t(in[i]) << 16;
+    out.push_back(ALPHABET[(v >> 18) & 0x3F]);
+    out.push_back(ALPHABET[(v >> 12) & 0x3F]);
+    out += "==";
+  } else if (rem == 2) {
+    uint32_t v = (uint32_t(in[i]) << 16) | (uint32_t(in[i + 1]) << 8);
+    out.push_back(ALPHABET[(v >> 18) & 0x3F]);
+    out.push_back(ALPHABET[(v >> 12) & 0x3F]);
+    out.push_back(ALPHABET[(v >> 6) & 0x3F]);
+    out.push_back('=');
+  }
+  return out;
+}
+
+// CRC-32 (zlib / IEEE 802.3, reflected 0xEDB88320). Used for the radar
+// image trailer: `www.aqara.com` + LE CRC32 of every byte before the CRC.
+static uint32_t crc32_update(uint32_t crc, const uint8_t *data, size_t len) {
+  static uint32_t table[256];
+  static bool table_ready = false;
+  if (!table_ready) {
+    for (uint32_t i = 0; i < 256; i++) {
+      uint32_t c = i;
+      for (int k = 0; k < 8; k++)
+        c = (c & 1) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+      table[i] = c;
+    }
+    table_ready = true;
+  }
+  crc = ~crc;
+  for (size_t i = 0; i < len; i++)
+    crc = table[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
+  return ~crc;
+}
+
 static uint16_t crc16(const uint8_t *data, size_t len) {
   uint16_t crc = 0xFFFF;
   for (size_t i = 0; i < len; i++) {
@@ -86,7 +143,7 @@ void FP2Component::publish_mode_scoped_sensor_reset_(uint8_t scene_mode) {
 
   if (!new_is_sleep) {
     if (sleep_presence_sensor_ != nullptr)   sleep_presence_sensor_->publish_state(false);
-    if (sleep_state_sensor_ != nullptr)      sleep_state_sensor_->set_has_state(false);
+    if (sleep_state_sensor_ != nullptr)      sleep_state_sensor_->publish_state("none");
     if (heart_rate_sensor_ != nullptr)       heart_rate_sensor_->publish_state(NAN);
     if (respiration_rate_sensor_ != nullptr) respiration_rate_sensor_->publish_state(NAN);
     if (heart_rate_dev_sensor_ != nullptr)   heart_rate_dev_sensor_->publish_state(NAN);
@@ -111,7 +168,7 @@ void FP2Component::publish_mode_scoped_sensor_reset_(uint8_t scene_mode) {
     if (global_motion_sensor_ != nullptr)     global_motion_sensor_->publish_state(false);
     if (people_count_sensor_ != nullptr)      people_count_sensor_->publish_state(0);
     if (walking_distance_sensor_ != nullptr)  walking_distance_sensor_->publish_state(NAN);
-    if (target_tracking_sensor_ != nullptr)   target_tracking_sensor_->set_has_state(false);
+    if (target_tracking_sensor_ != nullptr)   target_tracking_sensor_->publish_state(EMPTY_TARGET_FRAME);
   }
 }
 
@@ -148,12 +205,16 @@ void FP2Component::setup() {
     ESP_LOGW(TAG, "Custom partition table required. Serial-flash a build with flash_size: 16MB.");
   }
 
+  loop_task_handle_ = xTaskGetCurrentTaskHandle();
+
   // GPIO Reset
   perform_reset_();
   publish_radar_state_("Booting");
 
-  // Start telnet bridge (TCP server on telnet_port_, default 6666).
-  start_telnet_();
+  // Telnet bridge: debug-only, started only when telnet_port is configured.
+  if (telnet_port_ != 0) {
+    start_telnet_();
+  }
 }
 
 void FP2Component::perform_reset_() {
@@ -190,7 +251,7 @@ void FP2Component::set_location_reporting_enabled(bool enabled) {
   // the radar because people counting depends on location tracking internally.
   // The radar always has location reporting enabled (set in init).
   if (!enabled && this->target_tracking_sensor_ != nullptr) {
-    this->target_tracking_sensor_->set_has_state(false);
+    this->target_tracking_sensor_->publish_state(EMPTY_TARGET_FRAME);
   }
 }
 
@@ -202,13 +263,19 @@ void FP2LocationSwitch::write_state(bool state) {
 }
 
 void FP2OperatingModeSelect::control(const std::string &value) {
-  if (this->parent_ != nullptr) {
-    this->parent_->set_operating_mode(value);
+  if (this->parent_ != nullptr && !this->parent_->set_operating_mode(value)) {
+    // Refused (radar update in progress): don't publish, so Home Assistant
+    // keeps showing the mode the radar actually has.
+    return;
   }
   this->publish_state(value);
 }
 
-void FP2Component::set_operating_mode(const std::string &mode) {
+bool FP2Component::set_operating_mode(const std::string &mode) {
+  if (radar_update_busy_()) {
+    ESP_LOGW(TAG, "Operating mode change refused: radar firmware staging/OTA in progress");
+    return false;
+  }
   // Scene modes map to distinct radar firmware images that WORK_MODE selects:
   //   3 = Zone Detection  → FW1 (mcu_ota group 0, stripped build paths)
   //   8 = Fall Detection  → FW2 3d_people_counting (mcu_ota group 1)
@@ -246,8 +313,13 @@ void FP2Component::set_operating_mode(const std::string &mode) {
     scene_mode = 8;
   } else {
     ESP_LOGW(TAG, "Unknown operating mode: %s", mode.c_str());
-    return;
+    return false;
   }
+
+  // Everything still queued was aimed at the old firmware, and a full queue
+  // must not swallow WORK_MODE: start the mode change from an empty queue.
+  command_queue_.clear();
+  waiting_for_ack_attr_id_ = AttrId::INVALID;
 
   // Track "fall only, no positioning" so the init burst and the
   // pre-WORK_MODE WRITE below can disable 0x0117 target streaming
@@ -340,6 +412,11 @@ void FP2Component::set_operating_mode(const std::string &mode) {
 
   // WORK_MODE write triggers flash save + radar self-restart
   enqueue_command_(OpCode::WRITE, (AttrId) 0x0116, scene_mode);
+  bool work_mode_queued = !command_queue_.empty() && (uint16_t) command_queue_.back().attr_id == 0x0116;
+  if (!work_mode_queued) {
+    ESP_LOGE(TAG, "Operating mode change failed: WORK_MODE could not be queued");
+    return false;
+  }
 
   publish_radar_state_(sleep ? "Sleep" : "Booting");
 
@@ -347,10 +424,17 @@ void FP2Component::set_operating_mode(const std::string &mode) {
   init_done_ = false;
   radar_ready_ = false;
   last_heartbeat_millis_ = 0;
+  // The radar restarts once it has accepted WORK_MODE. Until that WRITE is
+  // ACKed, heartbeats still come from the old firmware; don't init against it.
+  awaiting_mode_restart_ = true;
+  reinit_done_ = false;
+  first_temp_seen_ = false;
+  first_heartbeat_millis_ = 0;
 
   // For Fall + Positioning, location reporting is enabled during init.
   // For other modes it follows the location_report_switch setting.
   // The init sequence already sends LOCATION_REPORT_ENABLE=1 always.
+  return true;
 }
 
 void FP2Component::trigger_edge_calibration() {
@@ -388,19 +472,60 @@ void FP2DeleteFalseTargetsButton::press_action() {
 }
 
 void FP2Component::trigger_delete_false_targets() {
-  ESP_LOGI(TAG, "Sending delete false targets command...");
-  enqueue_command_(OpCode::WRITE, AttrId::DELETE_FALSE_TARGETS, (uint8_t) 1);
+  // 0x0160 deletes ONE track: its value is the target ID (stock range-checks
+  // < 10; FW1 FUN_00014590 deletes the matching track). The old code always
+  // sent 1, i.e. deleted track 1 only. Clear all ten; real people are
+  // re-acquired within a few frames.
+  ESP_LOGI(TAG, "Deleting all radar tracks (IDs 0-9)...");
+  for (uint8_t id = 0; id < 10; id++) {
+    enqueue_command_(OpCode::WRITE, AttrId::DELETE_FALSE_TARGETS, id);
+  }
+}
+
+void FP2ResetAbsenceButton::press_action() {
+  if (this->parent_ != nullptr) {
+    this->parent_->trigger_reset_absence();
+  }
+}
+
+void FP2Component::trigger_reset_absence() {
+  // 0x0113 RESET_ABSENT_STATUS (BOOL): FW1 FUN_00029180 forces the radar's
+  // presence state to "room empty". Use it to clear a stuck occupancy.
+  ESP_LOGI(TAG, "Forcing radar presence state to empty (0x0113)");
+  enqueue_command_(OpCode::WRITE, AttrId::RESET_ABSENT_STATUS, true);
+}
+
+// Full-coverage edge grid for the configured mount: every cell the radar can
+// actually place a target in, rows 0-13 (7 m). The radar's X bounds depend on
+// WALL_CORNER_POS (FW1 FUN_00028da0/289c8/289a8) and its cell column is
+// floor(2 * (4 - x_m)) (FUN_0001e494), giving valid columns:
+//   wall (1): 0-15     left corner (2): 0-13     right corner (3): 2-15
+// The old default used columns 2-15 for every mount, which left a 1 m strip
+// outside the edge grid on left-corner (the default) and wall mounts.
+GridMap FP2Component::default_edge_grid_() const {
+  uint16_t row_bits;
+  switch (mounting_position_) {
+    case 0x02: row_bits = 0xFFFC; break;  // left corner: cols 0-13
+    case 0x03: row_bits = 0x3FFF; break;  // right corner: cols 2-15
+    default:   row_bits = 0xFFFF; break;  // wall: cols 0-15
+  }
+  GridMap grid;
+  grid.fill(0);
+  for (int r = 0; r < 14; r++) {
+    grid[r * 2] = row_bits >> 8;
+    grid[r * 2 + 1] = row_bits & 0xFF;
+  }
+  return grid;
 }
 
 void FP2Component::clear_edge_calibration() {
-  // Reset to full-coverage default grid (not empty — empty disables presence detection)
+  // Reset to the full-coverage default (not empty — empty disables presence
+  // detection). Forget any configured/auto-calibrated grid so the next init
+  // doesn't put the old one back. Lasts until reboot: a YAML edge_grid is
+  // restored at boot.
   ESP_LOGI(TAG, "Resetting room boundary to full-coverage default...");
-  GridMap default_grid;
-  default_grid.fill(0);
-  for (int r = 0; r < 14; r++) {
-    default_grid[r * 2] = 0x3F;      // cols 2-7: bits 13-8
-    default_grid[r * 2 + 1] = 0xFF;  // cols 8-15: all bits
-  }
+  GridMap default_grid = default_edge_grid_();
+  has_edge_grid_ = false;
   enqueue_command_blob2_(AttrId::EDGE_MAP,
       std::vector<uint8_t>(default_grid.begin(), default_grid.end()));
   if (edge_label_grid_sensor_ != nullptr) {
@@ -410,6 +535,8 @@ void FP2Component::clear_edge_calibration() {
 
 void FP2Component::clear_interference_calibration() {
   ESP_LOGI(TAG, "Clearing interference calibration (sending empty grid)...");
+  interference_grid_.fill(0);
+  has_interference_grid_ = false;  // next init sends the empty default too
   std::vector<uint8_t> empty_grid(40, 0x00);
   enqueue_command_blob2_(AttrId::INTERFERENCE_MAP, empty_grid);
   if (interference_grid_sensor_ != nullptr) {
@@ -425,6 +552,9 @@ void FP2CalibrateInterferenceButton::press_action() {
 }
 
 void FP2Component::loop() {
+  // Run any commands the telnet debug bridge received (main thread only).
+  telnet_drain_commands_();
+
   // Publish restored operating mode once HA API client is connected
   if (!operating_mode_published_ && operating_mode_select_ != nullptr) {
     auto *server = api::global_api_server;
@@ -461,10 +591,34 @@ void FP2Component::loop() {
     return;
   }
 
+  // After a successful radar OTA we let the radar restart by itself. If it
+  // hasn't sent a heartbeat within the grace period, reset it.
+  if (post_ota_reset_deadline_ != 0) {
+    if (last_heartbeat_millis_ != 0) {
+      ESP_LOGI(TAG, "Radar is back after OTA (heartbeat received)");
+      post_ota_reset_deadline_ = 0;
+    } else if ((int32_t) (millis() - post_ota_reset_deadline_) >= 0) {
+      ESP_LOGW(TAG, "No radar heartbeat 60 s after OTA — pulsing reset");
+      post_ota_reset_deadline_ = 0;
+      pulse_radar_reset_();
+      reset_protocol_state_();
+    }
+  }
+
+  check_radar_watchdog_();
+
+  // A frame that stops arriving mid-way (radar reset, line noise) must not
+  // swallow the start of the next one: drop partial frames after 50 ms of
+  // silence. At 890 kbaud a whole 4 KB frame takes ~46 ms.
+  if (state_ != SYNC && available() == 0 && millis() - last_rx_byte_millis_ > 50) {
+    state_ = SYNC;
+  }
+
   int bytes_read = 0;
   while (available()) {
     uint8_t byte;
     read_byte(&byte);
+    last_rx_byte_millis_ = millis();
     telnet_observe_rx_(byte);
     // In raw mode the telnet client owns the UART — skip ESPHome's frame
     // decode so no ACKs/commands get injected underneath the client.
@@ -529,7 +683,7 @@ void FP2Component::check_sleep_quiet_timeout_() {
     sleep_presence_sensor_->publish_state(false);
   }
   if (sleep_state_sensor_ != nullptr) {
-    sleep_state_sensor_->set_has_state(false);
+    sleep_state_sensor_->publish_state("none");
   }
   if (heart_rate_sensor_ != nullptr) {
     heart_rate_sensor_->publish_state(NAN);
@@ -545,13 +699,17 @@ void FP2Component::check_sleep_quiet_timeout_() {
 
 void FP2Component::check_initialization_() {
   // Send init on first heartbeat, then re-send 45 seconds later
-  // (radar ACKs commands during boot but doesn't apply them)
-  static bool reinit_done = false;
+  // (radar ACKs commands during boot but doesn't apply them). Both are per
+  // RADAR boot: reset_protocol_state_() and mode changes re-arm them.
+  if (awaiting_mode_restart_) {
+    return;  // WORK_MODE not acknowledged yet: heartbeats are from the old firmware
+  }
 
-  if (init_done_ && !reinit_done && millis() > 45000) {
-    ESP_LOGI(TAG, "Re-init at 45s: resending all commands to fully-booted radar");
+  if (init_done_ && !reinit_done_ && first_heartbeat_millis_ != 0 &&
+      millis() - first_heartbeat_millis_ > 45000) {
+    ESP_LOGI(TAG, "Re-init 45 s after first heartbeat: resending all commands to fully-booted radar");
     publish_radar_state_("Re-init");
-    reinit_done = true;
+    reinit_done_ = true;
     init_done_ = false;
     diag_acks = 0;
     diag_drops = 0;
@@ -573,11 +731,11 @@ void FP2Component::check_initialization_() {
   // and DSS never locks onto a target, so vitals frames never emit.
 
   diag_init_at = millis();
-  diag_init_used_ready = reinit_done;
+  diag_init_used_ready = reinit_done_;
   ESP_LOGI(TAG, "Init firing: uptime=%u reinit=%d heartbeat=%u",
-           millis(), reinit_done, last_heartbeat_millis_);
+           millis(), reinit_done_, last_heartbeat_millis_);
     init_done_ = true;
-    publish_radar_state_(reinit_done ? "Ready" : "Init sent");
+    publish_radar_state_(reinit_done_ ? "Ready" : "Init sent");
 
     // 1. Basic Settings
     //
@@ -602,21 +760,33 @@ void FP2Component::check_initialization_() {
     enqueue_command_(OpCode::WRITE, AttrId::CLOSING_SETTING, (uint8_t) 1);
     enqueue_command_(OpCode::WRITE, AttrId::ZONE_CLOSE_AWAY_ENABLE, (uint16_t) 0x0001);
     enqueue_command_(OpCode::WRITE, AttrId::FALL_SENSITIVITY, fall_detection_sensitivity_);
-    // Critical: these four "report_enable" BOOLs are misleadingly named —
-    // setting them to TRUE switches the radar into an alternate "people
-    // counting" output format that SUPPRESSES the standard 0x0103/0x0104
-    // global motion/presence stream. Stock Aqara sends them all FALSE
-    // (captured in upstream PROTOCOL decoded_conf_zone.txt at Seq 11-13 —
-    // presence/motion emissions begin immediately after the FALSE write).
-    // Verified 2026-04-23: forcing these to FALSE restores normal
-    // 0x0103/0x0104/0x0155 emissions in Zone Detection. Setting to TRUE
-    // made them silent while only 0x0117 target tracking flowed.
-    enqueue_command_(OpCode::WRITE, AttrId::PEOPLE_COUNT_REPORT_ENABLE, false); // BOOL
-    enqueue_command_(OpCode::WRITE, AttrId::PEOPLE_NUMBER_ENABLE, false);       // BOOL
-    enqueue_command_(OpCode::WRITE, AttrId::TARGET_TYPE_ENABLE, false);         // BOOL
-    enqueue_command_(OpCode::WRITE, AttrId::POSTURE_REPORT_ENABLE, false);      // BOOL
-    // SLEEP_REPORT_ENABLE is sent LAST — see end of init sequence.
-    // A READ in the 0x01xx range triggers scene mode 3, which clears sleep_report_enable.
+    // Report-enable BOOLs. In FW1 (write handlers FUN_0002496c/23210/23e68/
+    // 190bc, per-frame loop FUN_00007f00) each one switches ON extra reports;
+    // none of them gates 0x0103/0x0104, which come from target-count
+    // transitions (FUN_00026830/26a10):
+    //   0x0157 POSTURE        -> 0x0154 per-track posture
+    //   0x0158 PEOPLE_COUNT   -> 0x0166 realtime count, 0x0155 people/dwell
+    //   0x0162 PEOPLE_NUMBER  -> 0x0164 / 0x0165 totals, 0x0175 per-zone count
+    //   0x0163 TARGET_TYPE    -> "AI target type"; forces PRESENCE_SENSITIVITY
+    //                            to 3 and re-reports 0x0111. Always FALSE here.
+    // Each flag is enabled only when an entity consumes its reports. Commit
+    // d7e8c9a saw 0x0103/0x0104 go silent with all four TRUE; 0x0163 (the
+    // sensitivity override) is the likely cause, and it stays FALSE.
+    // disable_extended_reports: true restores the all-FALSE behaviour.
+    bool want_posture = false, want_zone_counts = false;
+    for (auto *z : zones_) {
+      want_posture |= z->posture_sensor != nullptr;
+      want_zone_counts |= z->zone_people_count_sensor != nullptr;
+    }
+    bool want_totals = people_count_sensor_ != nullptr;
+    if (disable_extended_reports_) {
+      want_posture = want_zone_counts = want_totals = false;
+    }
+    enqueue_command_(OpCode::WRITE, AttrId::PEOPLE_COUNT_REPORT_ENABLE, want_zone_counts);            // BOOL
+    enqueue_command_(OpCode::WRITE, AttrId::PEOPLE_NUMBER_ENABLE, want_totals || want_zone_counts);  // BOOL
+    enqueue_command_(OpCode::WRITE, AttrId::TARGET_TYPE_ENABLE, false);                              // BOOL
+    enqueue_command_(OpCode::WRITE, AttrId::POSTURE_REPORT_ENABLE, want_posture);                    // BOOL
+    // SLEEP_REPORT_ENABLE isn't part of init; set_operating_mode() sends it.
     //
     // LOCATION_REPORT_ENABLE (0x0112) — gates the 0x0117 target stream.
     //   - Fall Detection mode: 0 (user wants fall events only, no positions)
@@ -632,8 +802,10 @@ void FP2Component::check_initialization_() {
     enqueue_command_(OpCode::WRITE, AttrId::DWELL_TIME_ENABLE, (uint8_t)(dwell_time_enable_ ? 1 : 0));
     enqueue_command_(OpCode::WRITE, AttrId::WALK_DISTANCE_ENABLE,
                      (uint8_t)(walking_distance_sensor_ != nullptr ? 1 : 0));
-    enqueue_command_(OpCode::WRITE, AttrId::THERMO_EN, true);
-    enqueue_command_(OpCode::WRITE, AttrId::THERMO_DATA, (uint8_t) 1);
+    // THERMO_EN (0x0138) is the radar's *thermograph* (heat-map) switch, not
+    // a temperature enable: 0x0128 temperature is emitted regardless. And
+    // 0x0141 is a report-only BLOB2 the FW1 write dispatcher rejects. Neither
+    // is written any more.
     // FALL_OVERTIME_PERIOD (0x0134) WRITE removed 2026-04-23: audit of
     // stock FW1 (fp2_aqara_fw1.bin) showed this SubID is not in the
     // cloud-attr dispatch table, so stock never writes it and the radar
@@ -644,13 +816,10 @@ void FP2Component::check_initialization_() {
       enqueue_command_(OpCode::WRITE, AttrId::SLEEP_MOUNT_POSITION, (uint8_t) sleep_mount_position_);
     }
     if (sleep_zone_size_ > 0) {
-      std::vector<uint8_t> szs_data = {
-        (uint8_t)((sleep_zone_size_ >> 24) & 0xFF),
-        (uint8_t)((sleep_zone_size_ >> 16) & 0xFF),
-        (uint8_t)((sleep_zone_size_ >> 8) & 0xFF),
-        (uint8_t)(sleep_zone_size_ & 0xFF)
-      };
-      enqueue_command_blob2_(AttrId::SLEEP_ZONE_SIZE, szs_data);
+      // UINT32, as stock registers it (dt=2, cloud writer 0x400e247c). Sent
+      // as BLOB2, the radar's decoder stored length+pointer and the handler
+      // (FW3 FUN_00029f48) saved garbage and marked flash dirty.
+      enqueue_command_(OpCode::WRITE, AttrId::SLEEP_ZONE_SIZE, (uint32_t) sleep_zone_size_);
     }
     // FALL_DELAY_TIME (0x0179) WRITE — re-instated 2026-04-23 after
     // radar-side Ghidra verification. Stock ESP doesn't emit this via
@@ -714,15 +883,10 @@ void FP2Component::check_initialization_() {
         enqueue_command_blob2_(AttrId::EDGE_MAP,
             std::vector<uint8_t>(edge_grid_.begin(), edge_grid_.end()));
       } else {
-        GridMap default_edge;
-        default_edge.fill(0);
-        for (int r = 0; r < 14; r++) {
-          default_edge[r * 2] = 0x3F;      // cols 2-7
-          default_edge[r * 2 + 1] = 0xFF;  // cols 8-15
-        }
+        GridMap default_edge = default_edge_grid_();
         enqueue_command_blob2_(AttrId::EDGE_MAP,
             std::vector<uint8_t>(default_edge.begin(), default_edge.end()));
-        ESP_LOGI(TAG, "No edge_grid configured, sending full-coverage default");
+        ESP_LOGI(TAG, "No edge_grid configured, sending full-coverage default for this mount");
       }
     }
 
@@ -753,13 +917,9 @@ void FP2Component::check_initialization_() {
         enqueue_command_(OpCode::WRITE, AttrId::ZONE_CLOSE_AWAY_ENABLE, (uint16_t)((zone->id << 8) | 1));
     }
 
-    // HW_VERSION read removed — radar doesn't respond to READ requests for 0x0101,
-    // and any READ in the 0x01xx range triggers scene mode 3 which clears sleep_report_enable.
 
-    // SLEEP_REPORT_ENABLE is NOT sent during init — it's controlled by the
-    // sleep_mode_switch. Sleep and presence are mutually exclusive radar modes
-    // (scene mode 9 vs 3). The switch sends SLEEP_REPORT_ENABLE and suppresses
-    // 0x01xx ACKs to prevent the scene mode mapper from clearing it.
+    // SLEEP_REPORT_ENABLE is NOT sent during init — set_operating_mode()
+    // sends it together with WORK_MODE (9 = sleep, 3/8 = presence/fall).
 
     // 5. Publish grid sensors once initialization completes
     ESP_LOGI(TAG, "Publishing grid sensors: has_edge=%d edge_sensor=%p has_exit=%d exit_sensor=%p has_interference=%d interference_sensor=%p",
@@ -801,41 +961,46 @@ void FP2Component::check_initialization_() {
     // suppress the global/sleep OFF publishes so the 45 s re-init doesn't
     // flatten the state we just asserted. Other sensors (zones, motion,
     // people count, fall) still reset normally.
-    const bool have_fresh_vitals =
-        sleep_mode_active_ && last_vitals_millis_ != 0 &&
-        (millis() - last_vitals_millis_) < 30000U;
+    // Only on the FIRST init of a radar boot. Re-inits (45 s, first
+    // temperature) happen while the room may be occupied; publishing
+    // "empty" then would flap presence off for a few seconds.
+    if (!boot_states_published_) {
+      boot_states_published_ = true;
+      const bool have_fresh_vitals =
+          sleep_mode_active_ && last_vitals_millis_ != 0 &&
+          (millis() - last_vitals_millis_) < 30000U;
 
-    ESP_LOGI(TAG, "Publishing initial states (no occupancy after reset)%s",
-             have_fresh_vitals ? " — sleep occupancy preserved" : "");
-    for (const auto &zone : zones_) {
-      zone->publish_presence(false);
-      zone->publish_motion(false);
-      if (zone->posture_sensor != nullptr) {
-        zone->posture_sensor->publish_state("none");
+      ESP_LOGI(TAG, "Publishing initial states (no occupancy after reset)%s",
+               have_fresh_vitals ? " — sleep occupancy preserved" : "");
+      for (const auto &zone : zones_) {
+        zone->publish_presence(false);
+        zone->publish_motion(false);
+        if (zone->posture_sensor != nullptr) {
+          zone->posture_sensor->publish_state("none");
+        }
+      }
+
+      if (!have_fresh_vitals) {
+        if (global_presence_sensor_ != nullptr) global_presence_sensor_->publish_state(false);
+      }
+      if (global_motion_sensor_ != nullptr) global_motion_sensor_->publish_state(false);
+      if (people_count_sensor_ != nullptr) people_count_sensor_->publish_state(0);
+      if (fall_detection_sensor_ != nullptr) fall_detection_sensor_->publish_state(false);
+      if (!have_fresh_vitals) {
+        if (sleep_state_sensor_ != nullptr) sleep_state_sensor_->publish_state("none");
+        if (sleep_presence_sensor_ != nullptr) sleep_presence_sensor_->publish_state(false);
+      }
+
+      // Clear target tracking state - no targets after reset
+      if (target_tracking_sensor_ != nullptr) {
+        target_tracking_sensor_->publish_state(EMPTY_TARGET_FRAME);
       }
     }
 
-    if (!have_fresh_vitals) {
-      if (global_presence_sensor_ != nullptr) global_presence_sensor_->publish_state(false);
-    }
-    if (global_motion_sensor_ != nullptr) global_motion_sensor_->publish_state(false);
-    if (people_count_sensor_ != nullptr) people_count_sensor_->publish_state(0);
-    if (fall_detection_sensor_ != nullptr) fall_detection_sensor_->publish_state(false);
-    if (!have_fresh_vitals) {
-      if (sleep_state_sensor_ != nullptr) sleep_state_sensor_->set_has_state(false);
-      if (sleep_presence_sensor_ != nullptr) sleep_presence_sensor_->publish_state(false);
-    }
-
-    // Clear target tracking state - no targets after reset
-    if (target_tracking_sensor_ != nullptr) {
-      target_tracking_sensor_->set_has_state(false);
-    }
-
-  // In sleep mode, also send the 0x0203=0 sync that stock firmware emits
-  // once per mode-9 boot. This is in the 0x02xx range (outside the scene-
-  // mode mapper) so it's safe to send alongside the full 0x01xx init.
+  // No 0x0203 here: it is the radar's sleep-STAGE setter (FW1 FUN_0002790c /
+  // FW3 FUN_0002dc74 log "Sleep Stage:%d" and store it), not a config sync.
+  // Stock writes it once, only after three consecutive cloud-write failures.
   if (sleep_mode_active_) {
-    enqueue_command_(OpCode::WRITE, (AttrId) 0x0203, (uint8_t) 0);
     publish_radar_state_("Sleep");
   }
 
@@ -855,12 +1020,10 @@ void FP2Component::check_initialization_() {
   enqueue_read_(AttrId::RADAR_SW_VERSION);  // 0x0102
   enqueue_read_((AttrId) 0x0116);           // WORK_MODE
   enqueue_read_((AttrId) 0x0128);           // RADAR_TEMPERATURE
-  // Diagnostic readbacks of critical gating bytes. Log lines [READBACK]
-  // will show the actual value the radar has stored — lets us verify that
-  // our WRITEs for these landed and the emit gate is open. If 0x0112 reads
-  // back 0, the LOCATION_REPORT_ENABLE WRITE was rejected or not routed.
-  enqueue_read_((AttrId) 0x0112);           // LOCATION_REPORT_ENABLE (emit gate)
-  enqueue_read_((AttrId) 0x0156);           // SLEEP_REPORT_ENABLE
+  // HW_VERSION: the FW1/FW3 READ handlers (FUN_0001044c / FUN_000110d8)
+  // answer 0x0101. They don't support 0x0112 or 0x0156, so the read-backs of
+  // those that used to be queued here could never be answered.
+  enqueue_read_(AttrId::HW_VERSION);        // 0x0101
 
   ESP_LOGI(TAG, "Init complete: %d commands queued (uptime=%u ms)",
            (int)command_queue_.size(), millis());
@@ -880,6 +1043,9 @@ void FP2Component::process_command_queue_() {
           diag_drops++;
           ESP_LOGE(TAG, "### TIMEOUT DROP: 0x%04X after %d retries, queue=%d",
                    (uint16_t) cmd.attr_id, MAX_RETRIES, (int)command_queue_.size());
+          if ((uint16_t) cmd.attr_id == 0x0116) {
+            awaiting_mode_restart_ = false;  // never ACKed: stop waiting, init on next heartbeat
+          }
           command_queue_.pop_front();
           waiting_for_ack_attr_id_ = AttrId::INVALID;
         } else {
@@ -908,7 +1074,6 @@ void FP2Component::send_next_command_() {
     return;
 
   auto &cmd = command_queue_.front();
-  static uint8_t next_tx_seq = 0;
 
   if (debug_mode_) {
     ESP_LOGD(TAG, "TX: op=%d SubID=0x%04X len=%d retry=%d queue=%d",
@@ -916,15 +1081,29 @@ void FP2Component::send_next_command_() {
              cmd.retry_count, (int)command_queue_.size());
   }
 
-  // Build frame: [Sync][Ver][Ver][Seq][Op][Len][Len][Check][Payload][CRC][CRC]
+  cmd.seq = next_tx_seq_++;
+  write_frame_(cmd.type, cmd.seq, cmd.data);
+  last_command_sent_millis_ = millis();
+
+  // Only WRITE commands expect an ACK from the radar. READ requests are
+  // fire-and-forget (the answer arrives as an op-0x04 frame).
+  if (cmd.type == OpCode::WRITE) {
+    waiting_for_ack_attr_id_ = cmd.attr_id;
+  } else {
+    command_queue_.pop_front();
+  }
+}
+
+void FP2Component::write_frame_(OpCode op, uint8_t seq, const std::vector<uint8_t> &payload) {
+  // Frame: [Sync][Ver][Ver][Seq][Op][Len][Len][Check][Payload][CRC][CRC]
   std::vector<uint8_t> frame;
+  frame.reserve(10 + payload.size());
   frame.push_back(0x55);  // Sync
   frame.push_back(0x00);  // Version High
   frame.push_back(0x01);  // Version Low
-  frame.push_back(next_tx_seq++);
-  frame.push_back((uint8_t)cmd.type);
-
-  uint16_t len = cmd.data.size();
+  frame.push_back(seq);
+  frame.push_back((uint8_t) op);
+  uint16_t len = payload.size();
   frame.push_back((len >> 8) & 0xFF);
   frame.push_back(len & 0xFF);
 
@@ -932,12 +1111,11 @@ void FP2Component::send_next_command_() {
   uint8_t sum = 0;
   for (int i = 0; i < 7; i++)
     sum += frame[i];
-  frame.push_back((uint8_t)(~((sum - 1))));
+  frame.push_back((uint8_t) (~((sum - 1))));
 
-  // Append payload
-  frame.insert(frame.end(), cmd.data.begin(), cmd.data.end());
+  frame.insert(frame.end(), payload.begin(), payload.end());
 
-  // Append CRC16 (Little Endian)
+  // CRC16-MODBUS over header + payload, low byte first
   uint16_t crc = crc16(frame.data(), frame.size());
   frame.push_back(crc & 0xFF);
   frame.push_back((crc >> 8) & 0xFF);
@@ -954,46 +1132,34 @@ void FP2Component::send_next_command_() {
     pos += snprintf(line + pos, sizeof(line) - pos, "\n");
     telnet_send_line_(line);
   }
-  last_command_sent_millis_ = millis();
-
-  // Only WRITE commands expect an ACK from the radar
-  // ACK and Reverse Read Response packets don't get ACKed
-  if (cmd.type == OpCode::WRITE) {
-    waiting_for_ack_attr_id_ = cmd.attr_id;
-  } else {
-    command_queue_.pop_front();
-  }
 }
 
+// ACK a radar REPORT immediately, in stock format: payload
+// [SubID H][SubID L][0x00][status 0x00], sequence number echoed from the
+// report (stock send_ack 0x400de7f4 / uart_send_frame 0x400e7e20). ACKs used
+// to be queued in front of the command queue, where an ACK for an in-flight
+// WRITE would pop the queued report-ACK instead of the WRITE. They also used
+// a 3-byte [SubID][VOID] payload, which the radar's decoder rejects.
 void FP2Component::send_ack_(AttrId attr_id) {
-  FP2Command cmd;
-  cmd.type = OpCode::ACK;
-  cmd.attr_id = attr_id;
-  cmd.retry_count = 0;
-  cmd.last_send_time = 0;
-
-  // ACK payload: [SubID 2 bytes] [DataType VOID]
-  cmd.data.push_back((((uint16_t) attr_id) >> 8) & 0xFF);
-  cmd.data.push_back(((uint16_t) attr_id) & 0xFF);
-  cmd.data.push_back(0x03);  // DataType: VOID
-
-  // ACKs are high priority - push to front of queue
-  command_queue_.push_front(cmd);
+  std::vector<uint8_t> payload = {
+      (uint8_t) ((((uint16_t) attr_id) >> 8) & 0xFF),
+      (uint8_t) (((uint16_t) attr_id) & 0xFF),
+      0x00,  // stock: fixed 0x00
+      0x00,  // status: OK
+  };
+  write_frame_(OpCode::ACK, rx_seq_, payload);
 }
 
+// Answer a radar "reverse" READ request (op 0x01) immediately, echoing its
+// sequence number: [SubID][dtype UINT8][value].
 void FP2Component::send_reverse_response_(AttrId attr_id, uint8_t byte_val) {
-  FP2Command cmd;
-  cmd.type = OpCode::READ;  // Reverse Read Response uses READ opcode
-  cmd.attr_id = attr_id;
-  cmd.retry_count = 0;
-
-  // Payload: [SubID 2 bytes] [DataType UINT8] [Value 1 byte]
-  cmd.data.push_back((((uint16_t) attr_id) >> 8) & 0xFF);
-  cmd.data.push_back(((uint16_t) attr_id) & 0xFF);
-  cmd.data.push_back(0x00);  // DataType: UINT8
-  cmd.data.push_back(byte_val);
-
-  command_queue_.push_back(cmd);
+  std::vector<uint8_t> payload = {
+      (uint8_t) ((((uint16_t) attr_id) >> 8) & 0xFF),
+      (uint8_t) (((uint16_t) attr_id) & 0xFF),
+      0x00,  // DataType: UINT8
+      byte_val,
+  };
+  write_frame_(OpCode::READ_RESPONSE, rx_seq_, payload);
 }
 
 void FP2Component::handle_incoming_byte_(uint8_t byte) {
@@ -1013,10 +1179,18 @@ void FP2Component::handle_incoming_byte_(uint8_t byte) {
 
   switch (state_) {
   case VER_H:
-    state_ = (byte == 0x00) ? VER_L : SYNC;
-    break;
   case VER_L:
-    state_ = (byte == 0x01) ? SEQ : SYNC;
+    if (byte == (state_ == VER_H ? 0x00 : 0x01)) {
+      state_ = (state_ == VER_H) ? VER_L : SEQ;
+    } else if (byte == 0x55) {
+      // False start: this byte may be the real sync of the next frame
+      // (e.g. "55 55 00 01 ..."), so restart from it instead of dropping it.
+      state_ = VER_H;
+      rx_payload_.clear();
+      header_sum_ = byte;
+    } else {
+      state_ = SYNC;
+    }
     break;
   case SEQ:
     rx_seq_ = byte;
@@ -1104,21 +1278,28 @@ void FP2Component::handle_parsed_frame_(uint8_t type, AttrId attr_id,
                                         const std::vector<uint8_t> &payload) {
   OpCode op = (OpCode)type;
 
+  last_radar_frame_millis_ = millis();
+  watchdog_resets_ = 0;
+
   if (debug_mode_) {
     ESP_LOGI(TAG, "[DBG] RX frame: op=%d SubID=0x%04X len=%d", type, (uint16_t)attr_id, payload.size());
   }
 
   switch (op) {
     case OpCode::ACK:
-      handle_ack_(attr_id);
+      handle_ack_(attr_id, payload);
       break;
     case OpCode::REPORT:
+      // Stock ACKs every report except the heartbeat.
+      if (attr_id != AttrId::RADAR_SW_VERSION) {
+        send_ack_(attr_id);
+      }
       handle_report_(attr_id, payload);
       break;
-    case OpCode::RESPONSE:
+    case OpCode::READ_REQUEST:
       handle_response_(attr_id, payload);
       break;
-    case OpCode::READ:
+    case OpCode::READ_RESPONSE:
       // Wire opcode 0x04 = radar's response to our opcode-0x01 READ request.
       // Payload: [SubID 2B][dtype 1B][value N bytes].
       // Log the read-back value as a diagnostic so we can verify what the
@@ -1155,15 +1336,43 @@ void FP2Component::handle_parsed_frame_(uint8_t type, AttrId attr_id,
   }
 }
 
-void FP2Component::handle_ack_(AttrId attr_id) {
+void FP2Component::handle_ack_(AttrId attr_id, const std::vector<uint8_t> &payload) {
+  // ACK payload: [SubID][0x00][status]. Non-zero status has not been decoded
+  // yet; log it so rejected WRITEs are visible.
+  if (payload.size() >= 4 && payload[3] != 0x00) {
+    ESP_LOGW(TAG, "ACK 0x%04X carries non-zero status 0x%02X", (uint16_t) attr_id, payload[3]);
+  }
   if (waiting_for_ack_attr_id_ == attr_id) {
     diag_acks++;
     if (debug_mode_) {
       ESP_LOGD(TAG, "ACK OK: 0x%04X (queue=%d)", (uint16_t) attr_id, (int)command_queue_.size());
     }
     waiting_for_ack_attr_id_ = AttrId::INVALID;
-    if (!command_queue_.empty()) {
+    if (awaiting_mode_restart_ && (uint16_t) attr_id == 0x0116) {
+      // The radar accepted WORK_MODE and is restarting into the new image:
+      // the next heartbeat starts a fresh boot.
+      awaiting_mode_restart_ = false;
+      last_heartbeat_millis_ = 0;
+      first_heartbeat_millis_ = 0;
+      first_temp_seen_ = false;   // a 0x0128 from the old firmware mustn't use this up
+      reinit_done_ = false;
+      boot_states_published_ = false;
+      init_done_ = false;
+    }
+    // The in-flight WRITE is always the queue front: ACKs and read responses
+    // are written immediately and never enter the queue.
+    if (!command_queue_.empty() && command_queue_.front().type == OpCode::WRITE &&
+        command_queue_.front().attr_id == attr_id) {
+      // Matching is by SubID only. Whether the radar echoes our sequence
+      // number in its ACKs isn't confirmed yet; log mismatches to find out
+      // before relying on it.
+      if (debug_mode_ && rx_seq_ != command_queue_.front().seq) {
+        ESP_LOGD(TAG, "ACK 0x%04X seq %u, WRITE was sent with seq %u", (uint16_t) attr_id, rx_seq_,
+                 command_queue_.front().seq);
+      }
       command_queue_.pop_front();
+    } else {
+      ESP_LOGW(TAG, "ACK 0x%04X matched but queue front is not that WRITE", (uint16_t) attr_id);
     }
   } else {
     ESP_LOGW(TAG, "Unexpected ACK 0x%04X (Waiting for 0x%04X)", attr_id,
@@ -1172,54 +1381,28 @@ void FP2Component::handle_ack_(AttrId attr_id) {
 }
 
 void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &payload) {
-  // Send ACK for reports, with sleep mode protection.
-  // The radar's scene mode mapper (FUN_00025dfc) treats any received opcode != 1
-  // for SubIDs 0x0100-0x017F as triggering scene mode 3, which clears
-  // sleep_report_enable. To prevent this, suppress ACKs for 0x01xx SubIDs
-  // when sleep mode is active.
-  uint16_t sid = (uint16_t) attr_id;
-  if (attr_id != AttrId::RADAR_SW_VERSION) {
-    if (sleep_mode_active_ && sid >= 0x0100 && sid < 0x0180) {
-      // Don't ACK — would reset radar to scene mode 3 and clear sleep
-    } else {
-      send_ack_(attr_id);
-    }
-  }
+  // ACKs are sent by handle_parsed_frame_ for genuine REPORT frames only.
+  // There used to be a sleep-mode exception here, based on reading
+  // FUN_00025dfc as a "scene mode mapper"; it is actually TI mmWaveLink's
+  // message-class mapper, so the suppression had no basis. Stock ACKs reports
+  // in every mode.
 
   // Process specific report types
   switch (attr_id) {
     case AttrId::RADAR_SW_VERSION:  // Heartbeat
       if (last_heartbeat_millis_ == 0) {
-        ESP_LOGI(TAG, "First heartbeat at uptime=%u ms",
-                 millis(), init_done_, radar_ready_);
+        ESP_LOGI(TAG, "First heartbeat at uptime=%u ms", (unsigned) millis());
+      }
+      if (first_heartbeat_millis_ == 0) {
+        first_heartbeat_millis_ = millis();
       }
       last_heartbeat_millis_ = millis();
 
-      // Heartbeat-driven config sync for sleep mode.
-      //
-      // Stock ESP32 fires WRITE 0x0203 on every incoming radar heartbeat
-      // (0x0102) when sleep_report_enable==1 OR work_mode==9, per
-      // radar_sw_version @ 0x400e4f28 + heartbeat_config_sync @ 0x400decd4
-      // in fp2_aqara_fw1.bin. The payload is a u8 config-version counter
-      // from persistent NVS (Ram400d0e2c+0x257). Missing this keep-alive
-      // appears to leave the radar's sleep state machine stuck after
-      // WORK_MODE=9 — the radar accepts config but never kicks the DSS
-      // pipeline into data-emitting mode.
-      //
-      // The counter value doesn't seem to matter to the radar (it just
-      // needs to see the write). We use a simple incrementing byte.
-      if (sleep_mode_active_ && init_done_) {
-        enqueue_command_(OpCode::WRITE, (AttrId) 0x0203,
-                         (uint8_t) zone_config_sync_counter_++);
-        // Periodic READ probe for diagnostic: every 30 heartbeats (~30s)
-        // read back LOCATION_REPORT_ENABLE (0x0112) and SLEEP_REPORT_ENABLE
-        // (0x0156) so the [READBACK] log lines appear in any log capture
-        // window, not just during the init burst. Low overhead.
-        if ((zone_config_sync_counter_ % 30) == 0) {
-          enqueue_read_((AttrId) 0x0112);
-          enqueue_read_((AttrId) 0x0156);
-        }
-      }
+      // Stock's heartbeat_config_sync (0x400decd4) sends WRITE 0x0203 only
+      // once, on the first heartbeat after a "timeout reset" (three failed
+      // cloud writes, FUN_400e5f78 -> FUN_400e5ebc). 0x0203 sets the sleep
+      // stage, so the per-heartbeat counter this used to send overwrote FW3's
+      // sleep-stage field every heartbeat. Nothing is sent here now.
 
       if (payload.size() >= 4) {
         if (payload[2] == 0x00) {
@@ -1289,17 +1472,17 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
         break;
 
     case AttrId::MOTION_DETECT:
-        // Stock firmware: values 0,2,4,6,7 are "active" motion states
-        // Value 0 = motion entering, 2 = active, 4 = exiting
-        // Odd values (1,3,5) = no motion / inactive
+        // FW1 (FUN_0001c18c) emits 0 = targets appeared, 1 = all gone,
+        // 7 = a target came within CLOSING_SETTING+1 m, 6 = it moved beyond.
+        // Stock radar_motion_detect (0x400e1ff4) treats {0,2,4,6,7} as
+        // active. The old even/odd rule turned motion OFF on 7 (approaching).
         if (payload.size() == 4 && payload[2]  == 0x00) {
             uint8_t state = payload[3];
+            bool active = state == 0 || state == 2 || state == 4 || state == 6 || state == 7;
             if (global_motion_sensor_ != nullptr) {
-                // Even states (0,2,4,6) = motion active; odd states = inactive
-                global_motion_sensor_->publish_state(state % 2 == 0);
+                global_motion_sensor_->publish_state(active);
             }
-            ESP_LOGD(TAG, "Global motion report: state=%u active=%s",
-                     state, (state % 2 == 0) ? "yes" : "no");
+            ESP_LOGD(TAG, "Global motion report: state=%u active=%s", state, active ? "yes" : "no");
         }
         break;
 
@@ -1356,7 +1539,7 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
                 }
                 // Clear sleep-related sensors
                 if (sleep_state_sensor_ != nullptr) {
-                    sleep_state_sensor_->set_has_state(false);
+                    sleep_state_sensor_->publish_state("none");
                 }
                 if (sleep_presence_sensor_ != nullptr) {
                     sleep_presence_sensor_->publish_state(false);
@@ -1389,7 +1572,7 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
         break;
 
     case AttrId::REALTIME_PEOPLE:
-        if (payload.size() >= 4 && payload[2] == 0x02) {
+        if (payload.size() >= 7 && payload[2] == 0x02) {
             uint32_t count = ((uint32_t) payload[3]) << 24
                 | ((uint32_t) payload[4]) << 16
                 | ((uint32_t) payload[5]) << 8
@@ -1403,7 +1586,7 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
         break;
 
     case AttrId::REALTIME_COUNT:
-        if (payload.size() >= 4 && payload[2] == 0x02) {
+        if (payload.size() >= 7 && payload[2] == 0x02) {
             uint32_t count = ((uint32_t) payload[3]) << 24
                 | ((uint32_t) payload[4]) << 16
                 | ((uint32_t) payload[5]) << 8
@@ -1453,17 +1636,9 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
         }
         break;
 
-    case AttrId::FALL_DETECTION_STATE:
-        // 0x0122 — Stock ESP32 handler exists but radar never sends this SubID.
-        // Kept for completeness.
-        if (payload.size() >= 4 && payload[2] == 0x00) {
-            uint8_t state = payload[3];
-            ESP_LOGI(TAG, "Fall detection state (0x0122): %u", state);
-            if (fall_detection_sensor_ != nullptr) {
-                fall_detection_sensor_->publish_state(state != 0);
-            }
-        }
-        break;
+    // 0x0122 is LEFT_RIGHT_REVERSE, not a fall state. A handler here used to
+    // publish "fall detected" for any non-zero 0x0122 report (e.g. the mirror
+    // setting 2). Not handled.
 
     case AttrId::PEOPLE_COUNTING:
         // 0x0155 — BLOB2, 7 bytes per report. People counting + dwell time.
@@ -1673,10 +1848,14 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
         break;
 
     case AttrId::TARGET_POSTURE:
+        // [track ID][posture] as UINT16. The first byte is the radar's TRACK
+        // ID (FW1 FUN_000229d0 keys on target[0]), not a zone ID; map it to
+        // the zone the latest 0x0117 frame placed that track in.
         if (payload.size() >= 5 && payload[2] == 0x01) {
-            uint8_t zone_id = payload[3];
+            uint8_t track_id = payload[3];
             uint8_t posture = payload[4];
-            if (zone_id == 0) break;  // Zone 0 is invalid
+            uint8_t zone_id = track_id < track_zone_.size() ? track_zone_[track_id] : 0;
+            if (zone_id == 0) break;  // track not currently in any zone
             const char *posture_str;
             switch (posture) {
                 case 0: posture_str = "none"; break;
@@ -1685,7 +1864,7 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
                 case 3: posture_str = "lying"; break;
                 default: posture_str = "unknown"; break;
             }
-            ESP_LOGD(TAG, "Target Posture: Zone %d = %s", zone_id, posture_str);
+            ESP_LOGD(TAG, "Target Posture: track %u (zone %u) = %s", track_id, zone_id, posture_str);
             for (auto &z : zones_) {
                 if (z->id == zone_id && z->posture_sensor != nullptr) {
                     z->posture_sensor->publish_state(posture_str);
@@ -1736,9 +1915,8 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
       // Temperature reports only arrive after radar finishes booting (~38s).
       // If init already fired during boot (commands ACKed but not applied),
       // re-run init now that the radar is truly ready.
-      static bool first_temp_seen = false;
-      if (!first_temp_seen) {
-        first_temp_seen = true;
+      if (!first_temp_seen_) {
+        first_temp_seen_ = true;
         radar_ready_ = true;
         ESP_LOGI(TAG, "First temperature at uptime=%u — radar boot complete", millis());
         if (init_done_) {
@@ -1860,6 +2038,22 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
     return;
   }
 
+  // Remember which zone the radar placed each track in (byte 13 of each
+  // 14-byte target record). 0x0154 posture reports are keyed by track ID, so
+  // this is how they get attributed to a zone.
+  {
+    track_zone_.fill(0);
+    uint8_t n = payload.size() > 5 ? payload[5] : 0;
+    for (int i = 0; i < n; i++) {
+      size_t off = 6 + (size_t) i * 14;
+      if (off + 14 > payload.size())
+        break;
+      uint8_t tid = payload[off];
+      if (tid < track_zone_.size())
+        track_zone_[tid] = payload[off + 13];
+    }
+  }
+
   if (!this->location_reporting_active_) {
     return;
   }
@@ -1886,7 +2080,7 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
   uint32_t now = millis();
   if (this->target_tracking_sensor_ != nullptr &&
       (now - last_target_publish_millis_ >= target_tracking_interval_ms_)) {
-    std::string base64_str = esphome::base64_encode(binary_data);
+    std::string base64_str = base64_encode_(binary_data);
     this->target_tracking_sensor_->publish_state(base64_str);
     last_target_publish_millis_ = now;
   }
@@ -1897,14 +2091,15 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
 }
 
 bool FP2Component::is_target_in_zone_(int16_t raw_x, int16_t raw_y, const GridMap &grid) {
-  // Map raw target coords to 20x16 internal grid
-  // Raw X: -400 to +400 → 14 visible cols → grid cols 2-15 (offset_col=2)
-  // Raw Y: 0 to 800 → 14 visible rows → grid rows 0-13 (offset_row=0)
-  float fx = (-raw_x + 400.0f) / 800.0f * 14.0f;
-  float fy = raw_y / 800.0f * 14.0f;
+  // Same lookup the radar uses (FW1 FUN_0001e494): x/y are in cm and cells
+  // are 0.5 m, so col = floor(2 * (4 - x_m)) and row = floor(2 * y_m), in
+  // radar grid coordinates (the zone grid is stored that way).
+  float fx = (400.0f - (float) raw_x) / 50.0f;
+  float fy = (float) raw_y / 50.0f;
+  if (fx < 0.0f || fy < 0.0f) return false;
 
-  int col = (int)fx + 2;  // offset_col
-  int row = (int)fy;       // offset_row = 0
+  int col = (int) fx;
+  int row = (int) fy;
 
   if (col < 0 || col > 15 || row < 0 || row > 19) return false;
 
@@ -2015,7 +2210,7 @@ void FP2Component::enqueue_command_(OpCode type, AttrId attr_id,
   cmd.data.push_back(0x00); // UINT8
   cmd.data.push_back(byte_val);
 
-  command_queue_.push_back(cmd);
+  push_command_(std::move(cmd));
 }
 
 void FP2Component::enqueue_command_(OpCode type, AttrId attr_id,
@@ -2032,7 +2227,7 @@ void FP2Component::enqueue_command_(OpCode type, AttrId attr_id,
   cmd.data.push_back((word_val >> 8) & 0xFF);
   cmd.data.push_back(word_val & 0xFF);
 
-  command_queue_.push_back(cmd);
+  push_command_(std::move(cmd));
 }
 
 void FP2Component::enqueue_command_(OpCode type, AttrId attr_id,
@@ -2051,7 +2246,7 @@ void FP2Component::enqueue_command_(OpCode type, AttrId attr_id,
   cmd.data.push_back((dword_val >> 8) & 0xFF);
   cmd.data.push_back(dword_val & 0xFF);
 
-  command_queue_.push_back(cmd);
+  push_command_(std::move(cmd));
 }
 
 void FP2Component::enqueue_command_(OpCode type, AttrId attr_id,
@@ -2067,7 +2262,7 @@ void FP2Component::enqueue_command_(OpCode type, AttrId attr_id,
   cmd.data.push_back(0x04); // BOOL
   cmd.data.push_back((uint8_t) bool_val);
 
-  command_queue_.push_back(cmd);
+  push_command_(std::move(cmd));
 }
 
 
@@ -2089,19 +2284,38 @@ void FP2Component::enqueue_command_blob2_(
 
   cmd.data.insert(cmd.data.end(), blob_content.begin(), blob_content.end());
 
-  command_queue_.push_back(cmd);
+  push_command_(std::move(cmd));
+}
+
+// All queued commands go through here. The queue is bounded: a full init with
+// 30 zones is ~125 commands, so 160 only overflows if the radar has stopped
+// ACKing and something keeps queueing.
+void FP2Component::push_command_(FP2Command &&cmd) {
+  static const size_t MAX_QUEUE = 160;
+  if (ota_state_ != OtaState::IDLE) {
+    // The radar is in (or entering) XMODEM; the queue is discarded when the
+    // OTA/probe ends, so say so now instead of dropping it silently later.
+    ESP_LOGW(TAG, "Radar OTA/probe in progress — command 0x%04X not sent", (uint16_t) cmd.attr_id);
+    return;
+  }
+  if (command_queue_.size() >= MAX_QUEUE) {
+    ESP_LOGW(TAG, "Command queue full (%u) — dropping 0x%04X", (unsigned) command_queue_.size(),
+             (uint16_t) cmd.attr_id);
+    return;
+  }
+  command_queue_.push_back(std::move(cmd));
 }
 
 void FP2Component::enqueue_read_(AttrId attr_id) {
     FP2Command cmd;
-    cmd.type = OpCode::RESPONSE;
+    cmd.type = OpCode::READ_REQUEST;
     cmd.attr_id = attr_id;
     cmd.retry_count = 0;
 
     cmd.data.push_back((((uint16_t) attr_id) >> 8) & 0xFF);
     cmd.data.push_back(((uint16_t) attr_id) & 0xFF);
 
-    command_queue_.push_back(cmd);
+    push_command_(std::move(cmd));
 }
 
 void FP2Component::set_interference_grid(const std::vector<uint8_t> &grid) {
@@ -2240,6 +2454,10 @@ const char* FP2Component::get_mounting_position_string_() {
 void FP2Component::json_get_map_data(JsonObject root) {
   // Global settings
   root["mounting_position"] = get_mounting_position_string_();
+  // User grid column c is radar grid column c + grid_col_offset, per mount
+  // (GRID_COL_OFFSETS in __init__.py). The card needs it to read the grids
+  // and place targets.
+  root["grid_col_offset"] = mounting_position_ == 0x02 ? 0 : (mounting_position_ == 0x03 ? 2 : 1);
   root["left_right_reverse"] = left_right_reverse_;
 
   // Global grids (if configured)
@@ -2260,8 +2478,10 @@ void FP2Component::json_get_map_data(JsonObject root) {
       JsonObject zone_obj = zones_array.add<JsonObject>();
       zone_obj["sensitivity"] = zone->sensitivity;
       zone_obj["grid"] = grid_to_hex_card_format(zone->grid);
-      if (zone->presence_sensor != nullptr) {
-        zone_obj["presence_sensor"] = zone->presence_sensor->get_name().c_str();
+      // Friendly name of the zone's presence entity (e.g. "Bed Presence").
+      // The card shows it and derives binary_sensor.<device>_<slug> from it.
+      if (!zone->card_name.empty()) {
+        zone_obj["name"] = zone->card_name;
       }
     }
   }
@@ -2338,6 +2558,10 @@ void FP2Component::trigger_radar_fw_stage() {
     ESP_LOGW(TAG, "Stage firmware: download already in progress, ignoring press");
     return;
   }
+  if (ota_transfer_task_running_ || ota_state_ != OtaState::IDLE) {
+    ESP_LOGW(TAG, "Stage firmware: radar OTA/probe in progress — staging would erase the image being sent; ignoring");
+    return;
+  }
 
   // Spawn a background task so the API task returns immediately and the
   // TLS handshake / HTTPS read loop doesn't starve the idle task.
@@ -2365,33 +2589,8 @@ void FP2Component::ota_send_trigger_frame_() {
   // not wait for a cluster ACK on this SubID — it installs raw-UART RX hooks
   // and polls for the XMODEM 'C' handshake instead. See Ghidra RE notes:
   // FUN_400e6e8c in fp2_aqara_fw1.bin at image_base 0x3ffadb5c.
-  static uint8_t next_tx_seq = 0;
-
-  std::vector<uint8_t> frame;
-  frame.push_back(0x55);                                 // Sync
-  frame.push_back(0x00);                                 // Version Hi
-  frame.push_back(0x01);                                 // Version Lo
-  frame.push_back(next_tx_seq++);                        // Seq
-  frame.push_back((uint8_t) OpCode::WRITE);              // Op
-  frame.push_back(0x00);                                 // Len Hi
-  frame.push_back(0x04);                                 // Len Lo
-
-  uint8_t sum = 0;
-  for (int i = 0; i < 7; i++)
-    sum += frame[i];
-  frame.push_back((uint8_t)(~(sum - 1)));                // Header checksum
-
-  frame.push_back(0x01);                                 // SubID Hi
-  frame.push_back(0x27);                                 // SubID Lo
-  frame.push_back(0x04);                                 // Type: BOOL
-  frame.push_back(0x01);                                 // Value: true
-
-  uint16_t crc = crc16(frame.data(), frame.size());
-  frame.push_back(crc & 0xFF);
-  frame.push_back((crc >> 8) & 0xFF);
-
+  write_frame_(OpCode::WRITE, next_tx_seq_++, {0x01, 0x27, 0x04 /* BOOL */, 0x01 /* true */});
   ESP_LOGD(TAG, "TX: op=2 SubID=0x0127 len=4 (one-shot, no ACK)");
-  write_array(frame);
   flush();
 }
 
@@ -2444,28 +2643,80 @@ uint32_t FP2Component::ota_detect_firmware_size_() {
     return 0;
   }
 
-  // Scan backwards from end of partition to find last non-0xFF byte
-  uint8_t buf[256];
+  // Find the end of the data: the last non-0xFF byte in the partition.
+  std::vector<uint8_t> buf(4096);
+  uint32_t data_end = 0;
   uint32_t offset = mcu_ota_partition_->size;
-
-  while (offset > 0) {
-    uint32_t chunk = (offset >= sizeof(buf)) ? sizeof(buf) : offset;
+  while (offset > 0 && data_end == 0) {
+    uint32_t chunk = std::min<uint32_t>(buf.size(), offset);
     offset -= chunk;
-    err = esp_partition_read(mcu_ota_partition_, offset, buf, chunk);
+    err = esp_partition_read(mcu_ota_partition_, offset, buf.data(), chunk);
     if (err != ESP_OK) {
-      ESP_LOGE(TAG, "OTA: partition read error at offset %u: 0x%x", offset, err);
+      ESP_LOGE(TAG, "OTA: partition read error at offset %u: %s", (unsigned) offset, esp_err_to_name(err));
       return 0;
     }
-    for (int i = chunk - 1; i >= 0; i--) {
+    for (int i = (int) chunk - 1; i >= 0; i--) {
       if (buf[i] != 0xFF) {
-        uint32_t size = offset + i + 1;
-        // Round up to XMODEM block boundary
-        size = ((size + XMODEM_BLOCK_SIZE - 1) / XMODEM_BLOCK_SIZE) * XMODEM_BLOCK_SIZE;
-        return size;
+        data_end = offset + i + 1;
+        break;
       }
     }
   }
-  return 0;  // Partition is empty
+
+  // The image must end with the Aqara trailer: "www.aqara.com" + LE CRC32 of
+  // all preceding bytes. A truncated download, or a smaller image staged over
+  // a larger one, fails this check.
+  static const char MARKER[] = "www.aqara.com";
+  const uint32_t TRAILER_LEN = 13 + 4;
+  if (data_end < TRAILER_LEN + XMODEM_BLOCK_SIZE) {
+    ESP_LOGE(TAG, "OTA: staged image too small (%u bytes)", (unsigned) data_end);
+    return 0;
+  }
+  // If the CRC's top byte(s) happen to be 0xFF, the scan above stopped short
+  // of them; look up to 3 bytes further for the marker.
+  uint8_t trailer[TRAILER_LEN];
+  bool found = false;
+  for (uint32_t extra = 0; extra < 4 && data_end + extra <= mcu_ota_partition_->size; extra++) {
+    err = esp_partition_read(mcu_ota_partition_, data_end + extra - TRAILER_LEN, trailer, TRAILER_LEN);
+    if (err == ESP_OK && memcmp(trailer, MARKER, 13) == 0) {
+      data_end += extra;
+      found = true;
+      break;
+    }
+  }
+  if (!found) {
+    ESP_LOGE(TAG, "OTA: no 'www.aqara.com' trailer at end of staged data (offset %u) — "
+             "image is truncated, stale or not an FP2 radar image. Re-stage it.",
+             (unsigned) (data_end - TRAILER_LEN));
+    return 0;
+  }
+  uint32_t stored_crc = (uint32_t) trailer[13] | ((uint32_t) trailer[14] << 8) |
+                        ((uint32_t) trailer[15] << 16) | ((uint32_t) trailer[16] << 24);
+
+  uint32_t crc = 0;
+  const uint32_t crc_len = data_end - 4;
+  for (uint32_t off = 0; off < crc_len; off += buf.size()) {
+    uint32_t chunk = std::min<uint32_t>(buf.size(), crc_len - off);
+    err = esp_partition_read(mcu_ota_partition_, off, buf.data(), chunk);
+    if (err != ESP_OK) {
+      ESP_LOGE(TAG, "OTA: partition read error at offset %u: %s", (unsigned) off, esp_err_to_name(err));
+      return 0;
+    }
+    crc = crc32_update(crc, buf.data(), chunk);
+    if ((off & 0xFFFF) == 0)
+      feed_wdt_if_loop_task_();
+  }
+  if (crc != stored_crc) {
+    ESP_LOGE(TAG, "OTA: staged image CRC32 mismatch (computed %08X, trailer says %08X) — re-stage it",
+             (unsigned) crc, (unsigned) stored_crc);
+    return 0;
+  }
+
+  // Transfer whole XMODEM blocks; the tail of the last block is flash 0xFF,
+  // as in stock.
+  uint32_t size = ((data_end + XMODEM_BLOCK_SIZE - 1) / XMODEM_BLOCK_SIZE) * XMODEM_BLOCK_SIZE;
+  ESP_LOGI(TAG, "OTA: staged image OK: %u bytes, CRC32 %08X", (unsigned) data_end, (unsigned) crc);
+  return size;
 }
 
 #ifdef USE_RADAR_FW_HTTP
@@ -2524,12 +2775,12 @@ bool FP2Component::ota_download_firmware_() {
     return false;
   }
 
-  ESP_LOGI(TAG, "OTA: firmware size %d bytes, erasing flash...", content_length);
+  ESP_LOGI(TAG, "OTA: firmware size %d bytes, erasing the whole mcu_ota partition...", content_length);
 
-  // Erase the partition in 64KB chunks. A single multi-MB erase call blocks
-  // ~20-30s, which starves the idle task and trips the IDF task watchdog.
-  // Yielding between chunks keeps the scheduler alive.
-  uint32_t erase_size = ((content_length + 4095) / 4096) * 4096;
+  // Erase the WHOLE partition, not just content_length: a smaller image staged
+  // over a larger one must not leave the old tail behind. 64 KB chunks with a
+  // yield between them; a single multi-MB erase starves the idle task.
+  uint32_t erase_size = mcu_ota_partition_->size;
   const uint32_t ERASE_CHUNK = 64 * 1024;
   for (uint32_t off = 0; off < erase_size; off += ERASE_CHUNK) {
     uint32_t this_chunk = std::min(ERASE_CHUNK, erase_size - off);
@@ -2540,26 +2791,28 @@ bool FP2Component::ota_download_firmware_() {
       esp_http_client_cleanup(client);
       return false;
     }
-    App.feed_wdt();
+    feed_wdt_if_loop_task_();
     delay(1);  // yield to scheduler (idle task must run)
     if ((off & 0xfffff) == 0) {
       ESP_LOGI(TAG, "OTA: erased %u/%u bytes", off + this_chunk, erase_size);
     }
   }
 
-  // Stream firmware to flash in chunks
-  uint8_t buf[4096];
+  // Stream firmware to flash in chunks. Heap buffer: this runs on the 8 KB
+  // staging task stack next to mbedTLS.
+  std::vector<uint8_t> buf(4096);
   uint32_t written = 0;
   bool header_validated = false;
   int last_pct = -1;
 
   while (written < (uint32_t)content_length) {
-    int to_read = std::min((int)sizeof(buf), content_length - (int)written);
-    int read = esp_http_client_read(client, (char *)buf, to_read);
+    int to_read = std::min((int) buf.size(), content_length - (int) written);
+    int read = esp_http_client_read(client, (char *) buf.data(), to_read);
     if (read <= 0) {
-      ESP_LOGE(TAG, "OTA: download stalled at %u/%d bytes", written, content_length);
+      ESP_LOGE(TAG, "OTA: download stalled at %u/%d bytes", (unsigned) written, content_length);
       esp_http_client_close(client);
       esp_http_client_cleanup(client);
+      esp_partition_erase_range(mcu_ota_partition_, 0, 4096);  // leave no partial image
       return false;
     }
 
@@ -2569,16 +2822,18 @@ bool FP2Component::ota_download_firmware_() {
         ESP_LOGE(TAG, "OTA: downloaded file has invalid header (expected MSTR)");
         esp_http_client_close(client);
         esp_http_client_cleanup(client);
+        esp_partition_erase_range(mcu_ota_partition_, 0, 4096);  // leave no partial image
         return false;
       }
       header_validated = true;
     }
 
-    err = esp_partition_write(mcu_ota_partition_, written, buf, read);
+    err = esp_partition_write(mcu_ota_partition_, written, buf.data(), read);
     if (err != ESP_OK) {
-      ESP_LOGE(TAG, "OTA: partition write failed at offset %u (0x%x)", written, err);
+      ESP_LOGE(TAG, "OTA: partition write failed at offset %u (%s)", (unsigned) written, esp_err_to_name(err));
       esp_http_client_close(client);
       esp_http_client_cleanup(client);
+      esp_partition_erase_range(mcu_ota_partition_, 0, 4096);  // leave no partial image
       return false;
     }
 
@@ -2591,33 +2846,33 @@ bool FP2Component::ota_download_firmware_() {
 
     // Yield to scheduler every chunk. HTTPS reads + flash writes together
     // can starve the idle task past the 5s task watchdog timeout.
-    App.feed_wdt();
+    feed_wdt_if_loop_task_();
     delay(1);
   }
 
   esp_http_client_close(client);
   esp_http_client_cleanup(client);
 
-  // Verify what we wrote by re-reading the header
-  uint8_t verify[4];
-  esp_partition_read(mcu_ota_partition_, 0, verify, 4);
-  if (verify[0] != 'M' || verify[1] != 'S' || verify[2] != 'T' || verify[3] != 'R') {
-    ESP_LOGE(TAG, "OTA: flash verification failed!");
+  // Verify the whole image (trailer + CRC32). If it doesn't verify, wipe the
+  // first sector so nothing that looks like an image is left behind.
+  if (written != (uint32_t) content_length || ota_detect_firmware_size_() == 0) {
+    ESP_LOGE(TAG, "OTA: staged image failed verification — erasing it");
+    esp_partition_erase_range(mcu_ota_partition_, 0, 4096);
     return false;
   }
 
-  ESP_LOGI(TAG, "OTA: firmware downloaded and verified (%u bytes)", written);
+  ESP_LOGI(TAG, "OTA: firmware downloaded and verified (%u bytes)", (unsigned) written);
   return true;
 }
 #endif  // USE_RADAR_FW_HTTP
 
 void FP2Component::trigger_radar_ota_probe() {
-  if (ota_state_ != OtaState::IDLE) {
-    ESP_LOGW(TAG, "Radar OTA already in progress, probe skipped");
+  if (radar_update_busy_()) {
+    ESP_LOGW(TAG, "Radar firmware staging/OTA already in progress, probe skipped");
     return;
   }
 
-  ESP_LOGW(TAG, "=== Radar OTA Probe: SAFE TEST (no flash write) ===");
+  ESP_LOGW(TAG, "=== Radar OTA Probe: handshake test, no image data sent ===");
   ESP_LOGW(TAG, "Step 1: send WRITE 0x0127 (OTA_SET_FLAG) as one-shot frame (no ACK wait)");
   ESP_LOGW(TAG, "Step 2: watch for sustained 'C' (0x43) from XMODEM bootloader (20s)");
   ESP_LOGW(TAG, "Step 3: on handshake confirm, send CAN x3 to abort without writing flash");
@@ -2644,34 +2899,26 @@ void FP2Component::trigger_radar_ota_probe() {
 }
 
 void FP2Component::trigger_radar_ota() {
-  if (ota_state_ != OtaState::IDLE) {
-    ESP_LOGW(TAG, "Radar OTA already in progress");
+  if (radar_update_busy_()) {
+    ESP_LOGW(TAG, "Radar OTA refused: firmware staging, probe or OTA already in progress");
     return;
   }
 
   ota_probe_only_ = false;
 
-  ESP_LOGW(TAG, "=== Radar OTA: validating firmware ===");
+  ESP_LOGW(TAG, "=== Radar OTA: validating staged firmware ===");
 
-  // Check if firmware exists on flash
+  // Full validation (trailer + CRC32). Never download here: that would run a
+  // TLS session on the main loop. Staging is its own button/background task.
   ota_firmware_size_ = ota_detect_firmware_size_();
 
-#ifdef USE_RADAR_FW_HTTP
-  // If no firmware on flash but URL configured, download it
-  if (ota_firmware_size_ == 0 && !radar_firmware_url_.empty()) {
-    ESP_LOGI(TAG, "OTA: no firmware on flash, downloading from configured URL...");
-    if (!ota_download_firmware_()) {
-      ESP_LOGE(TAG, "OTA ABORTED: firmware download failed");
-      return;
-    }
-    ota_firmware_size_ = ota_detect_firmware_size_();
-  }
-#endif
-
   if (ota_firmware_size_ == 0) {
-    ESP_LOGE(TAG, "OTA ABORTED: no valid radar firmware available.");
+    ESP_LOGE(TAG, "OTA ABORTED: no complete, verified radar image in mcu_ota.");
     if (radar_firmware_url_.empty()) {
-      ESP_LOGE(TAG, "Configure 'radar_firmware_url' in YAML to enable firmware download.");
+      ESP_LOGE(TAG, "Write radar_firmware.bin to 0x433000 over serial, or configure 'radar_firmware_url' "
+               "and press Stage Radar Firmware first (see FLASHING.md).");
+    } else {
+      ESP_LOGE(TAG, "Press Stage Radar Firmware, wait for 'Firmware staged', then press this again.");
     }
     return;
   }
@@ -2705,6 +2952,7 @@ void FP2Component::trigger_radar_ota() {
 
   // Gate main loop out of UART while the task drives the transfer.
   ota_state_ = OtaState::TRANSFERRING;
+  ota_transfer_ok_ = false;
   ota_transfer_task_running_ = true;
 
   BaseType_t ok = xTaskCreate(
@@ -2738,25 +2986,87 @@ void FP2Component::ota_transfer_task_entry_(void *arg) {
 // ---------------------------------------------------------------------------
 
 void FP2Component::trigger_reset_radar() {
-  ESP_LOGW(TAG, "Reset radar: pulsing GPIO13");
-  if (reset_pin_ != nullptr) {
-    reset_pin_->digital_write(false);
-    delay(100);
-    reset_pin_->digital_write(true);
+  if (radar_update_busy_()) {
+    ESP_LOGW(TAG, "Reset radar refused: radar firmware staging/OTA in progress");
+    return;
   }
-  // Clear ESP-side radar state so it re-inits on the next heartbeat.
+  ESP_LOGW(TAG, "Reset radar: pulsing reset line");
+  pulse_radar_reset_();
+  reset_protocol_state_();
+}
+
+// Hold the radar in reset for 500 ms without blocking the main loop (100 ms
+// was too short for a reliable reset; see perform_reset_()).
+void FP2Component::pulse_radar_reset_() {
+  if (reset_pin_ == nullptr) {
+    ESP_LOGW(TAG, "No radar reset pin configured");
+    return;
+  }
+  reset_pin_->digital_write(false);
+  this->set_timeout("fp2_radar_reset", 500, [this]() { this->reset_pin_->digital_write(true); });
+}
+
+// Forget everything the ESP believes about the radar's state, so init runs
+// again on the radar's next heartbeat.
+void FP2Component::reset_protocol_state_() {
   init_done_ = false;
   radar_ready_ = false;
   last_heartbeat_millis_ = 0;
   state_ = SYNC;
   command_queue_.clear();
   waiting_for_ack_attr_id_ = AttrId::INVALID;
+  reinit_done_ = false;
+  first_temp_seen_ = false;
+  first_heartbeat_millis_ = 0;
+  awaiting_mode_restart_ = false;
+  boot_states_published_ = false;
+  last_radar_frame_millis_ = millis();  // give the restarting radar a full watchdog window
+}
+
+// If the radar sends nothing at all for 60 s (it normally heartbeats every few
+// seconds in every mode), assume it hung or is stuck in its bootloader and
+// reset it. After 3 resets without a single frame, stop and report "Lost"; a
+// reset is then retried every 10 minutes.
+void FP2Component::check_radar_watchdog_() {
+  static const uint32_t SILENCE_MS = 60000;
+  static const uint32_t LOST_RETRY_MS = 600000;
+  // Not in Sleep Monitoring: FW3 goes quiet when the bed is empty, and it is
+  // not verified that its heartbeat keeps running then.
+  if (telnet_raw_mode_ || post_ota_reset_deadline_ != 0 || sleep_mode_active_)
+    return;
+  uint32_t now = millis();
+  if (last_radar_frame_millis_ == 0) {
+    last_radar_frame_millis_ = now;
+    return;
+  }
+  uint32_t limit = watchdog_resets_ >= 3 ? LOST_RETRY_MS : SILENCE_MS;
+  if (now - last_radar_frame_millis_ < limit)
+    return;
+  if (reset_pin_ == nullptr) {
+    // Can't reset it; just say so (once per silence window).
+    ESP_LOGE(TAG, "No frame from radar for %us and no reset pin configured", (unsigned) (limit / 1000));
+    publish_radar_state_("Lost");
+    watchdog_resets_ = 3;
+    last_radar_frame_millis_ = now;
+    return;
+  }
+  watchdog_resets_++;
+  if (watchdog_resets_ >= 3) {
+    ESP_LOGE(TAG, "Radar silent after %u resets — reporting Lost, retrying every 10 min", watchdog_resets_);
+    publish_radar_state_("Lost");
+  } else {
+    ESP_LOGW(TAG, "No frame from radar for %us — resetting it (attempt %u)", SILENCE_MS / 1000, watchdog_resets_);
+    publish_radar_state_("No response");
+  }
+  pulse_radar_reset_();
+  reset_protocol_state_();
 }
 
 void FP2Component::trigger_reboot_sensor() {
-  ESP_LOGW(TAG, "Reboot sensor: esp_restart() in 100ms");
-  delay(100);
-  esp_restart();
+  ESP_LOGW(TAG, "Reboot sensor requested");
+  // safe_reboot() runs ESPHome's shutdown hooks (flushes preferences, closes
+  // the API cleanly) before restarting; esp_restart() skipped them.
+  App.safe_reboot();
 }
 
 // ---------------------------------------------------------------------------
@@ -2780,6 +3090,11 @@ void FP2Component::trigger_reboot_sensor() {
 void FP2Component::start_telnet_() {
   telnet_client_fd_ = -1;
   telnet_listen_fd_ = -1;
+  telnet_cmd_mutex_ = xSemaphoreCreateMutex();
+  if (telnet_cmd_mutex_ == nullptr) {
+    ESP_LOGE(TAG, "Telnet: failed to create command mutex");
+    return;
+  }
   BaseType_t ok = xTaskCreate(
       &FP2Component::telnet_task_entry_,
       "fp2_telnet",
@@ -2791,7 +3106,23 @@ void FP2Component::start_telnet_() {
     ESP_LOGE(TAG, "Telnet: failed to create accept task");
     return;
   }
-  ESP_LOGI(TAG, "Telnet: listening on port %u", (unsigned) telnet_port_);
+  ESP_LOGW(TAG, "Telnet debug bridge listening on port %u — NO authentication; "
+           "anyone on the network can send raw radar frames. Remove telnet_port "
+           "from the YAML when you're done debugging.", (unsigned) telnet_port_);
+}
+
+// Runs on the main loop. Executes the command lines the telnet task queued.
+void FP2Component::telnet_drain_commands_() {
+  if (telnet_cmd_mutex_ == nullptr)
+    return;
+  std::deque<std::string> pending;
+  if (xSemaphoreTake(telnet_cmd_mutex_, 0) != pdTRUE)
+    return;
+  pending.swap(telnet_cmd_queue_);
+  xSemaphoreGive(telnet_cmd_mutex_);
+  for (const auto &line : pending) {
+    telnet_handle_command_(line);
+  }
 }
 
 void FP2Component::telnet_task_entry_(void *arg) {
@@ -2851,12 +3182,14 @@ void FP2Component::telnet_task_run_() {
       continue;
     }
     // Only one client at a time — kick any existing client.
+    xSemaphoreTake(telnet_cmd_mutex_, portMAX_DELAY);
     if (telnet_client_fd_ >= 0) {
       const char *bye = "NOTICE new client connected, closing\n";
-      lwip_send(telnet_client_fd_, bye, strlen(bye), 0);
+      lwip_send(telnet_client_fd_, bye, strlen(bye), MSG_DONTWAIT);
       lwip_close(telnet_client_fd_);
     }
     telnet_client_fd_ = new_fd;
+    xSemaphoreGive(telnet_cmd_mutex_);
     ESP_LOGI(TAG, "Telnet: client connected (fd=%d)", new_fd);
     const char *banner =
         "# FP2 telnet bridge. TX <hex>, MODE RAW|NORMAL, RESET RADAR, "
@@ -2878,7 +3211,19 @@ void FP2Component::telnet_task_run_() {
           continue;
         if (c == '\n') {
           if (!line_buf.empty()) {
-            telnet_handle_command_(line_buf);
+            // Hand the command to loop(); never touch component state here.
+            bool queued = false;
+            if (xSemaphoreTake(telnet_cmd_mutex_, pdMS_TO_TICKS(100)) == pdTRUE) {
+              if (telnet_cmd_queue_.size() < 16) {
+                telnet_cmd_queue_.push_back(line_buf);
+                queued = true;
+              }
+              xSemaphoreGive(telnet_cmd_mutex_);
+            }
+            if (!queued) {
+              const char *busy = "ERR busy, command dropped\n";
+              lwip_send(new_fd, busy, strlen(busy), 0);
+            }
             line_buf.clear();
           }
         } else {
@@ -2892,22 +3237,35 @@ void FP2Component::telnet_task_run_() {
 }
 
 void FP2Component::telnet_close_client_() {
+  // Close under the mutex so loop()'s telnet_send_line_ never acts on an fd
+  // number that has been closed and possibly reused by another socket.
+  xSemaphoreTake(telnet_cmd_mutex_, portMAX_DELAY);
   if (telnet_client_fd_ >= 0) {
     lwip_close(telnet_client_fd_);
     telnet_client_fd_ = -1;
   }
-  telnet_raw_mode_ = false;  // failsafe — never leave radio gagged
+  xSemaphoreGive(telnet_cmd_mutex_);
+  if (telnet_raw_mode_) {
+    telnet_raw_mode_ = false;  // failsafe — never leave radio gagged
+    last_radar_frame_millis_ = millis();  // frames weren't decoded in raw mode
+  }
 }
 
 void FP2Component::telnet_send_line_(const char *line) {
-  int fd = telnet_client_fd_;
-  if (fd < 0)
+  if (telnet_client_fd_ < 0 || telnet_cmd_mutex_ == nullptr)
     return;
-  ssize_t n = lwip_send(fd, line, strlen(line), MSG_DONTWAIT);
-  if (n < 0) {
-    // Client likely dropped — close and let accept loop pick up new one
-    telnet_close_client_();
+  if (xSemaphoreTake(telnet_cmd_mutex_, pdMS_TO_TICKS(5)) != pdTRUE)
+    return;  // telnet task is busy; drop this debug line rather than stall loop()
+  int fd = telnet_client_fd_;
+  if (fd >= 0) {
+    ssize_t n = lwip_send(fd, line, strlen(line), MSG_DONTWAIT);
+    if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+      // Client likely dropped. Only the telnet task closes the fd; shutting
+      // it down here wakes that task's recv() so it can clean up.
+      lwip_shutdown(fd, SHUT_RDWR);
+    }
   }
+  xSemaphoreGive(telnet_cmd_mutex_);
 }
 
 static int hex_nibble_(char c) {
@@ -2927,6 +3285,12 @@ void FP2Component::telnet_handle_command_(const std::string &line) {
   std::string rest = space == std::string::npos ? "" : line.substr(space + 1);
   for (auto &c : cmd)
     c = (c >= 'a' && c <= 'z') ? (c - 'a' + 'A') : c;
+
+  // Nothing but STATUS/HELP while a radar firmware update owns the UART.
+  if (radar_update_busy_() && cmd != "STATUS" && cmd != "HELP" && cmd != "?") {
+    telnet_send_line_("ERR radar firmware staging/OTA in progress\n");
+    return;
+  }
 
   if (cmd == "TX") {
     // Parse hex pairs (ignore whitespace)
@@ -2972,6 +3336,7 @@ void FP2Component::telnet_handle_command_(const std::string &line) {
       telnet_send_line_("OK MODE RAW (ESPHome UART decode suspended)\n");
     } else if (arg == "NORMAL") {
       telnet_raw_mode_ = false;
+      last_radar_frame_millis_ = millis();  // frames weren't decoded in raw mode
       telnet_send_line_("OK MODE NORMAL\n");
     } else {
       telnet_send_line_("ERR MODE needs RAW or NORMAL\n");
@@ -3084,6 +3449,13 @@ void FP2Component::ota_transfer_task_run_() {
   return;
 
 handshake_ok:
+  // On any abort after this point, tell the receiver with CAN x3 so it leaves
+  // XMODEM mode instead of waiting for more blocks.
+  auto abort_transfer = [this]() {
+    uint8_t can_abort[3] = {0x18, 0x18, 0x18};
+    write_array(can_abort, 3);
+    flush();
+  };
   ESP_LOGI(TAG, "[xfer] handshake confirmed, streaming %u blocks", ota_firmware_size_ / XMODEM_BLOCK_SIZE);
 
   uint32_t xfer_start = millis();
@@ -3112,16 +3484,19 @@ handshake_ok:
           retry_count++;
           if (retry_count >= OTA_MAX_RETRIES) {
             ESP_LOGE(TAG, "[xfer] max NAK retries on block %d, aborting", ota_block_num_);
+            abort_transfer();
             return;
           }
           ESP_LOGW(TAG, "[xfer] NAK on block %d, retry %d", ota_block_num_, retry_count);
           retransmit = true;
         } else if (b == 0x18) {  // CAN
+          // Stock (0x400e7084) ignores CAN while blocks are flowing; a receiver
+          // that has really given up stops ACKing and the per-block timeout
+          // below ends the transfer. Count it for the log only.
           can_count++;
-          if (can_count > 10) {
-            ESP_LOGE(TAG, "[xfer] cancelled by radar at block %d (offset %u)",
-                     ota_block_num_, ota_firmware_offset_);
-            return;
+          if (can_count == 1 || (can_count % 10) == 0) {
+            ESP_LOGW(TAG, "[xfer] CAN byte from radar at block %d (offset %u), %u so far — continuing",
+                     ota_block_num_, (unsigned) ota_firmware_offset_, (unsigned) can_count);
           }
         }
         // ignore any other byte
@@ -3129,6 +3504,7 @@ handshake_ok:
         retry_count++;
         if (retry_count >= OTA_MAX_RETRIES) {
           ESP_LOGE(TAG, "[xfer] timeout max retries on block %d", ota_block_num_);
+          abort_transfer();
           return;
         }
         ESP_LOGW(TAG, "[xfer] timeout on block %d, retry %d", ota_block_num_, retry_count);
@@ -3149,25 +3525,31 @@ handshake_ok:
     }
   }
 
-  ESP_LOGI(TAG, "[xfer] all blocks ACK'd, sending EOT");
-  ota_send_eot_();
-
-  // Wait for final ACK on EOT
-  uint32_t eot_start = millis();
-  while (millis() - eot_start < OTA_TRANSFER_TIMEOUT_MS) {
-    if (available()) {
-      uint8_t b;
-      read_byte(&b);
-      if (b == 0x06) {
-        uint32_t total_s = (millis() - xfer_start) / 1000;
-        ESP_LOGW(TAG, "[xfer] === OTA COMPLETE: %u bytes in %u seconds ===",
-                 ota_firmware_size_, total_s);
-        return;
+  // End of transfer, as stock (0x400e7218): send EOT up to 5 times, 3 s each.
+  // ACK ends it; so does CAN after EOT. A NAK (normal for the first EOT in
+  // many XMODEM receivers) just triggers the next EOT.
+  for (uint8_t attempt = 1; attempt <= OTA_MAX_RETRIES; attempt++) {
+    ESP_LOGI(TAG, "[xfer] all blocks ACK'd, sending EOT (%u/%u)", attempt, OTA_MAX_RETRIES);
+    ota_send_eot_();
+    uint32_t eot_start = millis();
+    while (millis() - eot_start < OTA_TRANSFER_TIMEOUT_MS) {
+      if (available()) {
+        uint8_t b;
+        read_byte(&b);
+        if (b == 0x06 || b == 0x18) {
+          uint32_t total_s = (millis() - xfer_start) / 1000;
+          ESP_LOGW(TAG, "[xfer] === OTA COMPLETE (%s after EOT): %u bytes in %u seconds ===",
+                   b == 0x06 ? "ACK" : "CAN", (unsigned) ota_firmware_size_, (unsigned) total_s);
+          ota_transfer_ok_ = true;
+          return;
+        }
+        if (b == 0x15)
+          break;  // NAK: resend EOT now
       }
+      vTaskDelay(1);
     }
-    vTaskDelay(1);
   }
-  ESP_LOGE(TAG, "[xfer] EOT timeout, radar did not confirm end-of-transfer");
+  ESP_LOGE(TAG, "[xfer] radar never confirmed end-of-transfer after %u EOTs", OTA_MAX_RETRIES);
 }
 
 void FP2Component::ota_send_current_block_() {
@@ -3379,24 +3761,25 @@ void FP2Component::ota_loop_() {
     }
 
     case OtaState::DONE: {
+      bool success = !ota_probe_only_ && ota_transfer_ok_;
       if (ota_probe_only_) {
         ESP_LOGW(TAG, "=== PROBE DONE: resetting radar to recover from bootloader ===");
+        pulse_radar_reset_();
+      } else if (success) {
+        // Don't yank reset right after the EOT ACK: the radar may still be
+        // finishing its last flash write or the www.aqara.com marker. Let it
+        // restart on its own; reset only if no heartbeat arrives in 60 s.
+        ESP_LOGW(TAG, "=== Radar OTA complete — waiting up to 60 s for the radar to restart ===");
+        post_ota_reset_deadline_ = millis() + 60000;
+        if (post_ota_reset_deadline_ == 0)
+          post_ota_reset_deadline_ = 1;
       } else {
-        ESP_LOGI(TAG, "OTA: resetting radar and resuming normal operation");
+        ESP_LOGE(TAG, "Radar OTA failed — resetting radar. If its images were partly overwritten, "
+                 "its bootloader falls back to the factory backup image.");
+        pulse_radar_reset_();
       }
-      // Reset the radar to restart it with new firmware
-      if (reset_pin_ != nullptr) {
-        reset_pin_->digital_write(false);
-        delay(100);
-        reset_pin_->digital_write(true);
-      }
-      // Reset protocol state for fresh init
-      init_done_ = false;
-      radar_ready_ = false;
-      last_heartbeat_millis_ = 0;
-      state_ = SYNC;
-      command_queue_.clear();
-      waiting_for_ack_attr_id_ = AttrId::INVALID;
+      reset_protocol_state_();
+      ota_transfer_ok_ = false;
       ota_state_ = OtaState::IDLE;
       ota_probe_only_ = false;
       break;

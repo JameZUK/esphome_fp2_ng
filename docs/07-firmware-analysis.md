@@ -35,35 +35,107 @@ esptool.py --baud 230400 --port /dev/ttyUSB0 read_flash 0x0 0x1000000 fp2_stock.
 
 ### Install the ESP32 Flash Loader (Critical)
 
-**Do not use the raw binary loader** — it does not create cross-references and
-makes analysis nearly impossible. The flash loader correctly maps segments,
-imports SVD peripherals, and resolves ROM symbols.
+**Do not use the raw binary loader.** It doesn't create cross-references,
+which makes analysis nearly impossible. The flash loader maps segments,
+imports SVD peripherals and resolves ROM symbols.
+
+Clone with submodules. Without them `data/svd` is empty and no peripheral
+blocks are created.
 
 ```bash
-git clone https://github.com/dynacylabs/ghidra-esp32-flash-loader.git
+git clone --recursive https://github.com/dynacylabs/ghidra-esp32-flash-loader.git
 cd ghidra-esp32-flash-loader
-git checkout v12.0
-GHIDRA_INSTALL_DIR=/path/to/ghidra gradle buildExtension
+git checkout v12.0 && git submodule update --init
+GHIDRA_INSTALL_DIR=/path/to/ghidra ./gradlew buildExtension
 # Install: File → Install Extensions → select dist/*.zip → restart Ghidra
 ```
 
 ### Import the Firmware
 
-1. `File → Import File` → select the **full flash dump** (not an extracted partition)
-2. The flash loader auto-detects the ESP32 format and parses the partition table
-3. Language: **Xtensa:LE:32:default**
-4. Let auto-analysis run (~60 seconds, produces ~9,200 functions)
+1. Extract the `aqara_fw1` app partition (ota_0 at 0x20000 in the full dump).
+   That is v1.3.3, the active slot, and every ESP32 address in these docs
+   refers to it.
+2. `File → Import File` → choose the **ESP32 Flash Image** loader; language
+   **Xtensa:LE:32:default**. **Don't auto-analyse yet.**
+
+### Fix the Memory Map Before Analysing
+
+The loader has bugs that wreck decompilation if they're left alone:
+
+- **Clear Volatile on every `app_*` block.** The loader marks the flash code
+  block (named `app_IRAM0_400d0020`, but it's really IROM) and the IRAM/DRAM
+  blocks volatile. Then every literal decompiles as a `RamXXXXXXXX` read.
+- **Add `.bss`.** Delete the ROM ELF's `.bss_btdm` block, then add an
+  uninitialised RW block at `0x3FFB4AEC`–`0x3FFDC1FF`.
+- **Add peripherals.** Add volatile blocks at `0x3FF00000`–`0x3FF7FFFF` and
+  `0x60000000`–`0x6003FFFF`.
+- **Disable the "Shared Return Calls" analyzer.** It turns Xtensa
+  intra-function `j` into call+return and splits functions in half.
+
+### Analyse, Then Repair the Literal Pools
+
+Run auto-analysis. Then:
+
+- **Make every `l32r` target data** (pointer or dword), clearing any
+  instructions decoded over it first. The pools sit mostly 64–256 KB
+  *before* their functions, not just before them.
+- **Delete** default-named functions that don't start with an `entry`
+  instruction.
+- **Create** functions at 4-aligned `entry` instructions that follow a
+  return.
+
+The author's Ghidra script `RepairEsp32App.java` automates all of this
+(run it, run it again with `rounds=0`, then run `ApplyFidOnly.java` to apply
+Function ID without re-running every analyzer). These scripts aren't
+published in this repo yet.
+That combination brought bad-instruction bookmarks from 35,115 to 134 and
+literal slots decoded as code from 21,600 to 0.
+
+### Library Names (Function ID)
+
+The stock firmware is **ESP-IDF v4.4.6**; its Wi-Fi/PHY blob versions match
+exactly (PHY `Aug 16 2023`). It was built with idf.py at `-Og`, with SPIRAM
+support, the memw PSRAM cache workaround, and the `esp32-psram` newlib. A
+FidB built from plain v4.4.4 examples matched less than a third as many
+functions.
+
+- **Apply:** attach `esp-idf-v4.4.6-psram.fidb` (Tools → Function ID →
+  Attach existing FidDb), then run One Shot → Function ID. On fw1 that names
+  about 3,270 functions. The FidB and its build scripts aren't in this repo
+  yet.
+- **Rebuild:**
+  - clone esp-idf v4.4.6 with `--recursive`;
+  - build the three reference apps with `idf.py build` (they use `genrefs.py`
+    to reference every library function);
+  - import the ELFs;
+  - run `BuildEspIdfFidbV2.java out=… programs=programs.txt
+    common=common_symbols.txt exclude=exclude_names.txt`.
+- **Not covered:** the HomeKit ADK.
 
 ### Verify Proper Import
 
-After import, you should see proper segments:
-- `app_DROM0_3f400020` — flash-mapped read-only data (strings live here)
-- `app_IRAM0_40080000` — fast IRAM code
-- `app_IRAM0_400d0020` — flash-mapped code (main application)
-- `.text` — ROM code
-- Various `.bss_*` segments for BSS data
+After import you should see:
+- `app_DROM0_3f400020`: flash-mapped read-only data (strings live here)
+- `app_IRAM0_40080000`: fast IRAM code
+- `app_IRAM0_400d0020`: flash-mapped code (the main application; the name
+  is the loader's, really IROM)
+- `.text`: ROM code (about 2,400 ROM functions, named from `esp32_rom.elf`)
+- your added `.bss` and peripheral blocks
 
 If you only see a single `ram:` segment, the flash loader didn't work.
+Expect about 9,500 functions in total (about 7,500 in the app), and a few
+minutes of analysis, not seconds.
+
+### Radar Images
+
+Don't import the extracted radar `.bin` files as raw binaries at base 0;
+that is how the original project's radar addresses ended up shifted (see
+[08-radar-address-map.md](08-radar-address-map.md)). Parse each TI RPRC
+image in `mcu_ota` and create one block per section at its load address,
+language **ARM:LE:32:v7** (Cortex-R4F, ARM mode) for MSS and BSS. Add RAM
+blocks: TCMB `0x08000000`, L3 `0x51000000`, `0x52080000`, peripherals
+`0xFFF00000`. Ghidra has no C674x processor, so DSS sections can only be
+loaded as data.
 
 ## Step 3: Set Up Ghidra MCP
 
@@ -111,6 +183,40 @@ DISPLAY=:1 /path/to/ghidraRun &
 Connect via VNC to configure the plugin, then Claude Code connects via MCP.
 
 ## Step 4: Analysis Targets
+
+> **Which addresses are which (read this first).**
+> - **ESP32 addresses** (`0x400d…`–`0x401f…`, `0x3f40…`, `0x3ffb…`) refer to
+>   the stock app in the **ota_0 slot, version 1.3.3** (`aqara_fw1`, built
+>   Jul 8 2025, ESP-IDF v4.4.6). The ota_1 slot holds 1.3.2: same code, but
+>   its DROM strings sit 0x2DE0 lower, so `0x3f409d00` there is `0x3f406f20`.
+> - **Radar addresses** (`FUN_000xxxxx`, `DAT_000xxxxx`) written before
+>   2026-11-28 come from the original imports, which loaded each extracted
+>   `.bin` as a raw binary at base 0. Inside each RPRC section they are offset
+>   by a fixed amount (e.g. FW1 MSS code is +0xA8 in the first section).
+>   [08-radar-address-map.md](08-radar-address-map.md) translates every cited
+>   address to its real load address.
+> - Ten hand-named ESP32 functions in the original project sat on literal
+>   words or mid-function, e.g. `HandleCloud_Write_Dispatcher` @ `0x400e3399`
+>   is 61 bytes into the real function at `0x400e335c`. They were moved in
+>   the 2026-11-28 repair:
+>
+>   | Name | Old address | Moved to |
+>   |------|-------------|----------|
+>   | `HandleCloud_Write_Dispatcher` | `0x400e3399` | `0x400e335c` |
+>   | `radar_cloud_attr_write_handlers_23` | `0x400e22b0` | `0x400e22b4` |
+>   | `radar_ranget_sync` | `0x400e3e48` | `0x400e3dfc` |
+>   | `radar_config_init_full` | `0x400e54d0` | `0x400e5478` |
+>   | `radar_ota_set_flag` | `0x400d17c4` (literal word) | `0x400e6f60`* |
+>   | `radar_ota_start_fn` | `0x400d1848` (literal word) | `0x400e75ac`* |
+>   | `radar_ota_xmodem_result` | `0x400d18c4` (literal word) | `0x400e7c80`* |
+>   | `init_radar_config_sequence` | `0x400de8f4` | inside `write_handler` `0x400de8f0` |
+>   | `cloud_sleep_data_process` | `0x400df3f0` | inside `cloud_sleep_data` `0x400df3b4` |
+>   | `radar_paraquery_sync` | `0x400d13c4` (literal word) | loaded by `HandleCloud_Write_Dispatcher` |
+>
+>   \* These three labels sat on literal words (probably the `__func__`
+>   strings used in log calls). They were moved to the function that loads
+>   the literal, which may be a caller rather than the named function itself:
+>   `0x400e6f60` is the function the docs call `radar_ota_start`.
 
 ### Completed: Light Sensor Driver
 
@@ -224,57 +330,72 @@ Send EOT (0x04), wait for ACK. Retry up to 5 times on timeout.
 - `apps/user/ota/xmodem.c`
 - `apps/user/hal/radar.c`
 
-### Completed: SubID 0x0203 Zone Configuration Sync
+### Completed: SubID 0x0203 (sleep-stage setter)
 
-**Status: SOLVED, not required for implementation**
+**Status: CORRECTED 2026-11-28** — 0x0203 is **not** a zone-config sync.
 
-Reverse engineered the full call chain for SubID 0x0203:
+Call chain on the ESP side:
 
 ```
+FUN_400e5f78   counts 3 consecutive cloud-write failures
+  └─ FUN_400e5ebc   "timeout reset": resets detection state, sets flag 0x3ffb6629
 radar_sw_version()         @ 0x400e4f28  (heartbeat handler)
-  └─ heartbeat_config_sync()   @ 0x400decd4  (WRITE 0x0203 UINT8)
-       └─ FUN_400e7e20()       @ 0x400e7e20  (frame builder)
+  └─ if (sleep_report_enable==1 || work_mode==9) and flag set: clear flag,
+     heartbeat_config_sync()   @ 0x400decd4  → one WRITE 0x0203 UINT8 state[+0x257]
 ```
 
-Key findings:
-- **Write-only** — no handler in the 139-entry SubID registration table
-- Sent on every heartbeat after zone reconfiguration (flag at `Ram400d1480`)
-- The zone reconfig trigger (`FUN_400e5ebc`) increments an NVS counter,
-  resets all detection states, and sets the sync flag
-- Value comes from state struct offset 599 (0x257) — likely zone config
-  version counter
-- **Not needed** for static zones (our zones are YAML-defined at compile time)
-- Full documentation in [02-uart-protocol.md](02-uart-protocol.md)
+Radar side: FW1 `FUN_0002790c` and FW3 `FUN_0002dc74` log `"Sleep Stage:%d"`,
+write the value to `*(cfg+0xb78)+7` and set a flag. So 0x0203 **sets the
+sleep stage**, and stock writes it **once**, only after a timeout reset.
+
+The component used to send 0x0203 = 0 at init and an incrementing counter on
+every heartbeat in sleep mode, which overwrote FW3's sleep-stage field. It
+no longer sends 0x0203. (Radar function addresses here are from the old
+base-0 imports; see [08-radar-address-map.md](08-radar-address-map.md).)
 
 ### Completed: Three Radar Firmware Images Identified
 
-**Status: VALIDATED** — three MSTR firmware images in `mcu_ota` partition,
-all CRC32-verified, structurally validated via Ghidra.
+**Status: VALIDATED (layout corrected 2026-11-28)**. `mcu_ota` holds five TI
+`MSTR` multicore containers plus a trailer. Every container's CRC32 checks
+out, and so does the trailer CRC32.
 
-| Image | Offset | Valid Size | CRC32 | Content |
-|-------|--------|-----------|-------|---------|
-| FW1 MSS | 0x000000 | 65KB | 0x5F97B23D ✓ | SBL boot loader (has `SBL_WORK_MODE_OFFSET`) |
-| FW1 DSS | 0x012000 | 683KB | 0xD8B3A3AA ✓ | Zone detection, people counting |
-| FW2 MSS | 0x0C0000 | 65KB | 0x8EDF2D7A ✓ | SBL boot loader (no work mode offset) |
-| FW2 DSS | 0x0D2000 | 576KB | 0xD83C969D ✓ | Fall detection with DSP scoring |
-| FW3 | 0x1A0000 | 678KB | 0xA579DCB8 ✓ | Vital signs (MSS + DSS + BSS; SBL on radar boot ROM) |
+In each `MSTR` header, word 1 is the **number of files** and word 2 is the
+**device ID** (0x37). It is not "version / 55 files", as earlier notes said.
 
-**Naming correction:** `fp2_radar_mss.bin` in `/ghidra-binaries/` is actually FW1's
-DSS content (offset 0x0120B0 in mcu_ota), not the MSS boot loader. All Ghidra
-analysis was on the correct binary. `fp2_radar_dsp.bin` is FW2's DSS content.
+| Offset | Container | Files | CRC32 | Content |
+|-------|-----------|-------|-------|---------|
+| 0x000000 | FW1 SBL | 1 (MSS) | 0x5F97B23D ✓ | SBL boot loader (has `SBL_WORK_MODE_OFFSET`) |
+| 0x012000 | FW1 app | 3 (MSS 0x35510000, BSS 0xB5510000, DSS 0xD5510000) | 0xD8B3A3AA ✓ | Zone detection, people counting |
+| 0x0C0000 | FW2 SBL | 1 (MSS) | 0x8EDF2D7A ✓ | SBL boot loader (no work-mode offset) |
+| 0x0D2000 | FW2 app | 3 (MSS, BSS, DSS) | 0xD83C969D ✓ | Fall detection with DSP scoring |
+| 0x1A0000 | FW3 app | 3 (MSS, BSS, DSS) | 0xA579DCB8 ✓ | Vital signs |
+| 0x250000 | Trailer | — | 0x3D8793EC | `www.aqara.com` + LE CRC32 of `[0, 0x25000D)` |
 
-**Shared runtime:** All three DSS images contain an identical TI-RTOS segment
-(247,416 bytes, same SHA256) — built from the same TI SDK.
+DSS load addresses are in C674x L2/L3 (0x7E0000–0x820000, 0x2000xxxx).
 
-**OTA requirements:** Must use raw MSTR images from mcu_ota (NOT extracted .bin
-files). CRC32 trailer (4 bytes) must be included. FW3 has no SBL — requires
-compatible boot loader already on radar QSPI flash.
+**Naming correction (supersedes earlier notes):** each of the extracted `.bin`
+files used for RE is a **whole app container (MSS + BSS + DSS)**, not a single
+core's image:
+- `fp2_radar_mss.bin` = FW1 app (mcu_ota 0x120B0–0xC0000)
+- `fp2_radar_dsp.bin` = FW2 app (it isn't DSP code)
+- `fp2_radar_vitalsigns.bin` = FW3 app (0x1A00B0–0x250011, including the trailer)
+
+The `typeN` suffix on `analysis/subimages/*` files is the section count. You
+can't turn a container into a flat image by stripping a 48-byte header: it has
+13 non-contiguous sections.
+
+**Shared block:** the identical 247,416-byte block (same SHA256) in all three
+apps is the **BSS RF firmware** (0x3C678 bytes, 12 sections). It is not a
+shared TI-RTOS runtime.
+
+**OTA requirements:** send the raw `mcu_ota` content, trailer included. FW3
+has no SBL container of its own.
 
 ### SBL OTA Safety Assessment
 
 **Status: VALIDATED** — SBL decompiled in Ghidra (`fp2_sbl.bin`, ARM:LE:32:v7).
 
-### SBL Boot Logic (Ghidra-decompiled: FUN_000007d8)
+### SBL Boot Logic (Ghidra-decompiled: SBL main, real address `0x850`; `FUN_000007d8` in the old base-0 import)
 
 **Boot parameter table** (16 bytes at QSPI + 0x030000):
 
@@ -320,86 +441,81 @@ so it never reaches any config field.
 
 | QSPI Address | Content | Source |
 |---|---|---|
-| 0x000000 | SBL boot loader | MSTR type 1 at mcu_ota:0x000000 |
+| 0x000000 | SBL boot loader | — |
 | 0x030000 | Boot parameter table (16 bytes) | FUN_00009fb4, FUN_0000a038, FUN_0000a0bc |
-| 0x040000 | Backup factory default image | FUN_000007d8 fallback path |
-| 0x100000 | Backup for fall detection mode | FUN_000007d8 mode 8 fallback |
-| 0x2D2000 | FW1 Zone Detection application | DAT_00000cc8 = 0x002D2000 |
-| 0x392000 | FW2 Fall Detection application | DAT_00000ccc = 0x00392000 |
-| 0x460000 | FW3 Sleep/Vital Signs application | Hardcoded in FUN_000007d8 |
-| 0x510000 | OTA staging / verify area | FUN_0000a6b0 verify target |
+| 0x040000 | Backup factory default image | SBL main fallback path |
+| 0x100000 | Backup for fall detection mode | SBL main mode-8 fallback |
+| 0x2C0000 | Start of the OTA write window (= `mcu_ota` offset 0) | Arithmetic below |
+| 0x2D2000 | FW1 Zone Detection app (= 0x2C0000 + 0x12000) | DAT_00000cc8 = 0x002D2000 |
+| 0x392000 | FW2 Fall Detection app (= 0x2C0000 + 0xD2000) | DAT_00000ccc = 0x00392000 |
+| 0x460000 | FW3 Sleep/Vital Signs app (= 0x2C0000 + 0x1A0000) | SBL main |
+| 0x510000 | `www.aqara.com` marker (= 0x2C0000 + 0x250000) | SBL verify reads 13 bytes here |
 
-**Critical: QSPI layout differs from ESP32's mcu_ota layout.** The ESP32 stores
-firmware contiguously (FW1:0x000000, FW2:0x0C0000, FW3:0x1A0000) but the radar's
-QSPI uses completely different addresses. The ESP32 must reformat during OTA.
+**The QSPI layout is the `mcu_ota` layout shifted by 0x2C0000.** Every app
+address the SBL boots from is 0x2C0000 plus that app's offset in `mcu_ota`, and
+the "verify" address is 0x2C0000 plus the trailer offset. So the 2.4 MB OTA
+stream lands raw at QSPI 0x2C0000–0x510011, directly over FW1, FW2 and FW3.
+Nothing is reformatted, and there is no separate staging area. (Earlier
+revisions of this section said the opposite in places.)
 
-**Our 2.4MB radar flash backup is INCOMPLETE.** QSPI has data up to 0x510000+
-(>5MB). Only 0x000000-0x250000 was captured.
+**The 2.4 MB `mcu_ota` content is the complete OTA payload.** It is not an
+"incomplete backup" of the radar's QSPI: the regions below 0x2C0000 (SBL, boot
+parameters, factory backups) are never part of an OTA.
 
 ### OTA Safety (Ghidra-confirmed)
 
-**Backup is at SEPARATE addresses from application areas:**
-- Zone/sleep backup at 0x040000 — separate from apps at 0x2D2000/0x460000 ✓
-- Fall detection backup at 0x100000 — separate from app at 0x392000 ✓
-- OTA staging at 0x510000 — separate from everything ✓
-- SBL at 0x000000 — not in any application area ✓
+**Outside the OTA write window (0x2C0000–0x510011):**
+- SBL at 0x000000 ✓
+- boot parameters at 0x030000 ✓
+- factory backups at 0x040000 and 0x100000 ✓
 
-**OTA writes to staging area (0x510000), not application partition.**
-After XMODEM transfer, SBL verifies (FUN_0000a6b0 with CRC + auth check).
-If verify fails → loads backup. Application area is NOT modified during transfer.
+**Inside it:** all three live apps and the marker. An interrupted transfer
+leaves them partly overwritten.
 
-**If OTA verify fails, backup loads.** Confirmed in decompiled FUN_000007d8:
-verify returns false → `iVar4 = 0x40000` → LAB_00000946 loads backup.
+**SBL verify is a marker compare, not a CRC or signature check.** The verify
+routine (`0xA728` at the SBL's real load address; `FUN_0000a6b0` in the old
+base-0 import) reads 13 bytes at base+0x510000 and `strcmp`s them against the
+expected marker. The trailer CRC32 is not checked. Per-segment CRC checks do
+happen when the SBL loads an RPRC image (see *Authentication Mechanism*
+below), and a failed load falls back to the backup image.
 
-**Recovery assessment (updated with Ghidra evidence):**
+**The SBL contains no XMODEM receiver.** The image-parser state machine
+(`0x429c`; `FUN_00004224` in the old import) is only reached from the QSPI
+loader path, and no radar image contains a CRC-16/CCITT table or the 0x1021
+constant. So the receiver is most likely the running radar app, probably
+using hardware CRC. That part is PLAUSIBLE, not confirmed.
+
+**Recovery assessment (corrected):**
 
 | Scenario | Recovery | Risk Level |
 |---|---|---|
-| XMODEM transfer fails | GPIO13 reset → boots existing app | **Safe** ✓ |
-| Transfer OK, verify fails | SBL loads backup image | **Safe** ✓ |
-| Transfer OK, verify OK, wrong mode | GPIO13 reset + re-flash | **Safe** ✓ |
-| Power loss during XMODEM | Staging corrupted, app untouched | **Safe** ✓ |
-| Power loss during staging→app copy | App corrupted, backup loads | **Likely safe** |
-| SBL corruption | **Bricked** — SOP pin recovery | **Very unlikely** ✓ |
+| Probe (0x0127, then CAN) | Reset → boots existing app | Low (0x0127 may rewrite boot params) |
+| XMODEM transfer aborted or power lost | Live apps partly overwritten → image load fails → SBL boots factory backup | **Medium**: radar returns on the factory image |
+| Transfer OK, marker missing | SBL boots backup | Medium |
+| Transfer OK, verify OK | Boots the image for the current work mode | Safe |
+| SBL corruption | **Bricked**; needs SOP-pin recovery | Very unlikely: OTA never writes there |
 
-### Complete OTA Flow (Ghidra-confirmed across both firmwares)
+### Complete OTA Flow (corrected)
 
 ```
-1. ESP32 sends SubID 0x0127 (OTA_SET_FLAG=true) to radar app
+1. ESP32 sends SubID 0x0127 (OTA_SET_FLAG=true) to the radar app, once, no ACK
    → Stock ESP32: ota_set_flag_send at 0x400e6e8c
-   → ESPHome: enqueue_command_(WRITE, OTA_SET_FLAG, true)
+   → ESPHome: ota_send_trigger_frame_()
+   → FW1 MSS 0x1DD18 ("module upgraded:%d") rewrites boot params at QSPI 0x30000
+     (bytes [1] and [5]). This is likely the 0x0127 handler (PLAUSIBLE).
 
-2. Radar app writes OTA_VERIFY=1 to boot params (QSPI+0x030000 byte[5])
-   → Performs soft restart (0xAD to 0xFFFFE11C)
+2. The radar emits 'C' and receives XMODEM-1K:
+   → Stock ESP32: xmodem_build_packet 0x400e702c, reads the mcu_ota partition
+   → 1024-byte blocks, CRC-16/XMODEM (poly 0x1021, init 0, sent big-endian), STX framing
+   → 2369 blocks; last block padded with flash 0xFF
+   → Data is written raw to QSPI 0x2C0000 + offset (see layout above)
 
-3. SBL boots, reads boot params:
-   → FUN_00009fb4 reads byte[5] (OTA_VERIFY) → returns 1
-   → SBL enters XMODEM receive mode (FUN_00004224 + FrameStartISR)
+3. End of transfer: stock sends EOT up to 5 times and treats CAN after EOT as success.
 
-4. ESP32 sends firmware via XMODEM-1K:
-   → Stock ESP32: xmodem_build_packet at 0x400e702c, reads from mcu_ota partition
-   → ESPHome: ota_send_current_block_() reads from MCU_OTA_FLASH_OFFSET
-   → 1024-byte blocks, CRC-16/CCITT, STX framing
-
-5. SBL receives and processes:
-   → FUN_00004224 state machine: Meta header → RPRC parse → Authentication
-   → FUN_00006ae4/FUN_00006c0c process RPRC segments
-   → Data written to QSPI flash at target application address
-   → "Error: Authentication check failed!!!" if auth fails (state 3)
-   → "Error: RPRC Parsing Failure!!!" if format invalid
-
-6. After transfer complete:
-   → FUN_0000a6b0 verifies at QSPI+0x510000 (verification record)
-   → If verify OK: clears OTA flag, boots normally
-   → If verify fails: loads backup from QSPI+0x040000
-
-7. SBL selects application based on boot params:
-   → WORK_MODE + SLEEP_ENABLE → address 0x2D2000/0x392000/0x460000
+4. On the next boot the SBL reads boot params; if the OTA flag is set it checks
+   the 13-byte marker at 0x510000, then selects the app by WORK_MODE
+   (0x2D2000 / 0x392000 / 0x460000), falling back to the backup if loading fails.
 ```
-
-**Key finding: OTA writes to the APPLICATION address, not staging.**
-The 0x510000 area contains a verification record (hash/CRC), not the full
-image. The backup at 0x040000 is at a separate address and is NOT overwritten.
 
 **Stock ESP32 XMODEM functions** (from earlier RE, confirmed present):
 
@@ -470,37 +586,28 @@ but responds with standard XMODEM 'C'/ACK/NAK bytes.
 function that reads from the `mcu_ota` partition (opened via
 `esp_partition_find_first(1, 0xFE, "mcu_ota")` in FUN_400e9d90).
 
-Our ESPHome `ota_detect_firmware_size_()` scans backwards from the end of the
-4MB mcu_ota partition to find the last non-0xFF byte (0x250011 = 2,424,849
-bytes), then rounds up to 1024-byte XMODEM block boundary.
+The ESPHome `ota_detect_firmware_size_()` finds the end of the data, the
+last non-0xFF byte (0x250011 = 2,424,849 bytes). It requires the
+`www.aqara.com` + CRC32 trailer there and checks the CRC, then rounds up to a
+1024-byte XMODEM block boundary.
 
 **The ENTIRE mcu_ota content (all three firmwares) is sent as one transfer:**
 - Transfer size: 2,425,856 bytes (2,369 blocks)
-- Estimated time: ~47 seconds at 50 blocks/second
-- Contents: FW1 MSS+DSS (768KB) + FW2 MSS+DSS (896KB) + FW3 (704KB)
+- Contents: FW1 SBL + app (768KB), FW2 SBL + app (896KB), FW3 app (704KB), trailer
 
-The SBL's RPRC parser (FUN_00004224) processes the incoming stream, extracting
-each MSTR image and writing the segments to their designated QSPI addresses
-(0x2D2000, 0x392000, 0x460000). The boot parameter table at QSPI+0x030000
-then determines which image to boot based on `SBL_WORK_MODE_OFFSET` and
-`SBL_SLEEP_ENABLE_OFFSET`.
+The stream lands **raw** at radar QSPI 0x2C0000 + offset, so the apps end up
+at 0x2D2000 / 0x392000 / 0x460000 and the marker at 0x510000 (see *Radar
+QSPI Flash Layout*). Nothing parses MSTR containers during the transfer, and
+the SBL contains no XMODEM receiver. The boot parameter table at
+QSPI+0x030000 then determines which image boots.
 
 **What we still don't know:**
-- **Whether QSPI is erased before writing:** The erase function could not be
-  located in either the SBL or radar application firmware decompilation.
-  QSPI flash REQUIRES erasure before programming (writing can only clear bits,
-  not set them). Therefore erase MUST happen — the question is whether it's a
-  full chip erase, sector-by-sector, or block erase. This affects how long the
-  OTA takes and whether partial regions are preserved.
-- **Whether the Xtensa code at 0x400e6d90 passes a sub-range of the partition**
-  (could not decompile the function that calls xmodem_new).
-- **Exact handshake timing:** How long after SubID 0x0127 before the radar
-  sends the XMODEM 'C' handshake byte. Our code waits 20 seconds
-  (OTA_HANDSHAKE_TIMEOUT_MS).
-
-**Empirical testing would resolve all remaining unknowns.** A no-op test
-(flashing FW1 back to itself) would confirm: protocol compatibility, erase
-behaviour, timing, and whether stock images pass authentication.
+- **The erase strategy.** The radar-side receiver (most likely the running
+  app) and its QSPI erase routine haven't been located.
+- **Whether the Xtensa code at 0x400e6d90 passes a sub-range of the
+  partition** (could not decompile the function that calls xmodem_new).
+- **Why ESPHome's transfer is so much slower than stock** (~720 ms per
+  block, against well under 50 ms).
 
 ### Completed: SubID Data Formats & Radar Firmware Validation
 
@@ -543,15 +650,23 @@ Key findings from validation:
 
 ### Completed: Scene Mode and Operating Mode Analysis
 
-**Status: VALIDATED** — complete scene mode state machine traced via Ghidra.
+**Status: CORRECTED 2026-11-28**
 
 - **FUN_00013d9c**: Scene mode write handler. Writes to flash + restarts.
   Modes 3/5 clear `sleep_report_enable`. Mode 9 does not.
 - **FUN_000257d4**: Boot-time override. If `sleep_report_enable=1`, forces mode 9.
-- **FUN_00025dfc**: SubID-to-scene mapper. 0x01xx + opcode!=1 → mode 3 (clears sleep).
-- **Sleep and presence are mutually exclusive** — different chirp configs, different DSP.
-- **Full mode switching requires radar firmware OTA** — not just scene mode changes.
-  FW1 for zone detection, FW2 for fall detection, FW3 for vital signs.
+- **FUN_00025dfc** is TI mmWaveLink's **message-class mapper** (called from
+  FUN_000283c0), not a "SubID-to-scene mapper". The earlier claim that any
+  0x01xx frame with opcode != 1 forces mode 3 was wrong, and so was the ACK
+  suppression the component built on it.
+- **Sleep and presence are mutually exclusive**: different chirp configs,
+  different DSP.
+- **Switching modes does NOT require radar OTA.** All three images are
+  resident in the radar's QSPI. WORK_MODE (0x0116) = 3/8/9 is saved to the boot
+  parameter table, and the SBL boots FW1/FW2/FW3 (0x2D2000/0x392000/0x460000).
+
+Radar addresses in this section are from the old base-0 imports; see
+[08-radar-address-map.md](08-radar-address-map.md).
 
 ### Completed: 0x0155 PEOPLE_COUNTING and Fall Detection Path
 
@@ -562,8 +677,9 @@ were both wrong.
 - **0x0155** is people counting + dwell time. `ontime_value = 0.15 × frame_count`.
   Non-zero whenever anyone is present. NOT a fall indicator.
 - **0x0121** is FALL_DETECTION_RESULT. FW2 emits it at radar offset
-  `0x0001db92` (loads `[r0+0x50c]`). Stock ESP routes via RAM dispatch
-  `0x3ffb13a0` → handler `0x400e5388`. UINT8: 0=clear, non-zero=fall.
+  `0x0001db92` (loads `[r0+0x50c]`; `movw r1,#0x121`, op 5). Stock ESP routes
+  via RAM dispatch `0x3ffb13b8` → handler `0x400e1e10`. (An earlier version
+  cited `0x3ffb13a0` → `0x400e5388`, which is the 0x0120 entry.) UINT8: 0=clear, non-zero=fall.
   Stock stores the raw u8 without a type-A/type-B interpretation.
 - **Fall detection algorithm** uses a state machine tied to the
   FW2-specific DSP fall scoring. FW1's fall capabilities are limited.
@@ -578,55 +694,70 @@ were both wrong.
 **Status: FULLY REVERSE ENGINEERED**
 
 The stock firmware applies a two-range piecewise linear calibration to
-OPT3001 readings: `calibrated_centilux = raw_centilux * k + b`
+OPT3001 readings, **in whole lux** (re-verified 2026-11-28 in `FUN_400e8238`,
+the per-sample read, with literals read by hand from the literal pool; an
+earlier version of this section said centilux, which was wrong):
+`calibrated_lux = filtered_lux * k + b`
 
 **Calibration init** decompiled from `FUN_400e8f8c`. NVS keys are in the
 `"fctry"` (factory) partition, NOT the regular `"nvs"` partition.
+`FUN_400e8f8c` initialises k and b to 0.0; it doesn't load the defaults below.
 
 **NVS keys and data types:**
 
-| Key | Stored As | Conversion | Description |
-|-----|-----------|------------|-------------|
+| Key | Stored As | Conversion | Use |
+|-----|-----------|------------|-----|
 | `lux_low_k` | int16 blob | ÷ 1000.0 → float | Low range slope |
 | `lux_low_b` | int16 blob | ÷ 10.0 → float | Low range intercept |
 | `lux_high_k` | int16 blob | ÷ 1000.0 → float | High range slope |
 | `lux_high_b` | int16 blob | ÷ 10.0 → float | High range intercept |
-| `lux_low_min` | int32 blob | direct (centilux) | Low range min bound |
-| `lux_low_max` | int32 blob | direct (centilux) | Low range max / crossover point |
-| `lux_high_min` | int32 blob | direct (centilux) | High range min bound |
-| `lux_high_max` | int32 blob | direct (centilux) | High range max bound |
+| `lux_low_min` | int32 blob | direct (lux) | Logged only, never used |
+| `lux_low_max` | int32 blob | direct (lux) | Crossover, compared with the *uncalibrated* filtered lux |
+| `lux_high_min` | int32 blob | direct (lux) | Lower bound when only the high range is valid |
+| `lux_high_max` | int32 blob | direct (lux) | Only tested for ≠ 0 |
 
-**Algorithm:**
+**Algorithm** (`FUN_400e8238`):
 ```
-if raw_centilux > low_max:
-    calibrated = raw * high_k + high_b
-else:
-    calibrated = raw * low_k + low_b
-result = clamp(calibrated, 0, 83000)  // centilux
+raw   = (uint)(pow(2, E) * R) * 0.01          // OPT3001 reg 0, truncated to whole lux
+// first 10 samples after boot discarded; then 10-entry ring buffer:
+x     = (>=3 non-zero) ? (sum - max - min) / (n - 2) : sum / n
+low_ok  = lux_low_max  != 0 && low_k  > 0
+high_ok = lux_high_max != 0 && high_k > 0
+if low_ok && high_ok:  cal = (x > lux_low_max) ? x*high_k + high_b : x*low_k + low_b
+elif high_ok:          cal = x*high_k + high_b;  if cal < lux_high_min: cal = x*3.855 + 1.4
+elif low_ok:           cal = x*low_k + low_b;    if cal > lux_low_max:  cal = x*3.876 + 2.9
+else:                  cal = x*3.855 + 1.4;      if cal > 160:          cal = x*3.876 + 2.9
+cal = clamp(trunc(cal), 0, 83000)             // lux; OPT3001 full scale ~83.8 klux
 ```
+The result is stored at state+8 (state struct 0x3ffb79a0). The getter
+`0x400e8d84` returns it, `FUN_400e5de8` sends it to the cloud as `"%u"` on
+resource `0.4.85`, and HomeKit gets it as an unscaled float.
 
-**Hardcoded defaults** (when factory NVS has no calibration):
-- Low range: k=3.856, b=1.4
-- High range: k=3.876, b=2.9
-- Crossover at result=160 centilux
+**Built-in defaults** (doubles at `0x400d1974`–`0x400d1980`, used when there
+is no valid NVS calibration): low range k=3.855, b=1.4; high range k=3.876,
+b=2.9; switch to the high range when the low result exceeds 160 lux. Because
+the sensor sits behind the front window, even uncalibrated units get about
+3.9× gain.
 
 **This unit's extracted values** (from `fp2_fctry.bin`):
 ```
-Low range:  k=4.143, b=0.9    (5-150 centilux)
-High range: k=4.868, b=-24.9  (160-2000 centilux)
+Low range:  k=4.143, b=0.9    (5-150 lux)
+High range: k=4.868, b=-24.9  (160-2000 lux)
 Accelerometer corrections: x=-19, y=2, z=-22
 ```
 
 **Filtering:** 10-sample circular buffer with trimmed mean (discard
-highest and lowest when ≥3 non-zero samples). First 10 readings after
-boot are discarded as warmup.
+highest and lowest when ≥3 non-zero samples), applied **before** calibration.
+First 10 readings after boot are discarded as warmup. `aqara_fp2_accel`
+doesn't replicate this; add an ESPHome `filters:` block if you want smoothing.
 
 **Implementation notes:**
 - Factory partition: `esp_partition_find_first(ESP_PARTITION_TYPE_DATA, 0xFF, "fctry")`
 - NVS blob format: 2-byte blobs for int16, 4-byte blobs for int32
-- All values in centilux (1/100 lux). Our OPT3001 driver currently
-  reports in lux, so divide the calibrated centilux by 100.
-- The factory NVS is preserved across ESPHome flashing (different partition)
+- All values are in lux. `aqara_fp2_accel` implements the algorithm above
+  (`calibrate_lux_()`), keeping fractional lux instead of truncating.
+- The factory NVS survives ESPHome flashing only if `fctry` isn't erased (FLASHING.md
+  erases up to 0x433000 only) and the partition table lists it (`partitions_fp2.csv` does)
 
 ### Completed: FW3 MSS + DSS — Vital Signs Activation and Row-Noise Trap
 

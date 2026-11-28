@@ -55,14 +55,14 @@ From the actual firmware dump (unit homekit-52322103):
 
 | Label | Offset | Size | Type | Sub-type | Description |
 |-------|--------|------|------|----------|-------------|
-| nvs | 0x9000 | 32KB | DATA | WIFI | Non-volatile storage |
+| nvs | 0x9000 | 32KB | DATA | nvs | Non-volatile storage |
 | otadata | 0x11000 | 8KB | DATA | OTA | OTA state tracking |
 | phy_init | 0x13000 | 4KB | DATA | RF | WiFi PHY calibration |
 | aqara_fw1 | 0x20000 | 2MB | APP | ota_0 | Main application (slot 0) |
 | aqara_fw2 | 0x220000 | 2MB | APP | ota_1 | Application (slot 1) |
 | test | 0x420000 | 76KB | APP | TEST | Test/diagnostic partition |
 | mcu_ota | 0x433000 | 4MB | DATA | 0xFE | Radar firmware for XMODEM |
-| fctry | 0x833000 | 24KB | DATA | WIFI | Factory calibration |
+| fctry | 0x833000 | 24KB | DATA | nvs | Factory data: calibration, HomeKit identity, serial |
 
 ### Firmware Extraction
 
@@ -74,7 +74,8 @@ From the actual firmware dump (unit homekit-52322103):
 esptool.py --baud 230400 --port /dev/ttyUSB0 read_flash 0x0 0x1000000 fw-backup.bin
 
 # Note: Record which physical unit this came from in the filename.
-# Flash may contain unit-specific calibration data (lux coefficients in NVS).
+# Flash contains unit-specific data in the fctry partition (lux/accel calibration,
+# HomeKit identity). Never run erase_flash; see FLASHING.md.
 ```
 
 ### Firmware Analysis Tools
@@ -118,24 +119,29 @@ existing UART connection. This was confirmed by reverse engineering the stock
 firmware (source: `radar_ota.c`, `xmodem.c`).
 
 **Update flow:**
-1. ESP32 writes SubID `0x0127` (OTA_SET_FLAG) to put radar into bootloader mode
-2. ESP32 reads radar firmware from the `mcu_ota` partition (4MB at 0x433000)
-3. XMODEM transfer: `xmodem_new` → `xmodem_transfer` → `xmodem_end`
-4. XMODEM includes retry logic, CAN (cancel) support, and timeouts
-5. Radar reboots with new firmware
+1. ESP32 writes SubID `0x0127` (OTA_SET_FLAG) once, without waiting for an
+   ACK. The running radar app switches its UART to XMODEM and sends `C`.
+2. ESP32 reads radar firmware from the `mcu_ota` partition (4MB at 0x433000).
+3. XMODEM-1K transfer: `xmodem_new` → `xmodem_transfer` → `xmodem_end`.
+   - 1024-byte blocks with CRC-16/XMODEM, 3 s per block, 5 tries.
+   - CAN is ignored during the transfer.
+   - EOT is retried up to 5 times; CAN after EOT counts as success.
+4. The radar writes the stream raw into its QSPI at `0x2C0000`, over its
+   live images.
+5. On boot, the radar's SBL checks the 13-byte `www.aqara.com` marker at
+   `0x510000` and boots the image for the current work mode.
 
 **Key functions** (addresses in Ghidra project):
-- `radar_ota_start` — entry point (string at `3f40b30c`)
-- `radar_ota_set_flag` — triggers bootloader (string at `3f40b2d8`)
-- `xmodem_new`, `xmodem_transfer`, `xmodem_end`, `xmodem_recv`
+- `radar_ota_start`: string at `3f40b30c`. The function label in the Ghidra
+  project sat on a literal word, not code; see docs/07.
+- `radar_ota_set_flag`: string at `3f40b2d8`.
+- `xmodem_new`, `xmodem_transfer`, `xmodem_end`, `xmodem_recv`.
 
-**Status**: Not yet implemented in ESPHome. This is the highest-priority
-remaining RE task. The `mcu_ota` partition has been extracted from the flash
-dump as `fp2_mcu_ota.bin` (4MB).
-
-**Important**: Update the radar firmware via the Aqara app **before** flashing
-ESPHome. Once ESPHome is installed, radar firmware updates are not yet possible
-(pending XMODEM implementation).
+**Status**: implemented in ESPHome as a repair tool; see
+[04-esphome-component.md](04-esphome-component.md#radar-firmware-ota-experimental-repair-only).
+Switching operating modes doesn't need it, because all three images are
+resident on the radar. Aqara's cloud may ship newer radar firmware; update it
+via the Aqara app **before** flashing ESPHome if you want the latest.
 
 ## Data Flow
 

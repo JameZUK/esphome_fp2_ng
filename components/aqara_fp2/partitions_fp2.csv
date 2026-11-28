@@ -19,8 +19,11 @@
 #     bootloader's bounds check passes.
 #   - mcu_ota at 0x433000 matches stock Aqara exactly, so existing radar
 #     firmware dumps stage in the right place.
-#   - Remaining ~7.8 MB free after mcu_ota (0x833000 - 0x1000000) is
-#     available for future use (fctry NVS, spiffs, etc.)
+#   - fctry at 0x833000 matches stock Aqara exactly. It holds the per-unit
+#     factory data (lux + accelerometer calibration, HomeKit identity, serial)
+#     that the aqara_fp2_accel component reads. Never erase it.
+#   - Remaining ~7.8 MB free after fctry (0x839000 - 0x1000000) is
+#     available for future use (spiffs, etc.)
 #
 # Name,     Type, SubType, Offset,   Size,     Flags
 otadata,    data, ota,     0x9000,   0x2000,
@@ -29,3 +32,4 @@ app0,       app,  ota_0,   0x10000,  0x1C0000,
 app1,       app,  ota_1,   0x1D0000, 0x1C0000,
 nvs,        data, nvs,     0x390000, 0x6D000,
 mcu_ota,    data, 0xFE,    0x433000, 0x400000,
+fctry,      data, nvs,     0x833000, 0x6000,

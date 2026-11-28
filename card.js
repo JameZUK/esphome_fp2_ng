@@ -11,6 +11,21 @@
  * - auto_tracking: (optional) Automatically enable target tracking when card loads - Default: false
  */
 class AqaraFP2Card extends HTMLElement {
+  // Entity names and the card title come from user config; never put them
+  // into innerHTML unescaped.
+  // Same rules as Home Assistant's slugify(): strip accents and apostrophes,
+  // lowercase, collapse everything else to "_".
+  static slugify(value) {
+    return String(value).normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase().replace(/['\u2019]/g, "").replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+  }
+
+  static escapeHtml(value) {
+    return String(value).replace(/[&<>"']/g, (c) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+    })[c]);
+  }
+
   constructor() {
     super();
     this.config = {};
@@ -101,7 +116,7 @@ class AqaraFP2Card extends HTMLElement {
     this.innerHTML = `
       <ha-card>
         <div class="fp2-header">
-          <div class="fp2-title">${this.config.title || "Aqara FP2"}</div>
+          <div class="fp2-title">${AqaraFP2Card.escapeHtml(this.config.title || "Aqara FP2")}</div>
           <div class="fp2-controls">
             <button class="fp2-btn live-view-toggle" title="Toggle Live Tracking">
               <ha-icon icon="mdi:crosshairs-gps"></ha-icon>
@@ -270,15 +285,24 @@ class AqaraFP2Card extends HTMLElement {
           const o = 1 + (i * 14);
           if (o + 14 > bytes.length) break;
           targets.push({
+            // 0x0117 per-target record (FW1 FUN_00012f4c): x/y in cm, [5-6]
+            // always 0, [7-8] speed*100, [11] status flag, [12] posture or
+            // 0xFF, [13] the zone ID the radar placed the target in.
             id: bytes[o], x: i16(o+1), y: i16(o+3), z: i16(o+5),
             velocity: i16(o+7), snr: i16(o+9),
-            classifier: bytes[o+11], posture: bytes[o+12], active: bytes[o+13],
+            classifier: bytes[o+11], posture: bytes[o+12], zone: bytes[o+13],
           });
         }
         return targets;
       } catch (e) { return []; }
     };
 
+    const mapConfig = this.mapConfig || {};
+    // User grid column x is radar column x + colOffset (0 left corner,
+    // 1 wall, 2 right corner). Older firmware didn't send it and used 2.
+    const colOffset = (typeof mapConfig.grid_col_offset === "number") ? mapConfig.grid_col_offset : 2;
+
+    // Each row is the radar's 16-bit row word (bit 15 = radar column 0).
     const parseGrid = (gridString) => {
       if (!gridString || gridString.length !== 56) {
         return Array(14).fill(null).map(() => Array(14).fill(0));
@@ -287,22 +311,25 @@ class AqaraFP2Card extends HTMLElement {
       for (let y = 0; y < 14; y++) {
         grid[y] = [];
         const rowBits = parseInt(gridString.substr(y * 4, 4), 16);
-        for (let x = 0; x < 14; x++) grid[y][x] = (rowBits >> (13 - x)) & 1;
+        for (let x = 0; x < 14; x++) grid[y][x] = (rowBits >> (15 - (x + colOffset))) & 1;
       }
       return grid;
     };
 
-    const mapConfig = this.mapConfig || {};
     const zones = [];
     if (mapConfig.zones && Array.isArray(mapConfig.zones)) {
       mapConfig.zones.forEach((zc, i) => {
         let occupancy = false;
-        if (zc.presence_sensor) {
-          occupancy = getState(`binary_sensor.${zc.presence_sensor}`) === "on";
+        // Home Assistant names ESPHome entities binary_sensor.<device>_<slug
+        // of the friendly name>. This won't match if the entity was renamed
+        // in HA; set the zone's presence name to something unique instead.
+        const entityId = zc.name ? `binary_sensor.${deviceName}_${AqaraFP2Card.slugify(zc.name)}` : null;
+        if (entityId) {
+          occupancy = getState(entityId) === "on";
         }
         zones.push({
-          id: zc.presence_sensor || `zone_${i}`,
-          name: zc.name || (zc.presence_sensor || `Zone ${i+1}`).replace(/^.*_/, '').replace(/_/g, ' '),
+          id: entityId || `zone_${i}`,
+          name: zc.name || `Zone ${i+1}`,
           map: parseGrid(zc.grid),
           occupancy,
         });
@@ -318,6 +345,7 @@ class AqaraFP2Card extends HTMLElement {
       entryExitGrid: parseGrid(mapConfig.exit_grid),
       interferenceGrid: parseGrid(mapConfig.interference_grid),
       mountingPosition: mapConfig.mounting_position || "wall",
+      gridColOffset: colOffset,
       zones,
       targets: decodeTargets(targetsBase64),
       globalPresence: globalPresence === "on",
@@ -537,8 +565,10 @@ class AqaraFP2Card extends HTMLElement {
     const postureLabels = { 0: "Standing", 1: "Sitting", 2: "Lying" };
 
     data.targets.forEach((target) => {
-      const gridX = (-target.x + 400) / 800.0 * 14.0;
-      const gridY = target.y / 800.0 * 14.0;
+      // Radar cells are 0.5 m: column = (400 - x_cm) / 50, row = y_cm / 50
+      // (FW1 zone lookup FUN_0001e494). Shift into the 14x14 user grid.
+      const gridX = (400 - target.x) / 50.0 - data.gridColOffset;
+      const gridY = target.y / 50.0;
       if (gridX < minX || gridX > maxX + 1 || gridY < minY || gridY > maxY + 1) return;
 
       const xPos = (gridX - minX) * cellSize;
@@ -649,7 +679,7 @@ class AqaraFP2Card extends HTMLElement {
     // Zone status
     data.zones.forEach(z => {
       const cls = z.occupancy ? "zone-on" : "zone-off";
-      const name = z.name || z.id;
+      const name = AqaraFP2Card.escapeHtml(z.name || z.id);
       html += `<span class="fp2-stat"><span class="fp2-dot ${cls}"></span>${name}</span>`;
     });
 

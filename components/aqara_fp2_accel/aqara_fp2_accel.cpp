@@ -123,24 +123,41 @@ bool AqaraFP2Accel::opt3001_read_lux_(float *lux) {
   // Raw centilux = 2^exponent * mantissa (in 1/100 lux units)
   uint8_t exponent = (raw >> 12) & 0x0F;
   uint16_t mantissa = raw & 0x0FFF;
-  float raw_centilux = (float)(1 << exponent) * (float)mantissa;
-
-  if (lux_calibration_loaded_) {
-    // Two-range piecewise linear calibration from factory NVS
-    float calibrated;
-    if (raw_centilux > (float)lux_low_max_) {
-      calibrated = raw_centilux * lux_high_k_ + lux_high_b_;
-    } else {
-      calibrated = raw_centilux * lux_low_k_ + lux_low_b_;
-    }
-    if (calibrated < 0.0f) calibrated = 0.0f;
-    if (calibrated > 83000.0f) calibrated = 83000.0f;
-    *lux = calibrated / 100.0f;  // centilux → lux
-  } else {
-    // No calibration: raw centilux to lux
-    *lux = raw_centilux * 0.01f;
-  }
+  // OPT3001 datasheet: lux = 0.01 * 2^E * R
+  float raw_lux = (float)(1u << exponent) * (float)mantissa * 0.01f;
+  *lux = calibrate_lux_(raw_lux);
   return true;
+}
+
+// Calibration exactly as stock fw1 applies it (FUN_400e8238), in whole lux
+// units. The sensor sits behind the front window, so even uncalibrated units
+// get a ~3.9x built-in gain. Differences from stock: we keep fractional lux
+// (stock truncates to an integer before and after calibrating) and leave
+// smoothing to YAML filters (stock uses a 10-sample trimmed mean).
+float AqaraFP2Accel::calibrate_lux_(float x) const {
+  auto default_low = [](float v) { return v * 3.855f + 1.4f; };
+  auto default_high = [](float v) { return v * 3.876f + 2.9f; };
+  float cal;
+  if (lux_low_valid_ && lux_high_valid_) {
+    cal = (x > (float) lux_low_max_) ? x * lux_high_k_ + lux_high_b_ : x * lux_low_k_ + lux_low_b_;
+  } else if (lux_high_valid_) {
+    cal = x * lux_high_k_ + lux_high_b_;
+    if (cal < (float) lux_high_min_)
+      cal = default_low(x);
+  } else if (lux_low_valid_) {
+    cal = x * lux_low_k_ + lux_low_b_;
+    if (cal > (float) lux_low_max_)
+      cal = default_high(x);
+  } else {
+    cal = default_low(x);
+    if (cal > 160.0f)
+      cal = default_high(x);
+  }
+  if (cal < 0.0f)
+    cal = 0.0f;
+  if (cal > 83000.0f)  // OPT3001 full scale is ~83.8 klux
+    cal = 83000.0f;
+  return cal;
 }
 
 float AqaraFP2Accel::get_lux() const {
@@ -152,9 +169,12 @@ float AqaraFP2Accel::get_lux() const {
 }
 
 void AqaraFP2Accel::load_factory_calibration_() {
+  // Never erase or reformat fctry on error: it also holds the unit's HomeKit
+  // identity and serial, which can only come back from the user's backup.
   esp_err_t err = nvs_flash_init_partition("fctry");
   if (err != ESP_OK) {
-    ESP_LOGW(TAG, "Factory NVS partition not available (0x%x) — using defaults", err);
+    ESP_LOGW(TAG, "Factory NVS partition not available (%s) — using stock built-in lux defaults. "
+             "Is fctry in the partition table, and was it erased? See FLASHING.md", esp_err_to_name(err));
     return;
   }
 
@@ -174,27 +194,35 @@ void AqaraFP2Accel::load_factory_calibration_() {
     return nvs_get_blob(handle, key, out, &size) == ESP_OK;
   };
 
-  // Lux calibration coefficients
+  // Lux calibration coefficients (stock FUN_400e8f8c): k = int16/1000,
+  // b = int16/10, bounds are int32 lux. A missing key leaves its value at 0,
+  // which invalidates that range, as in stock.
   int16_t low_k = 0, low_b = 0, high_k = 0, high_b = 0;
-  int32_t low_max = 0;
-  bool have_lux = true;
-  have_lux &= read_i16("lux_low_k", &low_k);
-  have_lux &= read_i16("lux_low_b", &low_b);
-  have_lux &= read_i16("lux_high_k", &high_k);
-  have_lux &= read_i16("lux_high_b", &high_b);
-  have_lux &= read_i32("lux_low_max", &low_max);
+  int32_t low_max = 0, high_min = 0, high_max = 0;
+  read_i16("lux_low_k", &low_k);
+  read_i16("lux_low_b", &low_b);
+  read_i16("lux_high_k", &high_k);
+  read_i16("lux_high_b", &high_b);
+  read_i32("lux_low_max", &low_max);
+  read_i32("lux_high_min", &high_min);
+  read_i32("lux_high_max", &high_max);
 
-  if (have_lux && low_k != 0) {
-    lux_low_k_ = (float)low_k / 1000.0f;
-    lux_low_b_ = (float)low_b / 10.0f;
-    lux_high_k_ = (float)high_k / 1000.0f;
-    lux_high_b_ = (float)high_b / 10.0f;
-    lux_low_max_ = low_max;
-    lux_calibration_loaded_ = true;
-    ESP_LOGI(TAG, "Factory lux calibration: low k=%.3f b=%.1f, high k=%.3f b=%.1f, crossover=%d",
-             lux_low_k_, lux_low_b_, lux_high_k_, lux_high_b_, lux_low_max_);
+  lux_low_k_ = (float) low_k / 1000.0f;
+  lux_low_b_ = (float) low_b / 10.0f;
+  lux_high_k_ = (float) high_k / 1000.0f;
+  lux_high_b_ = (float) high_b / 10.0f;
+  lux_low_max_ = low_max;
+  lux_high_min_ = high_min;
+  lux_high_max_ = high_max;
+  lux_low_valid_ = low_max != 0 && lux_low_k_ > 0.0f;
+  lux_high_valid_ = high_max != 0 && lux_high_k_ > 0.0f;
+  if (lux_low_valid_ || lux_high_valid_) {
+    ESP_LOGI(TAG, "Factory lux calibration: low %s k=%.3f b=%.1f max=%ld, high %s k=%.3f b=%.1f min=%ld max=%ld",
+             lux_low_valid_ ? "ok" : "invalid", lux_low_k_, lux_low_b_, (long) lux_low_max_,
+             lux_high_valid_ ? "ok" : "invalid", lux_high_k_, lux_high_b_, (long) lux_high_min_,
+             (long) lux_high_max_);
   } else {
-    ESP_LOGW(TAG, "No factory lux calibration — using raw OPT3001 values");
+    ESP_LOGW(TAG, "No factory lux calibration — using stock built-in defaults");
   }
 
   // Accelerometer corrections
@@ -345,11 +373,12 @@ void AqaraFP2Accel::dump_config() {
   ESP_LOGCONFIG(TAG, "  Calibration Y: %d", accel_corr_y_);
   ESP_LOGCONFIG(TAG, "  Calibration Z: %d", accel_corr_z_);
   ESP_LOGCONFIG(TAG, "  OPT3001 Light Sensor: %s", opt3001_initialized_ ? "YES" : "NO");
-  ESP_LOGCONFIG(TAG, "  Lux Calibration: %s", lux_calibration_loaded_ ? "factory NVS" : "uncalibrated");
-  if (lux_calibration_loaded_) {
-    ESP_LOGCONFIG(TAG, "    Low:  k=%.3f b=%.1f (<%d centilux)", lux_low_k_, lux_low_b_, lux_low_max_);
-    ESP_LOGCONFIG(TAG, "    High: k=%.3f b=%.1f (>%d centilux)", lux_high_k_, lux_high_b_, lux_low_max_);
-  }
+  ESP_LOGCONFIG(TAG, "  Lux Calibration: %s",
+                (lux_low_valid_ || lux_high_valid_) ? "factory NVS" : "stock built-in defaults");
+  if (lux_low_valid_)
+    ESP_LOGCONFIG(TAG, "    Low:  k=%.3f b=%.1f (raw <= %ld lux)", lux_low_k_, lux_low_b_, (long) lux_low_max_);
+  if (lux_high_valid_)
+    ESP_LOGCONFIG(TAG, "    High: k=%.3f b=%.1f (min %ld lux)", lux_high_k_, lux_high_b_, (long) lux_high_min_);
 
 }
 

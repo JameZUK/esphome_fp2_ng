@@ -68,9 +68,11 @@ fctry            0x01   0x02   0x00833000  0x00006000
 Selected partition: mcu_ota (offset=0x433000, size=0x400000)
 
 Radar firmware images:
-FW1 (Zone Detection)         0x000000  v1  55 files  727e2aad200b7adb...
-FW2 (Fall Detection)         0x0c0000  v1  55 files  a73c869a1d69f896...
-FW3 (Sleep/Vital Signs)      0x1a0000  v3  55 files  b9d488ce7b485e95...
+Image                            Offset  Files  DevID    SHA256 (first 16 hex)
+------------------------------------------------------------------------------
+FW1 (Zone Detection)         0x000000       1 0x0037   727e2aad200b7adb...
+FW2 (Fall Detection)         0x0c0000       1 0x0037   a73c869a1d69f896...
+FW3 (Sleep/Vital Signs)      0x1a0000       3 0x0037   b9d488ce7b485e95...
 
 Extracted radar blob: 2,424,849 bytes
 SHA256:               964d1fc24a78b1dcb1b8c18e3b4167ef475bb4b7cb87c68485909407ba31d2c2
@@ -103,6 +105,16 @@ Common error messages and what they mean:
 - **"expected MSTR magic at 0x... got ..."** — the `mcu_ota` partition exists
   but doesn't contain the expected radar firmware layout. May indicate a
   failed stock OTA or a very different firmware version.
+- **"does not end with the 'www.aqara.com' trailer"** — the data is truncated
+  (or was partly erased). Stock `mcu_ota` content always ends with the marker
+  plus a CRC32.
+- **"trailer CRC32 mismatch"** — the backup is corrupted. Re-dump, and compare
+  two reads as FLASHING.md describes.
+
+FW1/FW2 at 0x000000/0x0c0000 are the SBL containers (1 file each); their app
+containers (3 files: MSS, BSS, DSS) follow at 0x012000/0x0d2000. FW3 at
+0x1a0000 is an app container. "Files" is MSTR header word 1 and "DevID" is
+word 2. Older versions of this script printed these as "v1 / 55 files".
 
 ## `test_extract_radar_firmware.py`
 

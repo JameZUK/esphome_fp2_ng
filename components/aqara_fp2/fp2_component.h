@@ -7,6 +7,7 @@
 #include "esphome/components/sensor/sensor.h"
 #include "esphome/components/text_sensor/text_sensor.h"
 #include "esphome/components/uart/uart.h"
+#include "esphome/core/application.h"
 #include "esphome/core/component.h"
 #include "esphome/core/gpio.h"
 #include "esphome/core/preferences.h"
@@ -17,6 +18,9 @@
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <string>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 #include <vector>
 
 #include <esp_partition.h>
@@ -49,6 +53,7 @@ struct FP2Zone : public Component {
     this->zone_people_count_sensor = sensor;
   }
 
+  void set_card_name(const std::string &name) { this->card_name = name; }
   void set_posture_sensor(text_sensor::TextSensor *sensor) {
     this->posture_sensor = sensor;
   }
@@ -77,6 +82,7 @@ struct FP2Zone : public Component {
   esphome::text_sensor::TextSensor *map_sensor{nullptr};
   esphome::sensor::Sensor *zone_people_count_sensor{nullptr};
   esphome::text_sensor::TextSensor *posture_sensor{nullptr};
+  std::string card_name;  // presence entity's friendly name, for the Lovelace card
   GridMap grid;
   uint8_t sensitivity; // 1=Low, 2=Med, 3=High
 };
@@ -94,19 +100,21 @@ enum class DataType : uint8_t {
 };
 
 enum class OpCode : uint8_t {
-  // Device -> Host: Standard Response to Read (Values).
-  // Device -> Host: Reverse Read Request (SubID only, len=2).
-  RESPONSE = 0x01,
+  // Either direction: read request, payload is the SubID only (exactly 2
+  // bytes; stock RX at 0x400e7c80 rejects any other length). The radar sends
+  // these "reverse" reads to ask the ESP for DEVICE_DIRECTION etc.
+  READ_REQUEST = 0x01,
 
-  // Host -> Device: Write Attribute (Values).
+  // Host -> Device: Write Attribute (Values). The radar ACKs each one.
   WRITE = 0x02,
 
-  // Both: Acknowledge.
+  // Both: Acknowledge. Payload [SubID][0x00][status], same sequence number as
+  // the frame being acknowledged (stock send_ack 0x400de7f4).
   ACK = 0x03,
 
-  // Host -> Device: Standard Read Request (SubID only).
-  // Host -> Device: Reverse Read Response (Values, in response to 0x01 Query).
-  READ = 0x04,
+  // Either direction: read response, [SubID][dtype][value]. Echoes the
+  // sequence number of the request.
+  READ_RESPONSE = 0x04,
 
   // Device -> Host: Async Report.
   REPORT = 0x05,
@@ -120,7 +128,7 @@ enum class AttrId : uint16_t {
     DEBUG_LOG                       = 0x0201, // Radar MCU debug log (string, gated by debug_mode)
 
     // --- Detection Reports ---
-    MOTION_DETECT                   = 0x0103, // Global motion (even=active, odd=inactive)
+    MOTION_DETECT                   = 0x0103, // Global motion: {0,2,4,6,7} active, 1 = all gone
     PRESENCE_DETECT                 = 0x0104, // Global presence (0=empty, non-zero=occupied)
     DETECT_ZONE_MOTION              = 0x0115, // Zone motion event [zone_id, state]
     ZONE_PRESENCE                   = 0x0142, // Zone presence [zone_id, state]
@@ -148,7 +156,8 @@ enum class AttrId : uint16_t {
     INTERFERENCE_AUTO_ENABLE        = 0x0139, // Enable interference auto-detection (BOOL)
     EDGE_AUTO_SET                   = 0x0149, // Auto-detected edge grid (BLOB2)
     EDGE_AUTO_ENABLE                = 0x0150, // Enable edge auto-detection (BOOL)
-    DELETE_FALSE_TARGETS            = 0x0160, // Delete false targets
+    DELETE_FALSE_TARGETS            = 0x0160, // Delete one track: UINT8 target ID 0..9 (FW1 FUN_00014590)
+    RESET_ABSENT_STATUS             = 0x0113, // BOOL: force "room empty" (FW1 FUN_00029180)
 
     // --- Location Tracking ---
     LOCATION_REPORT_ENABLE          = 0x0112, // Enable target streaming (0/1)
@@ -183,7 +192,6 @@ enum class AttrId : uint16_t {
     // incorrect. The prior value 0x0306 for FALL_DETECTION_RESULT was fiction —
     // no MSS firmware emits 0x0306.
     FALL_DETECTION_RESULT           = 0x0121, // Fall detection event (uint8: 0=clear, 1=fall type A, 2=fall type B)
-    FALL_DETECTION_STATE            = 0x0122, // Fall detection state (stock ESP32 handler, radar doesn't send)
     FALL_SENSITIVITY                = 0x0123, // Fall detection sensitivity
     FALL_OVERTIME_PERIOD            = 0x0134, // Fall overtime period
     FALL_OVERTIME_DETECTION         = 0x0135, // Fall overtime config (handler at 0x400e11ac)
@@ -219,6 +227,7 @@ struct FP2Command {
   std::vector<uint8_t> data;
   uint32_t last_send_time;
   uint8_t retry_count;
+  uint8_t seq{0};  // sequence number of the last transmission
 };
 
 class FP2LocationSwitch : public switch_::Switch {
@@ -284,6 +293,15 @@ protected:
   FP2Component *parent_{nullptr};
 };
 
+class FP2ResetAbsenceButton : public button::Button {
+public:
+  void set_parent(FP2Component *parent) { parent_ = parent; }
+
+protected:
+  void press_action() override;
+  FP2Component *parent_{nullptr};
+};
+
 class FP2RadarOtaButton : public button::Button {
 public:
   void set_parent(FP2Component *parent) { parent_ = parent; }
@@ -338,6 +356,7 @@ public:
   // Configuration setters
   void set_debug_mode(bool val) { debug_mode_ = val; }
   void set_emulate_stock(bool val) { emulate_stock_ = val; }
+  void set_disable_extended_reports(bool val) { disable_extended_reports_ = val; }
   void set_radar_reset_pin(GPIOPin *pin) { reset_pin_ = pin; }
   void set_mounting_position(uint8_t pos) { mounting_position_ = pos; }
   void set_left_right_reverse(bool val) { left_right_reverse_ = val; }
@@ -403,7 +422,8 @@ public:
     operating_mode_select_ = sel;
     sel->set_parent(this);
   }
-  void set_operating_mode(const std::string &mode);
+  // Returns false if the change was refused.
+  bool set_operating_mode(const std::string &mode);
 
   void set_calibrate_edge_button(FP2CalibrateEdgeButton *btn) {
     calibrate_edge_button_ = btn;
@@ -437,6 +457,7 @@ public:
     reset_radar_button_ = btn;
     btn->set_parent(this);
   }
+  void set_reset_absence_button(FP2ResetAbsenceButton *btn) { btn->set_parent(this); }
   void set_reboot_sensor_button(FP2RebootSensorButton *btn) {
     reboot_sensor_button_ = btn;
     btn->set_parent(this);
@@ -446,7 +467,9 @@ public:
   void trigger_edge_calibration();
   void trigger_interference_calibration();
   void clear_edge_calibration();
+  GridMap default_edge_grid_() const;
   void trigger_delete_false_targets();
+  void trigger_reset_absence();
   void clear_interference_calibration();
   void trigger_radar_ota();
   void trigger_radar_fw_stage();
@@ -560,11 +583,12 @@ protected:
   // Internal logic
   void process_command_queue_();
   void send_next_command_();
+  void push_command_(FP2Command &&cmd);
   void handle_incoming_byte_(uint8_t byte);
   const char* get_mounting_position_string_();
   void handle_parsed_frame_(uint8_t type, AttrId attr_id,
                             const std::vector<uint8_t> &payload);
-  void handle_ack_(AttrId attr_id);
+  void handle_ack_(AttrId attr_id, const std::vector<uint8_t> &payload);
   void handle_report_(AttrId attr_id, const std::vector<uint8_t> &payload);
   void handle_location_tracking_report_(const std::vector<uint8_t> &payload);
   void update_zone_people_counts_(const std::vector<uint8_t> &payload, uint8_t count);
@@ -573,6 +597,9 @@ protected:
   void handle_response_(AttrId attr_id, const std::vector<uint8_t> &payload);
   void handle_reverse_read_request_(AttrId attr_id);
   void send_ack_(AttrId attr_id);
+  // Builds and writes one frame immediately (bypasses the command queue).
+  void write_frame_(OpCode op, uint8_t seq, const std::vector<uint8_t> &payload);
+  uint8_t next_tx_seq_{0};
 
   // Initialization
   void perform_reset_();
@@ -597,6 +624,7 @@ protected:
   bool init_done_{false};
   bool radar_ready_{false};  // Set when radar finishes booting (non-heartbeat frame received)
   bool debug_mode_{false};   // Verbose protocol logging
+  bool disable_extended_reports_{false};  // force 0x0157/0158/0162 FALSE (pre-2026-11 behaviour)
   bool emulate_stock_{false}; // Skip init WRITE burst — stock ESP sends no WRITEs at init, only forwards cloud ZCL writes
   bool global_presence_active_{false};
   uint32_t last_heartbeat_millis_{0};
@@ -648,7 +676,6 @@ protected:
   // Incrementing u8 counter sent as the value of WRITE 0x0203 on every
   // heartbeat while in sleep mode. Mirrors stock ESP32 behavior at
   // heartbeat_config_sync (fp2_aqara_fw1.bin @ 0x400decd4).
-  uint8_t zone_config_sync_counter_{0};
   ESPPreferenceObject operating_mode_pref_;
   bool operating_mode_published_{false};
   FP2CalibrateEdgeButton *calibrate_edge_button_{nullptr};
@@ -664,7 +691,12 @@ protected:
 
   // Telnet server state — TCP bridge for direct radar interaction.
   // See start_telnet_() / telnet_task_entry_() in the .cpp for details.
-  uint16_t telnet_port_{6666};
+  uint16_t telnet_port_{0};  // 0 = bridge disabled (default)
+  // Command lines received by the telnet task are handed to loop() through
+  // this queue, so every command runs on the main thread.
+  SemaphoreHandle_t telnet_cmd_mutex_{nullptr};
+  std::deque<std::string> telnet_cmd_queue_;
+  void telnet_drain_commands_();
   int telnet_listen_fd_{-1};
   int telnet_client_fd_{-1};
   volatile bool telnet_raw_mode_{false};
@@ -696,6 +728,7 @@ protected:
   text_sensor::TextSensor *radar_state_sensor_{nullptr};
   sensor::Sensor *radar_temperature_sensor_{nullptr};
   sensor::Sensor *people_count_sensor_{nullptr};
+  std::array<uint8_t, 10> track_zone_{};  // track ID -> zone ID from the latest 0x0117 frame (0 = none)
   text_sensor::TextSensor *radar_software_sensor_{nullptr};
   binary_sensor::BinarySensor *fall_detection_sensor_{nullptr};
   binary_sensor::BinarySensor *fall_overtime_sensor_{nullptr};
@@ -753,8 +786,8 @@ protected:
   void enqueue_command_(OpCode type, AttrId attr_id, uint16_t word_val);
   void enqueue_command_(OpCode type, AttrId attr_id, uint32_t dword_val);
   void enqueue_command_(OpCode type, AttrId attr_id, bool bool_val);
-  // Zero-payload READ request (wire opcode 0x01, named OpCode::RESPONSE
-  // in our enum due to historical naming — it's what stock sends to the
+  // Zero-payload READ request (wire opcode 0x01, OpCode::READ_REQUEST —
+  // it's what stock sends to the
   // radar as "give me the current value of SubID X"). Stock ESP uses this
   // as a "subscribe" pattern: lazy-read helpers FUN_400ded60/deda4/dedec
   // in fp2_aqara_fw1.bin fire READ 0x0102/0x0116/0x0128 when the cloud-
@@ -808,7 +841,36 @@ protected:
   void ota_send_current_block_();
   void ota_send_eot_();
   void ota_send_trigger_frame_();
+  // Validates the image in mcu_ota (MSTR header, `www.aqara.com` trailer at
+  // the end of the data, trailer CRC32 over everything before it) and returns
+  // the XMODEM transfer size, or 0 if there is no complete, intact image.
   uint32_t ota_detect_firmware_size_();
+  // True while any radar-firmware operation (staging, probe, transfer) runs.
+  // Everything else that touches the radar UART or reset line refuses then.
+  bool radar_update_busy_() const {
+    return fw_stage_task_running_ || ota_transfer_task_running_ || ota_state_ != OtaState::IDLE;
+  }
+  volatile bool ota_transfer_ok_{false};   // set by the transfer task on a confirmed EOT
+  uint32_t last_rx_byte_millis_{0};       // for the partial-frame timeout
+  uint32_t post_ota_reset_deadline_{0};    // after a good OTA: reset only if no heartbeat by then
+  // Per-radar-boot init bookkeeping (reset whenever the radar restarts).
+  bool reinit_done_{false};                // the 45 s re-init has run for this boot
+  bool first_temp_seen_{false};            // first 0x0128 of this boot (radar fully up)
+  uint32_t first_heartbeat_millis_{0};     // first heartbeat of this boot
+  bool awaiting_mode_restart_{false};      // WORK_MODE queued; ignore old-firmware heartbeats
+  bool boot_states_published_{false};      // "no occupancy" states published for this boot
+  // Radar watchdog: any valid frame counts as life.
+  uint32_t last_radar_frame_millis_{0};
+  uint8_t watchdog_resets_{0};             // consecutive resets without hearing back
+  void check_radar_watchdog_();
+  void pulse_radar_reset_();               // non-blocking 500 ms reset pulse
+  // App.feed_wdt() is only meaningful on the main loop task; the staging task
+  // isn't subscribed to the task watchdog and yields with delay() instead.
+  TaskHandle_t loop_task_handle_{nullptr};
+  void feed_wdt_if_loop_task_() {
+    if (xTaskGetCurrentTaskHandle() == loop_task_handle_) App.feed_wdt();
+  }
+  void reset_protocol_state_();            // forget init/queue state; re-init on next heartbeat
   bool ota_download_firmware_();
   static uint16_t xmodem_crc16_(const uint8_t *data, size_t len);
 

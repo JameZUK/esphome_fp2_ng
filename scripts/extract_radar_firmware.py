@@ -37,6 +37,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import struct
+import zlib
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -75,12 +76,48 @@ class Partition:
 
 @dataclass
 class MSTRImage:
-    """Metadata for a single TI MSTR container image."""
+    """Metadata for a single TI MSTR container image.
+
+    MSTR header: magic "MSTR", then word 1 = number of files in the container
+    and word 2 = device ID (0x37 on the FP2). Earlier versions of this script
+    misread word 1 as a "version" and word 2 as a file count.
+    """
     name: str
     offset: int         # offset within the radar firmware blob
-    version: int
     num_files: int
+    device_id: int
     sha256: str
+
+
+TRAILER_MARKER = b"www.aqara.com"
+
+
+def verify_trailer(blob: bytes) -> tuple[int, int]:
+    """Check the Aqara trailer at the end of the radar blob.
+
+    The blob ends with b"www.aqara.com" followed by the little-endian CRC32
+    (zlib) of every byte before the CRC. Returns (data_length, crc). Tolerates
+    a CRC whose top bytes are 0xFF (trim_trailing_ff would have removed them).
+    Raises ExtractError(exit_code=3) if the trailer is missing or wrong.
+    """
+    for missing in range(4):
+        data = blob + b"\xff" * missing
+        tail = data[-17:]
+        if len(data) >= 17 and tail[:13] == TRAILER_MARKER:
+            stored = struct.unpack("<I", tail[13:])[0]
+            computed = zlib.crc32(data[:-4]) & 0xFFFFFFFF
+            if stored != computed:
+                raise ExtractError(
+                    f"radar blob trailer CRC32 mismatch: stored 0x{stored:08x}, "
+                    f"computed 0x{computed:08x}. The backup is corrupted.",
+                    exit_code=3,
+                )
+            return len(data), stored
+    raise ExtractError(
+        "radar blob does not end with the 'www.aqara.com' trailer. "
+        "The mcu_ota content is truncated or not stock Aqara radar firmware.",
+        exit_code=3,
+    )
 
 
 class ExtractError(Exception):
@@ -214,8 +251,8 @@ def validate_mstr_images(blob: bytes, strict: bool = True) -> list[MSTRImage]:
                 )
             continue
 
-        version = struct.unpack("<I", blob[off + 4:off + 8])[0]
-        num_files = struct.unpack("<I", blob[off + 8:off + 12])[0]
+        num_files = struct.unpack("<I", blob[off + 4:off + 8])[0]
+        device_id = struct.unpack("<I", blob[off + 8:off + 12])[0]
         # Compute per-image SHA256 over the expected region
         # (until next image offset, or end of blob for FW3)
         if off == 0x1A0000:
@@ -225,8 +262,8 @@ def validate_mstr_images(blob: bytes, strict: bool = True) -> list[MSTRImage]:
                 nxt_off for _nxt_name, nxt_off, _ in EXPECTED_IMAGES if nxt_off > off
             )
         sha = hashlib.sha256(blob[off:img_end]).hexdigest()
-        images.append(MSTRImage(name=name, offset=off, version=version,
-                                num_files=num_files, sha256=sha))
+        images.append(MSTRImage(name=name, offset=off, num_files=num_files,
+                                device_id=device_id, sha256=sha))
 
     return images
 
@@ -269,6 +306,8 @@ def extract_radar_firmware(flash_path: Path) -> tuple[bytes, list[Partition], Pa
     raw_blob = data[mcu_ota.offset:mcu_ota.end]
     blob = trim_trailing_ff(raw_blob)
     images = validate_mstr_images(blob, strict=True)
+    full_len, _crc = verify_trailer(blob)
+    blob = blob + b"\xff" * (full_len - len(blob))  # restore any 0xFF CRC bytes
 
     return blob, partitions, mcu_ota, images
 
@@ -287,11 +326,11 @@ def format_partition_table(partitions: list[Partition]) -> str:
 
 
 def format_images(images: list[MSTRImage]) -> str:
-    rows = [f"{'Image':<28} {'Offset':>10} {'Version':>8} {'Files':>7} {'SHA256 (first 16 hex)':>24}"]
+    rows = [f"{'Image':<28} {'Offset':>10} {'Files':>6} {'DevID':>6} {'SHA256 (first 16 hex)':>24}"]
     rows.append("-" * len(rows[0]))
     for img in images:
         rows.append(
-            f"{img.name:<28} 0x{img.offset:06x}  {img.version:>8}  {img.num_files:>7}   {img.sha256[:16]}..."
+            f"{img.name:<28} 0x{img.offset:06x}  {img.num_files:>6} 0x{img.device_id:04x}   {img.sha256[:16]}..."
         )
     return "\n".join(rows)
 

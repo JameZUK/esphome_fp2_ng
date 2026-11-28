@@ -1,6 +1,6 @@
 import esphome.codegen as cg
 import esphome.config_validation as cv
-from esphome.components import sensor
+from esphome.components import esp32, sensor
 from esphome.const import (
     CONF_ID,
     DEVICE_CLASS_ILLUMINANCE,
@@ -37,6 +37,13 @@ CONFIG_SCHEMA = cv.Schema(
 async def to_code(config):
     var = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(var, config)
+
+    # ESPHome 2026.x leaves esp_driver_i2c out of the build unless a component
+    # asks for it (DEFAULT_EXCLUDED_IDF_COMPONENTS). This component drives the
+    # I2C bus itself through driver/i2c_master.h, so request it. Older ESPHome
+    # releases have no such helper and always build the driver.
+    if hasattr(esp32, "include_builtin_idf_component"):
+        esp32.include_builtin_idf_component("esp_driver_i2c")
 
     # Set update interval in milliseconds
     cg.add(var.set_update_interval(config[CONF_UPDATE_INTERVAL].total_milliseconds))
