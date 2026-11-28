@@ -3,7 +3,7 @@
 
 Used to hand a private file (such as the fctry partition from a flash backup)
 to the FP2 over the LAN without leaving a general file server running. See
-"Restoring factory data" in FLASHING.md.
+docs/factory-data.md.
 
 usage: serve_once.py BIND_IP PORT CLIENT_IP URL_PATH FILE TIMEOUT_S
 

@@ -1,0 +1,171 @@
+# Troubleshooting
+
+Symptoms, likely causes and fixes, grouped by area, then the known limitations
+and open issues. Every option is described in [configuration.md](configuration.md).
+
+## Presence and tracking
+
+### Nobody is tracked, or presence never turns on
+- **`edge_grid` is all `X`.** Edge cells are *excluded*, so an all-`X` grid
+  hides the whole room. Remove `edge_grid` (the default is empty) or mark only
+  areas to ignore, such as space beyond a wall. If the grid was saved from the
+  card, press **Clear Room Boundaries**, or clear the Excluded layer in the
+  map editor and save.
+- **The sensor faces down.** Add `orientation_sensor` to your YAML. On a wall
+  it should read `SIDE`; `DOWN` confuses the radar's geometry. Remount it.
+- **Wrong `mounting_position`.** The radar's valid area and the zone columns
+  depend on it. Set `left_corner` (default), `right_corner` or `wall` to match
+  the mount.
+- **The radar hasn't finished starting.** Radar State should reach `Ready` or
+  `Presence`. After a flash or OTA, presence reports can take 2–5 minutes;
+  a power cycle can be faster.
+
+### Presence stays on in an empty room
+- **Something moves** (fan, curtain, plant). With the room empty, press
+  **Calibrate Interference**, or paint interference cells in the map editor.
+- **Targets beyond a wall or window.** Mark those cells as excluded.
+- **A ghost target.** Press **Delete False Targets**, or **Reset Absence** to
+  force the radar's presence state to empty.
+- **Sensitivity too high.** Lower `presence_sensitivity` for the room or zone.
+
+### People are missing from the card's map
+- **Report Targets is off.** Tap the card's live tracking button (crosshair), or set
+  `auto_tracking: true`. The switch only affects the map; presence and counts
+  work either way.
+- **Fall Detection mode** turns the radar's target stream off. Use **Fall +
+  Positioning** to keep targets.
+
+## Zones and people counts
+
+### A zone count is wrong or stays at 0
+- **How counts work.** The total comes from the radar's live count. Zone
+  counts come from the zone the radar puts each tracked person in. Both go to
+  0 when presence goes off. People outside every zone count only in the total.
+- **Fall Detection mode** sends no target records, so zone counts don't
+  update. Use Fall + Positioning.
+- **Excluded cells.** Nobody is tracked there, so nobody is counted there.
+
+### Zones or people are in the wrong place
+- **Wrong `mounting_position`** (see above).
+- **The map is mirrored left to right.** Set `left_right_reverse: true`.
+- **Zones from a config made before 2026-11-28.** Grids were then placed as
+  for a right corner on every mount. On `left_corner` and `wall` mounts, check
+  your zones on the card and redraw them.
+
+### Map edits from the card disappeared
+Changing a grid (or a zone's sensitivity) in YAML discards the saved copy of
+that grid at the next boot, so the newer edit wins. **Reset to YAML** in the
+editor forgets every saved grid.
+
+## Sleep Monitoring
+
+### No heart rate or breathing
+1. Check that **Operating Mode** reads `Sleep Monitoring` and **Radar State**
+   reads `Ready` or `Sleep`.
+2. Set `emulate_stock: true` and install again. Vitals were confirmed working
+   with it (see the open issue below).
+3. Switch to Zone Detection, wait about 15 s, then to Sleep Monitoring, and
+   wait another 15 s.
+4. **Walk to the bed and climb in with clear motion.** The radar only starts
+   tracking someone moving at 0.1 m/s or more. A person already lying still
+   is never picked up.
+5. Lie still once in place. The track survives about 63 s of stillness, or
+   about 10.5 minutes once the radar has marked it as sleeping.
+
+Vitals start 6–12 s after the radar picks you up; heart-rate deviation
+follows after two readings. The bed must lie within the radar's tracking box:
+2 m either side of the sensor and up to 3 m out.
+
+If the logs show `Vitals 0x0159:` lines, the sensor side works; check the
+Home Assistant connection. If there are none for 60 s, the radar hasn't picked
+you up: get out, walk away, wait 15 s and climb in again with motion.
+
+### Sleep sensors clear a minute after leaving the bed
+By design. The radar goes silent when the bed empties, so the component clears
+presence, sleep state and vitals after 60 s without a signal.
+
+## Radar
+
+### Radar State shows `No response` or `Lost`
+The radar watchdog runs in every mode. If the radar is silent for 60 s, the
+component resets it (`No response`). After three resets it reports `Lost` and
+retries every 10 minutes.
+- Without `radar_reset_pin: GPIO13` it can't reset the radar and only reports
+  `Lost`. Add the pin.
+- The watchdog pauses while the telnet bridge is in raw mode.
+- If it stays `Lost`, power-cycle the sensor. Only if that fails, see
+  [radar-ota.md](radar-ota.md).
+
+### Operating Mode doesn't match what the radar does
+The mode is saved on both the ESP32 and the radar, and they can disagree (for
+example after a spell on stock firmware). Select another mode, then the one
+you want.
+
+### Presence or motion stopped reporting after an update
+Set `disable_extended_reports: true`. It sends the posture and people-count
+report switches as off, as older versions did.
+
+### Fall Detected stays on
+Only the radar's own "clear" ends a fall alarm, as in stock. Presence going
+off doesn't: someone lying still after a fall can drop out of presence.
+
+## Light sensor and accelerometer
+
+### Ambient Light spikes right after boot, or reads high in the dark
+The status LED shares the front window with the light sensor. ESPHome's
+status LED blinks while the device connects, and a lit LED raises the reading.
+The stock firmware pauses lux sampling while the LED is on; this component
+doesn't yet. Ignore readings from the first minute after boot, and keep the
+Status LED off when you need clean readings.
+
+### Lux uses `stock built-in defaults`, or `Calibration X/Y/Z: 0`
+The factory calibration didn't load. See [factory-data.md](factory-data.md).
+
+## Card
+
+| Symptom | Cause and fix |
+|---------|---------------|
+| No zones or boundaries, with a banner about `get_map_config` | The `get_map_config` API action is missing. Add it ([install.md](install.md#5-write-a-first-config)). |
+| The editor can't save | The `set_map_config` action is missing. Add it; until then, use **YAML** to copy grids into your config. |
+| The card can't find the device or its actions | Set `service_prefix` or `entities` ([dashboard.md](dashboard.md)). |
+| A zone never highlights | The card matches zone entities by their YAML names. An entity renamed in Home Assistant may not match. |
+
+## Flashing and updates
+
+- **Doesn't boot after a flash:** [recovery](install.md#recovery-from-a-bricked-device).
+- **`fctry` missing or erased:** [factory-data.md](factory-data.md).
+- **`mcu_ota` erased** (only the radar repair tool needs it): [radar-ota.md](radar-ota.md).
+
+## Known limitations and open issues
+
+Open items need a device test before the behaviour changes.
+
+- **Fall-mode zones may be 10 rows off (open).** The fall firmware (FW2)
+  adds 5 m to each target's forward distance before its zone and blind-zone
+  checks, so zones and `falldown_blind_zone` are probably 10 rows out in both
+  fall modes. Found in the firmware code; not yet tested on a device.
+- **FW3's sleep in/out flag (0x0171) may be inverted (open).** It probably
+  means "out" when 1. The component treats 1 as occupied.
+- **The radar OTA trigger differs from stock (open).** Stock repeats the
+  trigger, waits for its ACK, then pulses reset; the component sends it once.
+  Radar OTA is experimental, a repair tool only ([radar-ota.md](radar-ota.md)).
+- **`emulate_stock` rests on a wrong premise (open).** It skips the init burst
+  in Sleep Monitoring on the premise that the stock firmware sends none. Stock
+  does send one, once per ESP32 boot. Sleep Monitoring needs a re-test without
+  the flag.
+- **`fall_overtime` is deprecated:** it never triggers. `fall_overtime_period`
+  has no effect: the radar rejects it, and a warning is logged.
+- **Radar temperature updates only at boot in Sleep Monitoring.** FW3 sends
+  temperature only when asked, and the component asks during init.
+- **Sleep Monitoring clears the zone sensors.** Zone presence, motion, counts
+  and posture, global motion, the people count, walking distance and the
+  target list are cleared when the mode starts, because FW3 doesn't send them.
+- **Sleep state** is `awake`, `light` or `deep`. There is no REM stage.
+- **Heart-rate deviation** is the standard deviation of the last 10
+  heart-rate readings (about 60 s). It is a rough guide, not clinical HRV.
+- **Falls** trigger only on a fast fall from upright. Lying down calmly
+  doesn't.
+- **Posture** shows only when a zone `posture` entity is configured. The
+  labels (standing, sitting, lying) are not yet verified against the radar
+  firmware.
+- **Lux sampling** isn't paused while the status LED is on (see above).

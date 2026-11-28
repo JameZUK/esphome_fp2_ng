@@ -3,7 +3,7 @@
  *
  * Live radar map with zones, room boundaries, interference and entrance
  * areas, moving people with trails, and an editor that saves the map to the
- * sensor (needs the `set_map_config` API action, see README).
+ * sensor (needs the `set_map_config` API action, see docs/dashboard.md).
  *
  * Config:
  *   type: custom:aqara-fp2-card
@@ -65,6 +65,8 @@ const ROLES = {
   fall: ["binary_sensor", ["fall_detected"]],
   calibrate_edge: ["button", ["calibrate_room_boundaries"]],
   calibrate_interference: ["button", ["calibrate_interference"]],
+  clear_edge: ["button", ["clear_room_boundaries"]],
+  clear_interference: ["button", ["clear_interference"]],
 };
 
 // ---------- DOM helpers ----------
@@ -267,6 +269,8 @@ class AqaraFP2Card extends HTMLElement {
   }
 
   disconnectedCallback() {
+    clearTimeout(this._refetchSoon);
+    clearTimeout(this._refetchLate);
     if (this._pending) clearTimeout(this._pending);
     this._pending = null;
     if (this._autoTracked) this._setTracking(false, true);
@@ -365,13 +369,14 @@ class AqaraFP2Card extends HTMLElement {
   }
 
   async _fetchMap() {
-    if (this._fetching) return;
+    if (this._fetching || this._edit) return;
     const r = this._resolve();
     if (!this._hasService("get_map_config")) {
       this._mapError = "missing_get";
       return;
     }
     this._fetching = true;
+    this._lastFetch = Date.now();
     try {
       const res = await this._hass.callService("esphome", `${r.servicePrefix}_get_map_config`, {}, undefined, false, true);
       this._mapConfig = res?.response || {};
@@ -460,10 +465,34 @@ class AqaraFP2Card extends HTMLElement {
     this._lastUpdate = Date.now();
     if (!this._hass) return;
     if (!this._built || force) this._build();
-    if (!this._mapConfig && !this._mapError && !this._fetching) this._fetchMap();
+    this._maybeRefetchMap();
     this._renderStatic();
     this._renderTargets();
     this._renderPanels();
+  }
+
+  // Fetch the map on first load, retry after an error, and refresh it when a
+  // room-setup button is pressed (Clear lands at once, Auto-detect after about
+  // a minute) and every 2 minutes, so changes made outside the card show up.
+  _maybeRefetchMap() {
+    if (this._fetching || this._edit) return;
+    const now = Date.now();
+    const since = now - (this._lastFetch || 0);
+    if (!this._mapConfig) {
+      const retry = this._mapError === "fetch_failed" ? since > 30000 : this._mapError === "missing_get" ? this._hasService("get_map_config") : true;
+      if (retry) this._fetchMap();
+      return;
+    }
+    const r = this._resolve();
+    const sig = ["calibrate_edge", "calibrate_interference", "clear_edge", "clear_interference"].map((k) => this._state(r.roles[k])?.state).join("|");
+    if (this._setupSig !== undefined && sig !== this._setupSig) {
+      clearTimeout(this._refetchSoon);
+      clearTimeout(this._refetchLate);
+      this._refetchSoon = setTimeout(() => this._fetchMap(), 3000);
+      this._refetchLate = setTimeout(() => this._fetchMap(), 75000);
+    }
+    this._setupSig = sig;
+    if (since > 120000) this._fetchMap();
   }
 
   _build() {
@@ -772,7 +801,9 @@ class AqaraFP2Card extends HTMLElement {
     this._panelSig = sig;
 
     this._els.title.textContent = this._config.title || r.device?.name_by_user || r.device?.name || "Aqara FP2";
-    const radarIssue = radar && !["Ready", "ready", "unknown"].includes(radar) ? `Radar: ${radar}` : "";
+    // Ready / Presence / Sleep are normal; anything else (Booting, Init sent,
+    // Re-init, No response, Lost) is worth showing.
+    const radarIssue = radar && !["Ready", "Presence", "Sleep", "unknown"].includes(radar) ? `Radar: ${radar}` : "";
     this._els.subtitle.textContent = radarIssue;
     this._els.subtitle.hidden = !radarIssue;
 
@@ -809,7 +840,7 @@ class AqaraFP2Card extends HTMLElement {
     // banner
     const banner = [];
     if (this._mapError === "missing_get")
-      banner.push(h("div", {}, "The sensor has no ", h("code", { text: "get_map_config" }), " action, so zones and boundaries can't be shown. Add it to the device YAML (see the README)."));
+      banner.push(h("div", {}, "The sensor has no ", h("code", { text: "get_map_config" }), " action, so zones and boundaries can't be shown. Add it to the device YAML (see docs/dashboard.md in the esphome_fp2_ng repo)."));
     if (report && !live && !this._config.auto_tracking) banner.push(h("div", {}, "Live tracking is off. Tap ", icon("mdi:crosshairs-gps"), " to see people on the map."));
     this._els.banner.hidden = !banner.length;
     this._els.banner.replaceChildren(...banner);
@@ -959,7 +990,7 @@ class AqaraFP2Card extends HTMLElement {
     if (e.error) children.push(h("div", { class: "error", text: e.error }));
     if (!canSave)
       children.push(h("div", { class: "warn" }, "To save from here, add the ", h("code", { text: "set_map_config" }),
-        " action to the device YAML (see the README). Until then, use YAML to copy the grid into your config."));
+        " action to the device YAML (see docs/dashboard.md in the esphome_fp2_ng repo). Until then, use YAML to copy the grid into your config."));
 
     const footer = [];
     if (e.confirmReset) {
@@ -1323,7 +1354,7 @@ if (!customElements.get("aqara-fp2-card")) {
     name: "Aqara FP2",
     description: "Live radar map of an Aqara FP2 (esphome_fp2_ng) with zones, people and a map editor",
     preview: false,
-    documentationURL: "https://github.com/JameZUK/esphome_fp2_ng#3-lovelace-card-optional",
+    documentationURL: "https://github.com/JameZUK/esphome_fp2_ng/blob/main/docs/dashboard.md",
   });
   console.info(`%c AQARA-FP2-CARD %c ${CARD_VERSION} `, "background:#4f8ef7;color:#fff;border-radius:3px 0 0 3px", "background:#444;color:#fff;border-radius:0 3px 3px 0");
 }

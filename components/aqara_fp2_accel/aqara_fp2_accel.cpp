@@ -174,7 +174,7 @@ void AqaraFP2Accel::load_factory_calibration_() {
   esp_err_t err = nvs_flash_init_partition("fctry");
   if (err != ESP_OK) {
     ESP_LOGW(TAG, "Factory NVS partition not available (%s) — using stock built-in lux defaults. "
-             "Is fctry in the partition table, and was it erased? See FLASHING.md", esp_err_to_name(err));
+             "Is fctry in the partition table, and was it erased? See docs/factory-data.md", esp_err_to_name(err));
     return;
   }
 

@@ -1,0 +1,220 @@
+# Development
+
+How the repository is laid out, how to build and test it, and how to add
+support for a radar attribute. It is for contributors to the component, the
+card or the scripts.
+
+## Repository layout
+
+```
+esphome_fp2_ng/
+├── components/
+│   ├── aqara_fp2/
+│   │   ├── __init__.py          # YAML schema and code generation
+│   │   ├── fp2_component.h      # AttrId / OpCode enums, FP2Component class
+│   │   ├── fp2_component.cpp    # UART protocol, init, report handlers, map API,
+│   │   │                        # radar OTA, telnet bridge
+│   │   └── partitions_fp2.csv   # 16 MB partition table (keeps mcu_ota and fctry)
+│   └── aqara_fp2_accel/
+│       ├── __init__.py          # accelerometer and light sensor schema
+│       ├── aqara_fp2_accel.h
+│       └── aqara_fp2_accel.cpp  # da218B and OPT3001 driver, orientation, lux calibration
+├── card.js                      # Lovelace card (HACS frontend plugin, see hacs.json)
+├── fp2-card-test.html           # card test page with a fake Home Assistant and sensor
+├── example_config.yaml          # reference ESPHome configuration
+├── examples/fp2-dashboard.yaml  # example sections dashboard
+├── backup/                      # radar_firmware.bin and a sanitised stock flash image
+├── scripts/                     # firmware extraction, sanitising, serve-once, tests
+├── docs/, images/               # documentation (index in README.md), photos
+└── pyproject.toml, uv.lock      # pinned ESPHome for local builds (Python 3.11)
+```
+
+## Building
+
+The component needs the 16 MB flash layout (`flash_size: 16MB`,
+`partitions: partitions_fp2.csv`); see [install.md](install.md). It builds
+on ESPHome 2025.12.4 (the lockfile) and 2026.11.1.
+
+### Locally
+
+Point your config at the checkout:
+
+```yaml
+external_components:
+  - source:
+      type: local
+      path: /path/to/esphome_fp2_ng/components
+```
+
+Then `esphome compile your_config.yaml` and `esphome upload your_config.yaml`.
+To use the pinned ESPHome, run `uv sync` once and prefix the commands with
+`uv run`.
+
+### From GitHub
+
+Replace `@main` with a branch or tag to test it:
+
+```yaml
+external_components:
+  - source: github://JameZUK/esphome_fp2_ng@main
+    refresh: 120s
+    components: [ aqara_fp2, aqara_fp2_accel ]
+```
+
+## Adding a radar attribute
+
+First check that the radar really handles the SubID, in every image that
+matters ([protocol.md](protocol.md), [firmware.md](firmware.md)). The radar
+ACKs some unsupported SubIDs with status 0 (0x0134, for example), so an ACK
+proves nothing. Use the data type stock uses: 0x0169 sent as BLOB2 instead of
+UINT32 made the radar store garbage.
+
+### 1. Define the attribute ID
+
+In `fp2_component.h`, add it to the `AttrId` enum:
+
+```cpp
+enum class AttrId : uint16_t {
+    // ...
+    NEW_ATTRIBUTE = 0x0XXX,
+};
+```
+
+### 2. Handle it in the report switch
+
+In `fp2_component.cpp`, add a case to `handle_report_()`:
+
+```cpp
+case AttrId::NEW_ATTRIBUTE:
+    if (payload.size() == expected_size && payload[2] == expected_type) {
+        // parse, then publish if a sensor is configured
+    }
+    break;  // always break unconditionally, after the if block
+```
+
+A `break` inside the `if` falls through when the size check fails.
+
+### 3. Add a sensor (if it goes to Home Assistant)
+
+In `fp2_component.h`:
+
+```cpp
+sensor::Sensor *new_sensor_{nullptr};
+void set_new_sensor(sensor::Sensor *sensor) { new_sensor_ = sensor; }
+```
+
+In `__init__.py`:
+
+```python
+CONF_NEW_SENSOR = "new_sensor"
+
+# in CONFIG_SCHEMA
+cv.Optional(CONF_NEW_SENSOR): sensor.sensor_schema(
+    accuracy_decimals=0,
+    state_class=STATE_CLASS_MEASUREMENT,
+),
+
+# in SENSOR_MAP (ZONE_SENSOR_MAP for per-zone entities)
+CONF_NEW_SENSOR: (sensor.new_sensor, "set_new_sensor"),
+```
+
+### 4. Send it during init (if it is a setting)
+
+In `check_initialization_()`, inside the block that `emulate_stock` skips in
+Sleep Monitoring:
+
+```cpp
+enqueue_command_(OpCode::WRITE, AttrId::NEW_ATTRIBUTE, (uint8_t) value);
+```
+
+Then document the SubID in [protocol.md](protocol.md) and the change in
+[changelog.md](changelog.md).
+
+## Implementation patterns
+
+- **Null-check before publishing.** Every sensor is optional:
+
+  ```cpp
+  if (some_sensor_ != nullptr) some_sensor_->publish_state(value);
+  ```
+
+- **Command queue.** Use the typed overloads; the queue is bounded, and each
+  WRITE waits for its ACK (500 ms timeout, 3 attempts). ACKs and
+  READ_RESPONSEs are sent at once, outside the queue.
+
+  ```cpp
+  enqueue_command_(OpCode::WRITE, attr_id, (uint8_t) val);   // UINT8
+  enqueue_command_(OpCode::WRITE, attr_id, (uint16_t) val);  // UINT16
+  enqueue_command_(OpCode::WRITE, attr_id, (uint32_t) val);  // UINT32
+  enqueue_command_(OpCode::WRITE, attr_id, true);            // BOOL
+  enqueue_command_blob2_(attr_id, blob_data);                // BLOB2
+  enqueue_read_(attr_id);                                    // READ_REQUEST
+  ```
+
+- **Clearing a sensor:** publish an explicit value (`"none"`, an empty target
+  frame). `set_has_state(false)` never reaches Home Assistant.
+- **Threads:** publish only from the ESPHome main loop. The accelerometer
+  task, the radar OTA transfer and staging run as FreeRTOS tasks and hand
+  data over under a mutex.
+- **Grid bitmaps:** 20 rows × 16 columns of 0.5 m cells, 2 bytes per row,
+  big-endian, bit 15 = column 0 (geometry in [protocol.md](protocol.md)):
+
+  ```cpp
+  uint16_t row_val = (grid[row * 2] << 8) | grid[row * 2 + 1];
+  bool active = (row_val & (1 << (15 - col))) != 0;   // col 0–15, row 0–19
+  ```
+
+## I2C bus sharing
+
+The da218B accelerometer (0x27) and the OPT3001 (0x44) share the I2C bus on
+GPIO32/33. One FreeRTOS task (`accel_task_`) reads both, with a 5 ms
+`vTaskDelay` between them, and reads the OPT3001 every 10th cycle (about
+1 s). On `ESP_ERR_INVALID_STATE` or `ESP_ERR_TIMEOUT` it resets the bus with
+`i2c_master_bus_reset()`. Lux is cached under a mutex and published from the
+main loop.
+
+The ESP-IDF 5.5+ `i2c_master` API gives each device its own
+`i2c_master_dev_handle_t` on a shared `i2c_master_bus_handle_t`. Use
+`i2c_master_transmit_receive()` for register reads; `i2c_master_receive()`
+skips the register-address write.
+
+## Testing the card
+
+`fp2-card-test.html` runs `card.js` without Home Assistant. It stubs the HA
+elements the card uses and fakes the sensor: its entities, two people
+walking about, and the `get_map_config` / `set_map_config` actions. Serve the
+repository root and open the page:
+
+```bash
+python3 -m http.server 8799 --bind 127.0.0.1   # any free port
+# then open http://localhost:8799/fp2-card-test.html
+```
+
+Buttons switch theme, width and mode, pause the people, and turn
+`set_map_config` on and off. Fonts and icons load from the internet when
+available; offline, icons show as circles.
+
+## Scripts and tests
+
+The scripts are described in [scripts/README.md](../scripts/README.md). Run
+all 44 tests (the real-backup ones skip without a private full-flash backup):
+
+```bash
+python3 -m unittest discover -s scripts -p 'test_*.py'
+```
+
+## Ideas and open work
+
+Behaviour that needs a device test first is listed in
+[firmware.md](firmware.md#open-questions). Other ideas:
+
+- **Radar OTA:** match stock's trigger handshake (wait for the 0x0127 ACK,
+  pulse reset) and find why transfers are slow.
+- **Fall modes:** apply FW2's 5 m row offset to zones, blind zone and card.
+- **Sleep Monitoring:** re-test without `emulate_stock`; flip 0x0171 if it
+  proves inverted.
+- **Light sensor:** pause lux sampling while the status LED is lit.
+- **Accelerometer:** `calculate_calibration()` is never called; the factory
+  corrections from `fctry` are used instead.
+- **Radar reset:** the 0x0124 soft reset could replace the GPIO reset.
+- **Thermograph:** 0x0138 / 0x0141 heat-map reports are not decoded.

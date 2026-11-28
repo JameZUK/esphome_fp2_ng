@@ -1,0 +1,600 @@
+# UART protocol
+
+The protocol between the FP2's ESP32 and its TI IWR6843AOP radar: framing,
+opcodes, data types, startup and every known SubID. It is for anyone changing
+the component or checking a claim against the firmware.
+
+Status labels: CONFIRMED (read in the firmware or seen on a device), LIKELY,
+UNVERIFIED, OPEN (needs a device test). FW1/FW2/FW3 addresses are real load
+addresses in the `fw1_mode3_mss`, `fw2_mode8_mss` and `fw3_mode9_mss` Ghidra
+programs ([radar-address-map.md](radar-address-map.md) converts older ones);
+`0x400…` and `0x3f…` addresses are in the stock ESP32 app
+([reverse-engineering.md](reverse-engineering.md)).
+
+## Link
+
+ESP32 TX is GPIO19, RX is GPIO18, and GPIO13 drives the radar's NRESET
+(active low). The component runs at 890,000 baud; stock sets UART2 to 921,600
+(`0x400e77c0`). Both work. The protocol is Aqara's own, not TI's TLV demo
+format, and either side can send at any time. Board details are in
+[hardware.md](hardware.md).
+
+## Frame format
+
+```
+byte   0     1      2      3    4       5      6      7       8 … 7+N   8+N    9+N
+field  Sync  Ver_H  Ver_L  Seq  OpCode  Len_H  Len_L  HCheck  Payload   CRC_L  CRC_H
+       0x55  0x00   0x01
+```
+
+| Field | Bytes | Meaning |
+|-------|-------|---------|
+| Sync, Version | 1, 2 | `0x55`, then `0x0001` |
+| Seq | 1 | Sender's rolling counter, 0–255 (see [Sequence numbers](#sequence-numbers)) |
+| OpCode | 1 | See [Opcodes](#opcodes) |
+| Length | 2 | Payload length N, big-endian |
+| HCheck | 1 | `~(sum(frame[0:7]) - 1) & 0xFF` |
+| Payload | N | `[SubID][DataType][Value]`, or `[SubID]` alone in a read request |
+| CRC | 2 | CRC-16/MODBUS (poly 0xA001 reflected, init 0xFFFF) over bytes 0 … 7+N, low byte first |
+
+```
+header                   payload      CRC     (examples)
+55 00 01 05 02 00 04 9F  01 22 00 01  B2 2C   ESP WRITE   0x0122 = UINT8 1
+55 00 01 2A 05 00 04 77  01 04 00 01  AA 27   radar REPORT 0x0104 = UINT8 1
+55 00 01 2A 03 00 04 79  01 04 00 00  82 0C   ESP ACK of that report, status 0
+55 00 01 07 01 00 02 A0  01 43        94 70   radar READ_REQUEST 0x0143
+55 00 01 07 04 00 04 9B  01 43 00 03  0A B9   ESP READ_RESPONSE 0x0143 = 3 (SIDE)
+```
+
+The component's parser resyncs on the next `0x55` after a bad version and
+drops a partial frame after 50 ms of silence.
+
+### Sequence numbers
+
+Each side counts its own WRITE, READ_REQUEST and REPORT frames. The ESP
+echoes the received frame's seq in its ACK and READ_RESPONSE (stock `send_ack`
+`0x400de7f4`, frame builder `0x400e7e20`; the component does the same). The
+radar does **not** echo the ESP's seq in its ACKs (CONFIRMED on a device), so
+match ACKs by SubID, as the component does.
+
+## Opcodes
+
+| Value | Name | Sent by | Payload | Stock handler |
+|-------|------|---------|---------|---------------|
+| 0x01 | READ_REQUEST | both | `[SubID]`, exactly 2 bytes; stock RX (`0x400e7c80`) rejects other lengths | `0x400de904` |
+| 0x02 | WRITE | ESP | `[SubID][Type][Value]` | `0x400de8f0` |
+| 0x03 | ACK | both | `[SubID][0x00][status]` | `0x400e1390` |
+| 0x04 | READ_RESPONSE | both | `[SubID][Type][Value]` | `0x400de8dc` |
+| 0x05 | REPORT | radar | `[SubID][Type][Value]` | `0x400de8c8` |
+
+Stock's opcode table is at DROM `0x3f40a6cc`. Only WRITE and REPORT expect an
+ACK. Some data arrives as a READ_RESPONSE (the learned 0x0109 grid, 0x0111
+after 0x0163); the component treats a READ_RESPONSE with data as a REPORT.
+
+## ACKs
+
+- Payload `[SubID H][SubID L][0x00][status]`, 4 bytes. The radar's decoder
+  rejects anything shorter.
+- **Status 0 means "received", not "applied".** The radar sets status 1 only
+  when its handler returns non-zero: a rejected 0x0111, a zone ID above 30, a
+  flash error. An unknown SubID still gets status 0 (FW1 write dispatcher
+  `0x97c0`, `0x28f44`).
+- Stock's dispatcher (`0x400de81c`) ACKs status 1 on a data-type mismatch
+  with its registration table; its handlers ACK status 0 themselves.
+- The ESP ACKs every REPORT except the 0x0102 heartbeat, in every mode.
+- No protocol-level retries: stock only spaces WRITEs ≥ 50 ms apart
+  (`0x400e76c0`, timer `0x400e7544`), and the radar's TX path (FW1 `0x19638`)
+  doesn't retry.
+- Component policy: one WRITE in flight, 500 ms ACK timeout, 3 attempts. ACKs
+  and READ_RESPONSEs are sent at once, outside the queue.
+
+## Payload and data types
+
+| Value | Type | Value bytes | Notes |
+|-------|------|-------------|-------|
+| 0x00 | UINT8 | 1 | |
+| 0x01 | UINT16 | 2 | big-endian |
+| 0x02 | UINT32 | 4 | big-endian |
+| 0x03 | VOID | 0 | The radar's decoders reject it (`data_type %x false`). Unused. |
+| 0x04 | BOOL | 1 | 0 or 1 |
+| 0x05 | STRING | 2 + N | `[Len_H][Len_L][chars]` (stock marshaller `0x400e7ad0`) |
+| 0x06 | BLOB2 | 2 + N | `[Len_H][Len_L][bytes]` |
+
+The SubID is 2 bytes, big-endian. Stock's registration table also uses type 7
+for "any". Send each SubID with
+the type in the tables below. The radar tolerates some substitutes (UINT8 for
+BOOL on 0x0172/0x0173) but not all: 0x0169 sent as BLOB2 made FW3 store a
+garbage zone size.
+
+**BLOB2 byte order.** BLOB2 content has no single rule; each SubID defines its
+layout. Every multi-byte field checked so far is big-endian: 0x0117 (FW1
+`0x12ff4`) and 0x0155 (FW1 `0x156cc`; stock `radar_people_counting`
+`0x400e04c4` reads it big-endian). 0x0159 holds only single bytes (stock
+`0x400e47c4` copies its 12 bytes raw).
+
+## Reverse reads
+
+The radar sends READ_REQUESTs to ask the ESP for accelerometer data. The ESP
+answers with a READ_RESPONSE that echoes the seq.
+
+| SubID | Radar asks for | Reply |
+|-------|----------------|-------|
+| 0x0143 DEVICE_DIRECTION | Orientation | UINT8, values below (stock `0x400e5318`) |
+| 0x0120 ANGLE_SENSOR_DATA | Tilt angle | Stock sends UINT16 (`0x400e5388`), the component UINT8. FW1 (`0x21dc4`) reads the low halfword, so both work below 256. |
+
+At boot (FW1 `0xa500`) the radar asks once for 0x0120 and once for 0x0143,
+then starts. It asks for 0x0143 again every 240 frames (450 in FW3). It never
+asks for 0x0120 again, so tilt compensation stays 0 if that first read goes
+unanswered (CONFIRMED).
+
+Orientation values: 0 UP, 1 UP_TILT, 2 UP_TILT_REV, 3 SIDE, 4 SIDE_REV,
+5 DOWN, 6 DOWN_TILT, 7 DOWN_TILT_REV, 8 INVALID. A wall mount should read
+SIDE. A face-down unit reads DOWN, which confuses the radar's geometry. Stock
+holds the last valid orientation for up to 30 invalid samples (`acc_data_deal`
+`0x400e85a8`); any valid sample resets the count.
+
+## SubID reference
+
+Dir: R→E radar to ESP, E→R ESP to radar, E↔R both. Types come from stock's
+registration table (`0x3ffb1158`) unless noted; "stock range" is the check in
+the stock cloud writer.
+
+### System and service
+
+| SubID | Name | Type | Dir | Meaning | Notes / evidence |
+|-------|------|------|-----|---------|------------------|
+| 0x0101 | HW_VERSION | UINT8 | R→E | Radar hardware version | FW1 answers a READ (`0x104f4` → `0x26b40`). The component reads it at init and only logs the reply (`[READBACK]`); a 0x0101 REPORT adds `(HW:n)` to the version text. |
+| 0x0102 | RADAR_SW_VERSION | UINT8 | R→E | Firmware build number; also the heartbeat | FW1 sends it every 8 frames (`0x7fa8`), FW2 every 10, FW3 every 15 whatever the bed state (`0x6d66`). Not ACKed. Stock resets the radar when none arrives in a 5 s tick (`0x400e6078`); the component after 60 s of silence. |
+| 0x0124 | SOFT_RESET | any | E→R | Restarts the radar | FW1 `0x25e04` ACKs, then writes 0xAD to 0xFFFFE11C; FW2 and FW3 do the same (CONFIRMED). No stock handler. The component doesn't send it. |
+| 0x0127 | OTA_SET_FLAG | BOOL | E→R | Starts a radar firmware update | FW1 `0x1dd18` sets boot-parameter bytes 1 and 5 to 1. Stock writer `0x400e6e8c`. See [radar-ota.md](radar-ota.md). |
+| 0x0201 | DEBUG_LOG | STRING | R→E | Radar debug text | For example `begin uid:… x:… y:… zid:…` and `end uid:…`. Logged when `debug_mode` is on. |
+| 0x0302–0x0306 | (production test) | — | E→R | **Never read these on a working unit** | READs of 0x0302, 0x0303 and 0x0305 (flash ID, radar ID, calibration result) set cfg+0x587 = 1 (FW1 `0x25d14`, `0x269ec`, `0x1ea40`; the same in FW3). The radar then stops sending 0x0102 and 0x0128. 0x0306 (`0x1e484`) also sets test mode 2 and forces sensitivity 3 on the DSS. The flag is in the flash-saved config block, so it may survive a reboot (UNVERIFIED). |
+| 0x0307 | FACTORY_RESET | BOOL | E→R | Radar factory reset | FW1 `0x13424` erases config sectors 0x31000–0x35000 and sets the boot parameters to mode 3, sleep off. Stock sends BOOL 1 from its factory-reset path (`0x400dc468` → `0x400e6244`), LIKELY 10 button presses. |
+
+Stock also registers these with no handler: 0x0118 (REPORT), 0x0119, 0x0126
+(READ_RESPONSE, REPORT), 0x0129 (reverse read), 0x0130–0x0133, 0x0137 and
+0x0140 (ACK, REPORT).
+
+### Presence and motion reports
+
+| SubID | Name | Type | Dir | Meaning | Notes / evidence |
+|-------|------|------|-----|---------|------------------|
+| 0x0103 | MOTION_DETECT | UINT8 | R→E | Global movement event | FW1 sends 0 when targets appear and 1 when all are gone (`0x268d8`). While targets are present it sends 7 when one comes within CLOSING_SETTING + 1 m and 6 when it moves back out (`0x1c234`). Stock (`0x400e1ff4`) and the component treat {0, 2, 4, 6, 7} as active. 2–5 weren't seen in FW1. |
+| 0x0104 | PRESENCE_DETECT | UINT8 | R→E | Global presence: 0 empty, 1 occupied | FW1 `0x26ab8`, on target-count changes. FW1 sends no 0x0117 for an empty room, so the component clears the target list on 0x0104 = 0 (LIKELY). |
+| 0x0115 | DETECT_ZONE_MOTION | UINT16 | R→E | `[zone << 8 \| state]` | Sent with 0x0142 (FW1 `0xf2c0`). Stock (`0x400e1ec8`) forwards the raw value and rejects zone 0. The states come from a RAM table, so the component's "even = active" is UNVERIFIED. Approach/leave events need 0x0153. |
+| 0x0142 | ZONE_PRESENCE | UINT16 | R→E | `[zone << 8 \| 0 or 1]` | FW1 `0xf2c0`. |
+
+FW3 sends 0x0103, 0x0104 and 0x0128 only in reply to a READ (`0x2c960`,
+`0x1f9e8`, reached only from READ handler `0x11180`). In Sleep Monitoring,
+presence comes from 0x0167, 0x0171 and 0x0159 (CONFIRMED).
+
+### Mode and detection settings
+
+| SubID | Name | Type | Dir | Meaning | Notes / evidence |
+|-------|------|------|-----|---------|------------------|
+| 0x0116 | WORK_MODE | UINT8 | E↔R | Radar image: 3 Zone Detection (FW1), 8 Fall (FW2), 9 Sleep (FW3) | The radar ACKs, saves the mode in its boot parameters and restarts into that image ([firmware.md](firmware.md)). Stock `cloud_work_mode` (`0x400e4cb8`) sends 3, 5, 8 or 9 (cloud 1 becomes 3). Stock and FW1 (`0x13e44`) accept 5. `lazy_read_and_publish_state` (`0x400e5c50`) flags mode 3 on a face-down unit and mode 5 otherwise, so 5 is LIKELY a ceiling-mount zone mode. The component doesn't use 5. |
+| 0x0105 | MONITOR_MODE | UINT8 | E→R | Detection direction: 0 default, 1 left/right | Stock range 0–1. The component sends 0. |
+| 0x0106 | CLOSING_SETTING | UINT8 | E→R | Proximity: 0 far, 1 medium, 2 close | Stock range 0–2. Sets the 0x0103 6/7 distance. The component sends 1. |
+| 0x0111 | PRESENCE_DETECT_SENSITIVITY | UINT8 | E→R | Global sensitivity | Stock range 0–3; the component sends 1–3. In mode 3 with 0x0163 = 1, any value other than 3 gets status 1 (`0x22770`). |
+| 0x0122 | LEFT_RIGHT_REVERSE | UINT8 | E→R | Mirror X: 0 off, 1 always, 2 only when 0x0143 is SIDE_REV (4) or DOWN_TILT_REV (7) | CONFIRMED (FW1 `0x279e8`, FW3 `0x2dd50`). Stock range 0–2 (`0x400e2e50`). FW1 stores it at cfg+0x510 (`0x24d74`). The component sends 1 for `left_right_reverse: true`. |
+| 0x0170 | WALL_CORNER_POS | UINT8 | E→R | Mount: 1 wall, 2 left corner, 3 right corner | Stock range 0–3. Sets the valid area ([Coordinates](#coordinates)). |
+
+### Grids and zones
+
+| SubID | Name | Type | Dir | Meaning | Notes / evidence |
+|-------|------|------|-----|---------|------------------|
+| 0x0107 | EDGE_MAP | BLOB2(40) | E→R | Room-edge grid. **Set cells are excluded.** | FW1 copies it to cfg+0xa8 (`0x1e5f4`). See [Edge grid](#edge-grid-0x0107). |
+| 0x0109 | ENTRY_EXIT_MAP | BLOB2(40) | E↔R | Entrances | cfg+0xac (`0x1ad28`). Tracks are created and dropped preferentially here, and tracks born here get zone 0 (`0x4b4c`, `0x14638`). With no user grid the radar learns entrances itself (`0xce58`, `0x17a2c`) and sends them as a READ_RESPONSE BLOB2(40). cfg+0xbb4 is `e` for user-set, `f` for learned. An all-zero write is ignored unless the previous grid was user-set. The component shows the learned grid on the card and never writes it back. |
+| 0x0110 | INTERFERENCE_MAP | BLOB2(40) | E→R | Interference sources | cfg+0xb0 (`0x1da08`). |
+| 0x0114 | ZONE_MAP | BLOB2(41) | E→R | `[zone ID][grid 40]`, ID 1–30 | FW1 `0xca10`. ID above 30 gets status 1. **ID 0 deletes every zone and also clears the edge, entrance, interference and fall blind-zone grids.** |
+| 0x0151 | ZONE_SENSITIVITY | UINT16 | E→R | `[zone << 8 \| sensitivity]` | The component sends 1–3. |
+| 0x0152 | DETECT_ZONE_TYPE | UINT16 | E→R | `[zone << 8 \| type]` | Stored at cfg+0xae1+ID (FW1 `0x23a5c`). Stock sends `(zone << 8) \| index` into a 40-entry string table at `0x3f40afa0`. Type meanings unknown. The component doesn't send it. |
+| 0x0153 | ZONE_CLOSE_AWAY_ENABLE | UINT16 | E→R | `[zone << 8 \| enable]` | Non-zero enables that zone's approach/leave 0x0115 events. The component enables it for every zone. |
+| 0x0202 | ZONE_ACTIVATION_LIST | BLOB2(32) | E→R | One byte per zone ID; 0 deletes that zone | FW1 `0x17b88`. No stock registration entry, but stock sends it at startup. The component sets byte[ID] = ID for each zone. |
+
+### Calibration and clean-up
+
+| SubID | Name | Type | Dir | Meaning | Notes / evidence |
+|-------|------|------|-----|---------|------------------|
+| 0x0150 | EDGE_AUTO_ENABLE | BOOL | E→R | Start edge auto-detection | Result arrives as 0x0149. |
+| 0x0149 | EDGE_AUTO_SET | BLOB2(40) | R→E | Learned edge grid | Same encoding as 0x0107. |
+| 0x0139 | INTERFERENCE_AUTO_ENABLE | BOOL | E→R | Start interference auto-detection | Result arrives as 0x0125. |
+| 0x0125 | INTERFERENCE_AUTO_SET | BLOB2(40) | R→E | Learned interference grid | |
+| 0x0160 | DELETE_FALSE_TARGETS | UINT8 | E→R | Track slot 0–9 to delete | Stock range < 10 (`0x400e272c`). FW1 `0x27aec` → `0x14638` deletes the track if it qualifies as a false target. The component's button sends 0–9 in turn. |
+| 0x0113 | RESET_ABSENT_STATUS | BOOL | E↔R | Force "room empty" | FW1 `0x29228` makes the next frame send 0x0103 = 1 and 0x0104 = 0; the radar also reports it back. FW3 `0x2fc60` mutes reports for 200 frames, saves flash and soft-restarts (`0x2b8a8`). Stock writer `0x400e2ee8`. |
+
+### Location tracking
+
+| SubID | Name | Type | Dir | Meaning | Notes / evidence |
+|-------|------|------|-----|---------|------------------|
+| 0x0112 | LOCATION_REPORT_ENABLE | BOOL | E→R | Turns the 0x0117 stream on | FW1 cfg+0xb8 (`0x26bc8`); FW3 handler `0x2ca70`. Saved with the config block. Stock writer `0x400e4e7c` turns it off again after 150 s. The component keeps it on, except FALSE in Fall Detection (TRUE in Fall + Positioning). |
+| 0x0117 | LOCATION_TRACKING_DATA | BLOB2 | R→E | Per-target records | See [Target records](#target-records-0x0117). |
+| 0x0120 | ANGLE_SENSOR_DATA | UINT16 | E→R | Tilt angle, in reply to the radar's read | See [Reverse reads](#reverse-reads). Registered as type "any". |
+| 0x0143 | DEVICE_DIRECTION | UINT8 | E→R | Orientation, in reply to the radar's read | See [Reverse reads](#reverse-reads). Registered as type "any". |
+
+### People counting
+
+Live counts come from 0x0164 (total) and the 0x0117 zone byte (per zone).
+
+| SubID | Name | Type | Dir | Meaning | Notes / evidence |
+|-------|------|------|-----|---------|------------------|
+| 0x0164 | REALTIME_PEOPLE | UINT32 | R→E | Live total | FW1 `0x253c0`, on change, at most every 8 frames while 0x0112 = 1. Needs 0x0162. The component's `people_count`. |
+| 0x0165 | ONTIME_PEOPLE_NUMBER | UINT32 | R→E | Most people seen in the last 400 frames (~60 s) | FW1 `0x1f408`, on change (window peak at `0x08028adc`). Needs 0x0162. Logged only. |
+| 0x0175 | ZONE_PEOPLE_NUMBER | UINT16 | R→E | `[zone << 8 \| count]`, per-zone peak over ~60 s | FW1 `0x1f408`, on change. Needs 0x0162. Stays up for a minute after a zone empties. Logged only. |
+| 0x0166 | REALTIME_COUNT | UINT32 | R→E | New tracks since the last report | FW1 `0x25368`. Needs 0x0158. Logged only. |
+| 0x0155 | PEOPLE_COUNTING | BLOB2(7) | R→E | `[zone:1][entries:2][dwell:4]`, big-endian | **Entries, not occupancy:** `0x1670c` adds 1 each time a track enters the zone; dwell adds 1 per person-frame. `0x156cc` reports and zeroes both every 12,000 frames (~30 min, called from `0x8312`). Entries need 0x0158 = 1, dwell needs 0x0172 = 1. Not a fall indicator: stock (`0x400e04c4`) forwards it as dwell time. Logged only. |
+| 0x0158 | PEOPLE_COUNT_REPORT_ENABLE | BOOL | E→R | Enables 0x0166 and 0x0155 entries | See [Report enables](#report-enables). |
+| 0x0162 | PEOPLE_NUMBER_ENABLE | BOOL | E→R | Enables 0x0164, 0x0165, 0x0175 | See [Report enables](#report-enables). |
+| 0x0163 | TARGET_TYPE_ENABLE | BOOL | E→R | Pet / non-human filter | See [Report enables](#report-enables). |
+
+### Posture and activity
+
+| SubID | Name | Type | Dir | Meaning | Notes / evidence |
+|-------|------|------|-----|---------|------------------|
+| 0x0154 | TARGET_POSTURE | UINT16 | R→E | `[track slot << 8 \| posture]` | Keyed by track slot 0–9, not zone (FW1 `0x22a78`; stock `0x400e0798`). The component maps the slot to a zone through byte 13 of the latest 0x0117 record. Names 0 none, 1 standing, 2 sitting, 3 lying are UNVERIFIED. Needs 0x0157. |
+| 0x0157 | POSTURE_REPORT_ENABLE | BOOL | E→R | Enables 0x0154 and the posture classifier | See [Report enables](#report-enables). |
+| 0x0172 | DWELL_TIME_ENABLE | BOOL | E→R | Enables the dwell field of 0x0155 | FW1 cfg+0xba0. The component sends UINT8, which the radar accepts. |
+| 0x0173 | WALK_DISTANCE_ENABLE | BOOL | E→R | Enables 0x0174 | FW1 cfg+0xba1. The component sends UINT8, which the radar accepts. |
+| 0x0174 | WALK_DISTANCE_ALL | UINT32 | R→E | Walking distance in cm | FW1 `0x25828`, every 12,000 frames. Stock divides by 100.0 (`0x400d0ff4`); the component publishes metres. |
+
+### Fall detection
+
+Fall Detection and Fall + Positioning both run FW2 (WORK_MODE 8). They differ
+only in 0x0112, which the component writes before WORK_MODE. FW2 shifts grid
+rows by 5 m ([Coordinates](#coordinates)).
+
+| SubID | Name | Type | Dir | Meaning | Notes / evidence |
+|-------|------|------|-----|---------|------------------|
+| 0x0121 | FALL_DETECTION_RESULT | UINT8 | R→E | 0 clear, non-zero fall | FW2 emits it directly (`0x1dc08`: `movw r1,#0x121` at `0x1dc20`, send at `0x1dc2a`). Stock: `radar_fall_detection` `0x400e1e10`, raw value stored. Presence-off doesn't clear it; only 0x0121 = 0 does. |
+| 0x0123 | FALL_SENSITIVITY | UINT8 | E→R | Fall sensitivity | Stock clamps to 0–3 (`0x400e2db8`). |
+| 0x0179 | FALL_DELAY_TIME | UINT16 | E→R | Delay before a fall is confirmed | FW1 `0x262a8` stores it at cfg+0x290; FW2 handles it too (`0x1d4d0`). Stock writer `0x400e20e0`. |
+| 0x0180 | FALLDOWN_BLIND_ZONE | BLOB2(40) | E→R | Fall exclusion grid | FW1 `0x1dacc` copies 40 bytes to cfg+0x1c if changed; FW2 `0x15788`. Grid encoding as 0x0107. Stock writer `0x400de6e0`. |
+| 0x0134 | FALL_OVERTIME_PERIOD | UINT32 | E→R | Dead | Stock writes it (`0x400e2d2c`), but the FW1 write dispatcher sends it to the unknown-SubID path (`0x97c0`, `0x9ca4` → `0x9e58`) and so does FW2 (`0x4a54`). The YAML option has no effect. |
+| 0x0135 | FALL_OVERTIME_DETECTION | UINT32 | R→E | Not seen | Stock handler `radar_fall_overtime_det` `0x400df760` stores, ACKs and forwards it as resource `13.25.85`. No `movw #0x135` emitter in the three MSS images, so LIKELY never sent. Ignored. |
+| 0x0136 | — | — | — | Null entry | No stock handler. Not a fall event. (The component's enum calls it FALL_OVERTIME_REPORT.) |
+
+### Sleep monitoring
+
+Sleep Monitoring runs FW3 (WORK_MODE 9). See [firmware.md](firmware.md) for
+the GTrack allocation rules and [configuration.md](configuration.md) for setup.
+
+| SubID | Name | Type | Dir | Meaning | Notes / evidence |
+|-------|------|------|-----|---------|------------------|
+| 0x0159 | SLEEP_DATA | BLOB2(12) | R→E | Heart and breathing rate | The vitals channel. See [Sleep data](#sleep-data-0x0159). |
+| 0x0161 | SLEEP_STATE | UINT8 | R→E | 0 awake, 1 light, 2 deep | No REM value. |
+| 0x0167 | SLEEP_PRESENCE | UINT8 | R→E | Bed-zone presence, 0/1 | |
+| 0x0171 | SLEEP_IN_OUT | UINT8 | R→E | Bed in/out flag | LIKELY inverted (1 = out): FW3 `0x6d2c` forces it to 1 when the target count is 0 or Reset Absence runs, then sends it (`0x2dfc4`). The component treats 1 as "in" (OPEN). |
+| 0x0176 | SLEEP_EVENT | UINT8 | R→E | Sleep event type | Values UNVERIFIED. Logged only. |
+| 0x0156 | SLEEP_REPORT_ENABLE | BOOL | E→R | Sleep reports enable | A no-op in FW3 (logger-only handler `0x1fca0`). Stock uses `== 1` as one condition for its one-shot 0x0203. The FW1/FW3 READ handlers don't answer it. The component writes it with every mode change (TRUE for Sleep). |
+| 0x0168 | SLEEP_MOUNT_POSITION | UINT8 | E→R | 0 centred; 1/2 shift the bed region ±width/4 along X | FW3 `0x2b808`. |
+| 0x0169 | SLEEP_ZONE_SIZE | UINT32 | E→R | `(width_cm << 16) \| length_cm` | Stock writes UINT32 only when both halves are non-zero (`0x400e247c`). FW3 cold init replaces 0 or −1 with 0x00C800C8 (200 × 200 cm). Sent as BLOB2, FW3's decoder (`0x1d8dc`) passes a length and pointer and the handler (`0x29ff0`) saves garbage. |
+| 0x0177 | SLEEP_BED_HEIGHT | UINT16 | E→R | Mattress height, cm | FW3 clamps values above 150 to 40. |
+| 0x0178 | OVERHEAD_HEIGHT | UINT16 | E↔R | Ceiling height, cm | FW3 clamps values outside 150–400 to 220. FW2 measures it itself (`0x2350` → `0x1c230`), reports it and saves it to flash; a written `overhead_height` overrides it. |
+| 0x0203 | SLEEP_STAGE | UINT8 | E→R | Sets the radar's sleep stage | See [Sleep stage](#sleep-stage-0x0203). The component doesn't send it. |
+
+The radar sends no heart-rate deviation. The component computes it as the
+population standard deviation of the last 10 non-zero heart rates from 0x0159
+(about 60 s).
+
+### Temperature and thermograph
+
+| SubID | Name | Type | Dir | Meaning | Notes / evidence |
+|-------|------|------|-----|---------|------------------|
+| 0x0128 | TEMPERATURE | UINT16 | R→E | Radar chip temperature | FW1 reports it on its own (`0x7fa8` calls `0x1bdbc`) and answers a READ. FW3 only answers a READ. The component publishes the raw value. |
+| 0x0138 | THERMO_EN | BOOL | E→R | Thermograph (heat-map) switch | Not a temperature enable (FW1 `0x26c0c` logs "Thermograph switch"; stock `cloud_thermodynamic_chart_enable`). Not written. |
+| 0x0141 | THERMO_DATA | BLOB2 | R→E | Heat-map data | Report only (stock `0x400e4988`); the FW1 write dispatcher rejects a WRITE. That 0x0138 = 1 starts it is UNVERIFIED. Not decoded. |
+
+## Report enables
+
+0x0157, 0x0158, 0x0162 and 0x0163 are plain enables: TRUE turns extra reports
+on (FW1, CONFIRMED; FW2/FW3 not traced). None of them gates 0x0103 or 0x0104,
+which come from target-count changes (`0x268d8`, `0x26ab8`) and the
+proximity check (`0x1c234`). FW1's frame loop (`0x7fa8`) checks the flags.
+
+| SubID | FW1 handler | Flag | TRUE makes the radar | Component sends |
+|-------|-------------|------|----------------------|-----------------|
+| 0x0157 | `0x24a14` | cfg+0xb70 | Send 0x0154 (`0x22a78`) and run the posture classifier that fills 0x0117 byte 12 (`0x29854`) | TRUE if any zone has a `posture` sensor |
+| 0x0158 | `0x232b8` | cfg+0xb74 | Send 0x0166 (`0x25368`) and fill the 0x0155 entries field (`0x156cc`) | FALSE |
+| 0x0162 | `0x23f10` | cfg+0xb80 | Send 0x0164 (`0x253c0`), 0x0165 and 0x0175 (`0x1f408`) | TRUE if `people_count` exists |
+| 0x0163 | `0x19164` | cfg+0xb81 | Filter pets and other non-humans: classification in 0x0117 byte 11, byte 12 = 0xFF, non-human tracks dropped before the presence, zone and count logic (`0x20a98`). It also saves 0x0111, forces it to 3 and sends a READ_RESPONSE 0x0111 = 3; FALSE restores it. | FALSE |
+
+`disable_extended_reports: true` makes the component send all four FALSE.
+Presence and motion once went quiet with all four TRUE; the LIKELY cause is
+0x0163's sensitivity override. If you enable 0x0163, send it before 0x0111.
+
+## Target records (0x0117)
+
+FW1 builds 0x0117 in `0x12ff4`. It sends it only while 0x0112 = 1, after more
+than 4 frames or when the target count changes (`0x7fa8`). It sends nothing
+for an empty room. The only empty frames come from `0x27c84`: Reset Absence,
+deleting the last false target, and one GTrack free path (LIKELY).
+
+The payload is `[01 17][06][Len_H][Len_L][count][14-byte records]`, BLOB2 length
+1 + 14 × count. Multi-byte fields are big-endian; t[n] is byte n of the radar's
+internal 0x21-byte target record.
+
+| Offset | Field | Type | Meaning |
+|--------|-------|------|---------|
+| 0 | Slot | uint8 | GTrack slot UID 0–9 (t[0]). Slots are reused between people, so it isn't a person ID. Also the key of 0x0154 and the value 0x0160 takes. CONFIRMED |
+| 1–2 | X | int16 | cm (x m × 100) |
+| 3–4 | Y | int16 | cm. Clamped to ≥ 0 in mode 3; can be negative in mode 8 (FW2 `0xce64`) |
+| 5–6 | Z | — | Always 0 in FW1 |
+| 7–8 | Speed | int16 | cm/s, √(vx² + vy²) × 100: a magnitude, not a signed velocity |
+| 9–10 | (SNR) | uint16 | t[0x19] / 196608: LIKELY the allocation SNR sum |
+| 11 | Status | uint8 | t[0x1f]. 0 normal; non-zero values feed the target filter (`0x20a98`). With 0x0163 = 1 it carries a classification. Meanings UNVERIFIED |
+| 12 | Posture | uint8 | t[0x1d], or 0xFF when byte 11 ≠ 0. Meaningful only while 0x0157 = 1; otherwise it is 2 for every track (CONFIRMED) |
+| 13 | Zone | uint8 | t[0x1e], the zone the radar placed the target in; 0 = none. CONFIRMED on a device |
+
+The component counts byte 13 per zone for `zone_people_count`, and uses it to
+attribute 0x0154 posture reports to zones.
+
+**FW3.** FW3 (`0x6d2c`) sends an ordinary one-record 0x0117 every 16 frames
+(about 1.1 s): count 1, slot, X, Y clamped to ≥ 0, then 10 zero bytes. X and Y
+are cm (literal at `0x7078`). X is first mirrored and shifted ±width/4 per
+SLEEP_MOUNT_POSITION (`0x2b808`). It carries no heart or breathing rate. It
+needs cfg+0xb8 = 1 (0x0112), a frame counter above 15 and a non-zero target
+count. FW3 also sends a count-0 frame when the sleeper leaves the bed
+(`0x2dce8`). The component only logs 0x0117 in Sleep Monitoring.
+
+## Coordinates
+
+X and Y are in cm (float metres × 100; FW1 literal at `0x131fc`). The valid
+area depends on 0x0170 (FW1 `0x28e48`, `0x28a70`, `0x28a50`):
+
+| Mount (0x0170) | X | Y | Radar grid columns | Rows |
+|----------------|---|---|--------------------|------|
+| 1 wall | −400 … +400 cm | 0 … 1000 cm | 0–15 | 0–19 |
+| 2 left corner | −300 … +400 cm | 0 … 700 cm | 0–13 | 0–13 |
+| 3 right corner | −400 … +300 cm | 0 … 700 cm | 2–15 | 0–13 |
+
+Y is the distance out from the sensor (0 at the sensor). X runs across the
+sensor face; grid column 0 is the X = +400 cm side. Which physical side +X is,
+seen from the sensor, is UNVERIFIED.
+
+**Fall mode shifts rows by 5 m** (code CONFIRMED, effect LIKELY, OPEN). FW2
+`0x420c` adds 5.0 to each target's y before the zone lookup (`0x9048`,
+`0x1c838`) and the blind-zone test (`0x1ad0c`), then subtracts it. In mode 8
+grid row r covers y = r/2 − 5 m, a ceiling mount centred on the sensor, and
+0x0117 y can be negative. With a corner value in 0x0170 the valid area shrinks
+to y < 2 m. The component doesn't allow for this yet, so zones,
+`falldown_blind_zone` and the card are 10 rows off in mode 8.
+
+## Grids
+
+Every grid SubID (0x0107, 0x0109, 0x0110, 0x0114 after its ID byte, 0x0125,
+0x0149, 0x0180) uses the same 40-byte bitmap: 20 rows × 16 columns of
+0.5 m × 0.5 m cells, 8 m wide and 10 m deep.
+
+- Each row is 2 bytes, big-endian; row 0 is nearest the sensor. Bit 15 (MSB of
+  the first byte) is column 0, the X = +400 cm side; bit 0 is column 15.
+- The radar's lookup (FW1 `0x1e53c`): `index = col + 16·row`,
+  `bit = byte[index >> 3] >> (7 − (index & 7))`.
+
+From a 0x0117 position:
+
+```
+col     = floor((400 - x_cm) / 50)
+row     = floor(y_cm / 50)
+in_cell = (((grid[2*row] << 8) | grid[2*row + 1]) >> (15 - col)) & 1
+```
+
+### YAML grids (14 × 14)
+
+YAML grids are 14 × 14. At build time `user_grid_to_radar` (`__init__.py`)
+places user column c at radar column c + offset, where the offset follows
+`mounting_position` (`GRID_COL_OFFSETS`). The leftmost character of a row is
+user column 0.
+
+| Mount | Offset | User columns 0–13 land on radar columns |
+|-------|--------|-----------------------------------------|
+| left corner | 0 | 0–13, the whole valid area |
+| right corner | 2 | 2–15, the whole valid area |
+| wall | 1 | 1–14, centred (±3.5 m); radar columns 0 and 15 can't be reached |
+
+Rows map 1:1: user rows 0–13 are radar rows 0–13 (0–7 m). On a wall mount
+radar rows 14–19 (7–10 m) can't be reached. The offset applies to every YAML
+grid: zones, `edge_grid`, `exit_grid`, `interference_grid` and
+`falldown_blind_zone`. The device reports it to the card as `grid_col_offset`.
+
+### Edge grid (0x0107)
+
+Cells set in the edge grid are room edge: the radar tracks nobody there, and a
+grid with every cell set hides the whole room. CONFIRMED on a device (wall
+mount, FW1, Zone Detection): with every cell set (`0xFFFF` rows) people
+walking in front of the sensor produced no targets, presence or motion for
+several minutes. An empty grid sent at runtime gave a track within seconds,
+0x0104, 0x0103, 0x0142 and 0x0115 reports, and a 0x0117 zone byte that
+followed the target in and out of the zone.
+
+- Presence and motion don't need an edge grid.
+- Without `edge_grid` the component sends an empty grid, which also clears a
+  stale grid in the radar's flash. **Clear Room Boundaries** sends an empty
+  grid too.
+- Mark only areas to ignore, such as space beyond a wall or a doorway into
+  another room. Auto-calibration (0x0150 → 0x0149) returns the same format.
+
+## Sleep data (0x0159)
+
+FW3 sends a 12-byte BLOB2 (`0x6d2c`, send at `0x70c2`; CONFIRMED) about every
+6 s while a track is allocated, whatever 0x0112 says. Fields are single bytes,
+unscaled. The offsets match on-device readings but weren't re-derived at the
+real load address (LIKELY).
+
+| Offset | Field | Meaning |
+|--------|-------|---------|
+| 0 | Slot | GTrack track emitting these vitals |
+| 1, 2, 4, 7 | — | 0 |
+| 3 | HR | Heart rate, bpm |
+| 5 | HR confidence | 0–100; 100 when byte 11 is 0 |
+| 6 | BR | Breathing rate, breaths/min |
+| 8 | BR confidence | 0–100; 100 when byte 11 is 0 |
+| 9 | State flag | From TCMB `0x0802ba88`; overlaps with 0x0161 |
+| 10 | Stage | From TCMB `0x0802ba8c` |
+| 11 | Event | Event byte; a state change triggers the send |
+
+Example: `0E 00 00 46 00 32 15 00 32 03 01 02` is slot 14, HR 70 bpm (confidence
+50), BR 21/min (confidence 50), state 3, stage 1, event 2.
+
+During the FFT warm-up after a track is allocated, FW3 sends HR = 0 and BR = 0
+with confidence 100. The component treats 0 as "no reading yet" and publishes
+NaN.
+
+## Sleep stage (0x0203)
+
+0x0203 sets the radar's sleep stage. Stock's registration table has no entry
+for it. The component doesn't send it.
+
+- **Radar.** FW1 `0x279b4` and FW3 `0x2dd1c` (via write dispatcher `0x9f28`)
+  log `Sleep Stage:%d`, store the value at `*(cfg+0xb78)+7` and set a flag.
+  FW2 has a case for it too (`0x1ea80`), not traced.
+- **Stock sends it once, after a timeout reset, only in sleep mode:**
+  1. `0x400e5f78` counts consecutive cloud-write results with status 3
+     (LIKELY ACK timeouts). Any radar ACK clears the count (`0x400e1390`).
+  2. On the third, `0x400e5ebc` bumps an NVS counter, clears the TX queue and
+     pulses NRESET low for 10 ms (`0x400e7694`), resets the detection states
+     to 0xFF and sets a flag (`0x3ffb6629`).
+  3. On the next heartbeat with a non-zero version, `radar_sw_version`
+     (`0x400e4f28`) clears the flag. If sleep_report_enable == 1 or
+     work_mode == 9, `heartbeat_config_sync` (`0x400decd4`) writes 0x0203 =
+     UINT8 state+0x257. What sets state+0x257 wasn't found.
+
+## Startup
+
+### Radar
+
+- **Boot** (FW1 `0xa500`): the radar loads its RX phase calibration, pushes
+  sensitivity to the DSS, sends the two reverse reads (0x0120, 0x0143) and
+  starts reporting. It needs nothing else from the ESP.
+- **Persistence:** each config handler compares the new value with the stored
+  one and saves only on a change, 30 frames later. The whole 3000-byte block
+  goes to QSPI 0x31000 (`0x21310`); grids have their own save flags. Re-sending
+  identical values writes no flash. 0x0112 is saved with the block.
+- **Frame period:** FW3 70 ms (CONFIRMED); FW1 150 ms (LIKELY).
+
+### Stock ESP32 (CONFIRMED)
+
+- Once per ESP boot, after the radar is ready, `after_radar_ready_poll`
+  (`0x400e62b0`) replays the app's saved attribute values (17 parameters,
+  stored as resource/value pairs) through the cloud write dispatcher
+  (`0x400e335c`, via `radar_config_init_full` `0x400e5478`). Then it sends the
+  grids, the zones (0x0114 and 0x0151), 0x0152 and 0x0153 per zone, and 0x0202.
+- `lazy_read_and_publish_state` (`0x400e5c50`) READs 0x0102, 0x0116 and 0x0128
+  while its cached values are zero. Every other WRITE is a forwarded cloud write.
+- Watchdog: no 0x0102 in a 5 s tick resets the radar (`0x400e6078`).
+
+### Component
+
+1. Hold NRESET low for 500 ms, release it, wait 1 s and flush the UART.
+2. Wait for the first 0x0102. After a mode change, first wait for the ACK of
+   the WORK_MODE WRITE: until then heartbeats come from the old image.
+3. Send the init burst, one WRITE at a time:
+   1. Settings: 0x0105, 0x0122, 0x0111, 0x0106, 0x0153 (`0x0001`), 0x0123,
+      0x0158, 0x0162, 0x0163, 0x0157, 0x0112, 0x0170, 0x0172, 0x0173, then
+      0x0168, 0x0169 (UINT32), 0x0179, 0x0177, 0x0178 and 0x0180 when
+      configured. With `emulate_stock: true` this step is skipped in Sleep
+      Monitoring.
+   2. Grids: 0x0110, 0x0109, 0x0107 (empty unless configured).
+   3. Per zone 0x0114 and 0x0151, then 0x0202, then 0x0153 per zone.
+   4. READs of 0x0102, 0x0116, 0x0128 and 0x0101.
+4. Publish "no occupancy" states, on the first init of each radar boot only.
+5. Send the whole burst again on the first 0x0128 of each radar boot and 45 s
+   after its first heartbeat. Both re-arm on every radar reset or mode change.
+
+Stock does send a startup burst, so whether FW3 needs the `emulate_stock` skip
+is OPEN. The component never sends READs of 0x0112 or 0x0156 (the READ
+handlers `0x104f4` and `0x11180` don't answer them), 0x0203, 0x0138, 0x0141
+or anything in 0x0302–0x0306.
+
+**Mode change** (`set_operating_mode`): the component clears its queue,
+sends 0x0168, 0x0169, 0x0177 and 0x0178 (Sleep only, when set), 0x0156 (TRUE
+for Sleep, FALSE otherwise), 0x0112 (mode 8 only: FALSE for Fall Detection,
+TRUE for Fall + Positioning), then 0x0116. The WORK_MODE handler saves the
+config block before it restarts (FW1 `0x13e44`, FW3 `0x16ec0`), so these
+values persist.
+
+## Stock ESP32 registration table
+
+The stock app registers SubIDs in a 139-entry table at DRAM `0x3ffb1158`. Each
+32-byte entry holds the SubID (+0x00), data type (+0x02, 7 = any), a pointer to
+the Aqara cloud resource ID (+0x04), the handler (+0x08), the cloud function
+(+0x0C) and the allowed opcodes (+0x18 … +0x1C). The dispatcher (`0x400de81c`)
+matches SubID and opcode; ACKs go straight to `0x400e1390`. Function names
+(DROM `0x3f409d80`–`0x3f40a6b0`) match entries by position. `radar_*` handles
+frames from the radar; `cloud_*` handles the cloud attribute and, for a
+setting, sends the WRITE (or a READ_REQUEST for a cloud read with no value).
+Resource IDs such as `3.51.85` are cloud attribute IDs, not versions; the
+`3.1.85` … strings at DROM `0x3f40a6f4` are more of them (LIKELY per-zone
+presence). A bare stem below means both `radar_<stem>` and `cloud_<stem>`
+exist.
+
+| SubID | Name | Handler | Cloud | Resource | Opcodes |
+|-------|------|---------|-------|----------|---------|
+| 0x0101 | `radar_hw_version` | `0x400de694` | — | — | 4 5 |
+| 0x0102 | `radar_sw_version` | `0x400e4f28` | — | — | 4 5 |
+| 0x0103 | `motion_detection` | `0x400e1ff4` | `0x400dfabc` | 13.27.85 | 4 5 |
+| 0x0104 | `presence_detection` | `0x400e45c8` | `0x400dfa4c` | 3.51.85 | 4 5 |
+| 0x0105 | `cloud_monitor_mode` | `0x400e1368` | `0x400e30a8` | 14.55.85 | 3 4 |
+| 0x0106 | `cloud_closing_setting` | `0x400e1344` | `0x400e3018` | 14.47.85 | 3 4 |
+| 0x0107 | `cloud_edge_lable` | `0x400e1324` | `0x400debc4` | 4.41.703 | 3 4 |
+| 0x0109 | `cloud_import_export_lable` | `0x400e1304` | `0x400deab4` | 4.41.702 | 3 4 |
+| 0x0110 | `cloud_interference_source` | `0x400e12e4` | `0x400de9a4` | 4.41.700 | 3 4 |
+| 0x0111 | `cloud_presence_detection_sensitivity` | `0x400e12bc` | `0x400e2f80` | 14.1.85 | 3 4 |
+| 0x0112 | `cloud_location_report_enable` | `0x400e1298` | `0x400e4e7c` | 4.22.85 | 3 |
+| 0x0113 | `cloud_reset_absent_status` | `0x400e1268` | `0x400e2ee8` | 4.66.85 | 3 5 |
+| 0x0114 | `radar_zone_map`, `cloud_detect_zone_setting` | `0x400e1224` | `0x400e428c` | 13.21.701 | 3 4 |
+| 0x0115 | `detect_zone_motion` | `0x400e1ec8` | `0x400df978` | 13.21.85 | 4 5 |
+| 0x0116 | `cloud_work_mode` | `0x400e0924` | `0x400e4cb8` | 14.49.85 | 3 4 5 |
+| 0x0117 | `location_track_data` | `0x400e4a58` | `0x400df908` | 4.22.700 | 5 |
+| 0x0120 | `radar_angle_sensor_data` | `0x400e5388` | — | 8.0.2116 | 1 |
+| 0x0121 | `fall_detection` | `0x400e1e10` | `0x400df898` | 4.31.85 | 4 5 |
+| 0x0122 | `cloud_left_right_reverse` | `0x400e11fc` | `0x400e2e50` | 14.51.85 | 3 4 |
+| 0x0123 | `cloud_fall_detection_sensitivity` | `0x400e11d4` | `0x400e2db8` | 14.30.85 | 3 4 |
+| 0x0125 | `radar_interference_auto_setting` | `0x400df7e8` | — | 4.41.701 | 4 5 |
+| 0x0128 | `temperature` | `0x400e0888` | `0x400de918` | 0.30.85 | 4 5 |
+| 0x0134 | `cloud_fall_overtime_report_period` | `0x400e11ac` | `0x400e2d2c` | 14.31.85 | 3 4 |
+| 0x0135 | `fall_overtime_detection` | `0x400df760` | `0x400df6f0` | 13.25.85 | 4 5 |
+| 0x0138 | `cloud_thermodynamic_chart_enable` | `0x400e1188` | `0x400e2c94` | 4.45.85 | 3 |
+| 0x0139 | `cloud_interference_auto_enable` | `0x400e1164` | `0x400e2bfc` | 4.41.85 | 3 |
+| 0x0141 | `thermodynamic_chart_data` | `0x400e4988` | `0x400df624` | 4.45.700 | 5 |
+| 0x0142 | `detect_zone_presence` | `0x400e3cc8` | `0x400df5b4` | 3.0.85 | 4 5 |
+| 0x0143 | `radar_device_direction` | `0x400e5318` | — | 13.35.85 | 1 |
+| 0x0149 | `radar_edge_auto_setting` | `0x400df504` | — | 4.42.701 | 4 5 |
+| 0x0150 | `cloud_edge_auto_enable` | `0x400e1140` | `0x400e2b64` | 4.42.85 | 3 |
+| 0x0151 | `cloud_detect_zone_sensitivity` | `0x400e112c` | `0x400e2a94` | 14.10.85 | 3 4 |
+| 0x0152 | `cloud_detect_zone_type` | `0x400e10bc` | `0x400e0ad0` | 4.210.701 | 3 4 |
+| 0x0153 | `cloud_detect_zone_close_away_enalbe` | `0x400e1064` | `0x400e2988` | 4.210.85 | 3 4 |
+| 0x0154 | `target_posture` | `0x400e0798` | `0x400df494` | 13.110.85 | 4 5 |
+| 0x0155 | `people_counting` | `0x400e04c4` | `0x400df424` | 13.120.85 | 4 5 |
+| 0x0156 | `cloud_sleep_report_enable` | `0x400e1040` | `0x400e28f0` | 4.68.85 | 3 4 5 |
+| 0x0157 | `cloud_posture_report_enable` | `0x400e101c` | `0x400e2858` | 4.69.85 | 3 4 5 |
+| 0x0158 | `cloud_people_counting_report_enable` | `0x400e0ff8` | `0x400e27c0` | 4.70.85 | 3 4 5 |
+| 0x0159 | `sleep_data` | `0x400e47c4` | `0x400df3b4` | 13.106.701 | 5 |
+| 0x0160 | `cloud_delete_false_target` | `0x400e0fd4` | `0x400e272c` | 14.56.85 | 3 |
+| 0x0161 | `sleep_state` | `0x400e0414` | `0x400df344` | 13.2.85 | 4 5 |
+| 0x0162 | `cloud_people_number_enable` | `0x400e0fb0` | `0x400e2694` | 4.71.85 | 3 4 5 |
+| 0x0163 | `cloud_target_type_enable` | `0x400e0f8c` | `0x400e25fc` | 4.72.85 | 3 4 5 |
+| 0x0164 | `realtime_people_number` | `0x400e0384` | `0x400df2d4` | 0.60.85 | 4 5 |
+| 0x0165 | `ontime_people_number` | `0x400e02f4` | `0x400df264` | 0.61.85 | 4 5 |
+| 0x0166 | `realtime_people_counting` | `0x400e0264` | `0x400df1f4` | 0.62.85 | 4 5 |
+| 0x0167 | `sleep_presence` | `0x400e3bf8` | `0x400df184` | 3.52.85 | 4 5 |
+| 0x0168 | `cloud_sleep_zone_mount_position` | `0x400e0f64` | `0x400e2564` | 14.58.85 | 3 4 |
+| 0x0169 | `cloud_sleep_zone_size` | `0x400e0f40` | `0x400e247c` | 14.58.700 | 3 4 |
+| 0x0170 | `cloud_wall_corner_mount_position` | `0x400e0f18` | `0x400e23e4` | 14.57.85 | 3 4 |
+| 0x0171 | `sleep_inout_state` | `0x400e01ac` | `0x400df114` | 13.36.85 | 4 5 |
+| 0x0172 | `cloud_dwell_time_enable` | `0x400e0ef4` | `0x400e234c` | 4.74.85 | 3 4 5 |
+| 0x0173 | `cloud_walking_distance_enable` | `0x400e0ed0` | `0x400e22b4` | 4.75.85 | 3 4 5 |
+| 0x0174 | `walking_distance_all` | `0x400dffec` | `0x400df034` | 0.63.85 | 4 5 |
+| 0x0175 | `zone_people_number` | `0x400e009c` | `0x400df0a4` | 0.121.85 | 4 5 |
+| 0x0176 | `sleep_event` | `0x400dff48` | `0x400defc4` | 13.3.85 | 4 5 |
+| 0x0177 | `cloud_sleep_bed_height` | `0x400e0ea8` | `0x400e2218` | 1.10.85 | 3 4 |
+| 0x0178 | `cloud_overhead_height` | `0x400e0e80` | `0x400e217c` | 1.11.85 | 3 4 5 |
+| 0x0179 | `cloud_fall_delay_time` | `0x400e0e58` | `0x400e20e0` | 14.59.85 | 3 4 5 |
+| 0x0180 | `cloud_falldown_blind_zone` | `0x400e0e38` | `0x400de6e0` | 4.41.705 | 3 4 |
+| 0x0201 | `radar_debug_log_report` | `0x400df694` | — | — | 5 |
+
+0x0127, 0x0202 and 0x0203 have no usable entry. Three SubID-0 entries are
+cloud-only attributes, matched by position (LIKELY): `cloud_disturbance_enable`
+(`0x400e51b0`, 4.23.85), `cloud_disturbance_time_setting` (`0x400e4fdc`,
+8.0.2207) and `cloud_interface_ctrl_report` (`0x400e495c`, 8.0.2096). The
+remaining SubID-0 entries are per-zone resources that reuse the 0x0152 and
+0x0153 cloud writers.
