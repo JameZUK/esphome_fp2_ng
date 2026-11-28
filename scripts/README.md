@@ -116,6 +116,21 @@ containers (3 files: MSS, BSS, DSS) follow at 0x012000/0x0d2000. FW3 at
 0x1a0000 is an app container. "Files" is MSTR header word 1 and "DevID" is
 word 2. Older versions of this script printed these as "v1 / 55 files".
 
+## `serve_once.py`
+
+Serves one file over HTTP, once, to one client IP, then exits. It's for
+handing the private `fctry` image from your backup to the FP2 over Wi-Fi.
+Anything else asking, or asking for another path, gets a 404. See
+[Restoring factory data](../FLASHING.md#restoring-factory-data-fctry) in
+FLASHING.md.
+
+```bash
+python3 scripts/serve_once.py <bind-ip> <port> <sensor-ip> /fctry.bin fctry.bin 1800
+```
+
+It exits 0 after one complete transfer, or 2 when the timeout (in seconds)
+passes first.
+
 ## `test_extract_radar_firmware.py`
 
 Comprehensive test suite for the extractor. 26 tests covering:

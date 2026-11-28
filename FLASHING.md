@@ -288,10 +288,266 @@ pairing data. It doesn't touch the radar's own flash. The radar keeps the
 operating mode and zone settings ESPHome last gave it, and the stock firmware
 re-sends its own configuration when it starts.
 
-If a previous flash wiped `fctry`, put just that partition back from your
-backup:
+If a previous flash wiped `fctry`, see the next section.
+
+---
+
+## Restoring factory data (`fctry`)
+
+`fctry` (24 KB at `0x833000`) holds the unit's light-sensor and accelerometer
+calibration, written at the Aqara factory. It also holds the unit's HomeKit
+identity and serial number. ESPHome only reads it. Without it the sensor
+still works, but Ambient Light uses the stock built-in curve and the
+accelerometer gets no per-unit correction.
+
+The data only exists in **your own backup of this unit** (§1). Calibration is
+per-unit, so don't use another unit's backup.
+
+### Check whether it loaded
+
+Open the device's logs (Device Builder → **Logs**, or `esphome logs`). The
+config dump printed when the log viewer connects shows:
+
+```
+[C][aqara_fp2_accel]:   Calibration X: -19
+[C][aqara_fp2_accel]:   Calibration Y: 2
+[C][aqara_fp2_accel]:   Calibration Z: -22
+[C][aqara_fp2_accel]:   OPT3001 Light Sensor: YES
+[C][aqara_fp2_accel]:   Lux Calibration: factory NVS
+[C][aqara_fp2_accel]:     Low:  k=4.143 b=0.9 (raw <= 150 lux)
+[C][aqara_fp2_accel]:     High: k=4.868 b=-24.9 (min 160 lux)
+```
+
+Your numbers will differ. `Lux Calibration: stock built-in defaults` with
+`Calibration X/Y/Z: 0` means it didn't load. The boot-time messages
+(`Factory lux calibration: …`, `Factory NVS partition not available`) are
+printed before the log stream connects, so normally only a serial console
+shows them.
+
+There are two possible causes, and each has its own fix:
+
+1. **`fctry` isn't in the device's partition table**, for example on installs
+   made with an older `partitions_fp2.csv`. Fix it with
+   [step 1](#1-add-fctry-to-the-partition-table-without-serial), then do
+   step 2.
+2. **The partition is there but empty**, erased by `erase_flash` or an older
+   version of this guide. Fix it with
+   [step 2](#2-write-the-data-back).
+
+To see which, temporarily add `allow_partition_access: true` (step 1 shows
+where). The config dump then also lists the device's partition table.
+
+### 1. Add `fctry` to the partition table without serial
+
+This needs an ESPHome version that supports `allow_partition_access` (tested
+with 2026.11.1). It rewrites only the 4 KB partition table at `0x8000`;
+nothing else in flash moves.
+
+1. Copy the current
+   [`components/aqara_fp2/partitions_fp2.csv`](components/aqara_fp2/partitions_fp2.csv)
+   to `/config/esphome/partitions_fp2.csv`.
+2. Add `allow_partition_access: true` to your OTA entry and install as usual:
+
+   ```yaml
+   ota:
+     - platform: esphome
+       password: !secret ota_password
+       allow_partition_access: true
+   ```
+
+   This build also produces the new partition table image.
+3. Check the config dump's partition table. Every entry except `fctry` must
+   already be at the offset and size in the CSV. If anything else differs,
+   stop: this procedure only adds `fctry`.
+4. Upload the table from the command line. The Device Builder has no button
+   for this. Run it where the last compile happened, because the command
+   sends the table from that build:
+
+   ```bash
+   esphome upload fp2.yaml --partition-table
+   ```
+
+   - **Inside the ESPHome add-on**, if you have Docker access on the HA host:
+     `docker exec -it addon_5c53de3b_esphome esphome upload /config/esphome/fp2.yaml --partition-table`
+     (check the container name with `docker ps`).
+   - **On a PC**: `pip install esphome==<your add-on's version>`, copy your
+     config directory (YAML, `secrets.yaml`, `partitions_fp2.csv`), run
+     `esphome compile fp2.yaml`, then
+     `esphome upload fp2.yaml --partition-table --device <sensor-ip>`.
+
+   The sensor checks the new table before writing it: it must still contain
+   `otadata`, `nvs` and an app slot at the running app's address. Then it
+   rewrites the table and reboots. Expect `OTA successful`.
+
+   > Keep the sensor powered while the table is rewritten. It takes well
+   > under a second, but if power drops during it, the sensor needs a serial
+   > reflash (see [Recovery](#recovery-from-a-bricked-device)).
+5. Check that the config dump now lists `fctry` at `0x833000`, size `0x6000`.
+6. Remove `allow_partition_access` and install again.
+
+### 2. Write the data back
+
+Cut `fctry` out of your full backup, and check it isn't blank:
 
 ```bash
 dd if=aqara_fp2_<serial>.bin of=fctry.bin bs=4096 skip=$((0x833)) count=6
+xxd -l 4 fctry.bin   # fe ff ff ff or fc ff ff ff = NVS data; ff ff ff ff = blank
+```
+
+> `fctry.bin` contains the unit's HomeKit setup code and keys, and the stock
+> firmware's Wi-Fi credentials. Keep it private. Don't put it in Home
+> Assistant's `/config/www` (served without login at `/local/`), in a git
+> repo, or on any public host. Delete your working copy when you're done.
+
+#### Over serial
+
+```bash
 esptool --chip esp32 --port /dev/ttyUSB0 write_flash 0x833000 fctry.bin
 ```
+
+#### Over Wi-Fi
+
+A temporary block in your YAML makes the sensor download `fctry.bin` from a
+machine on your network and write it. The sensor writes only if all of these
+hold:
+- `fctry` is in its partition table at `0x833000` with 24 KB (otherwise do
+  step 1 first);
+- exactly 24,576 bytes arrived;
+- their SHA-256 matches the hash you put in the YAML.
+
+After writing, it reads the partition back and checks the hash again.
+
+1. Print the file's SHA-256 as C bytes:
+
+   ```bash
+   python3 -c "import hashlib; h=hashlib.sha256(open('fctry.bin','rb').read()).hexdigest(); print(', '.join('0x'+h[i:i+2] for i in range(0,64,2)))"
+   ```
+
+2. Add this to your `esphome:` block, filling in the URL and the bytes. If you
+   already have an `on_boot`, make it a list and keep your entry, as the
+   `priority: 600` entry here shows.
+
+   ```yaml
+   esphome:
+     name: fp2-bedroom
+     # TEMPORARY: one-off fctry restore. Remove after it reports SUCCESS.
+     includes:
+       - <esp_partition.h>
+       - <esp_http_client.h>
+       - <mbedtls/sha256.h>
+       - <nvs_flash.h>
+     on_boot:
+       - priority: 600      # your existing on_boot entry, if any
+         then:
+           - delay: 2s
+       - priority: -100
+         then:
+           - lambda: |-
+               xTaskCreate([](void *) {
+                 static const char *const TAG = "fctry_restore";
+                 static const char *const URL = "http://SERVER_IP:PORT/fctry.bin";
+                 static const uint8_t EXPECTED[32] = {PASTE_THE_32_SHA256_BYTES_HERE};
+                 const size_t N = 0x6000;
+                 auto sha_ok = [&](const uint8_t *data) {
+                   uint8_t h[32];
+                   if (mbedtls_sha256(data, N, h, 0) != 0)
+                     return false;
+                   return memcmp(h, EXPECTED, sizeof(h)) == 0;
+                 };
+
+                 const char *result = "not run";
+                 bool ok = false;
+                 const esp_partition_t *p =
+                     esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS, "fctry");
+                 uint8_t *buf = nullptr;
+                 if (p == nullptr || p->address != 0x833000 || p->size != N) {
+                   result = "ABORT: no fctry partition at 0x833000 with size 0x6000";
+                 } else if ((buf = (uint8_t *) malloc(N)) == nullptr) {
+                   result = "ABORT: could not allocate 24 KB";
+                 } else if (esp_partition_read(p, 0, buf, N) == ESP_OK && sha_ok(buf)) {
+                   result = "ALREADY RESTORED: fctry already matches the backup, nothing written";
+                   ok = true;
+                 } else {
+                   bool got = false;
+                   for (int attempt = 1; attempt <= 90 && !got; attempt++) {
+                     vTaskDelay(pdMS_TO_TICKS(20000));
+                     esp_http_client_config_t cfg = {};
+                     cfg.url = URL;
+                     cfg.timeout_ms = 10000;
+                     esp_http_client_handle_t c = esp_http_client_init(&cfg);
+                     if (c == nullptr)
+                       continue;
+                     size_t total = 0;
+                     int status = -1;
+                     if (esp_http_client_open(c, 0) == ESP_OK) {
+                       esp_http_client_fetch_headers(c);
+                       status = esp_http_client_get_status_code(c);
+                       if (status == 200) {
+                         while (total < N) {
+                           int r = esp_http_client_read(c, (char *) buf + total, N - total);
+                           if (r <= 0)
+                             break;
+                           total += r;
+                         }
+                         char extra;
+                         if (total == N && esp_http_client_read(c, &extra, 1) > 0)
+                           total = N + 1;  // longer than expected: reject
+                       }
+                     }
+                     esp_http_client_close(c);
+                     esp_http_client_cleanup(c);
+                     if (status == 200 && total == N && sha_ok(buf)) {
+                       got = true;
+                       ESP_LOGI(TAG, "attempt %d: downloaded %u bytes, SHA-256 matches", attempt, (unsigned) total);
+                     } else {
+                       ESP_LOGW(TAG, "attempt %d: status=%d bytes=%u, not usable, retrying in 20 s", attempt, status,
+                                (unsigned) total);
+                     }
+                   }
+                   if (!got) {
+                     result = "FAILED: no matching image downloaded in 30 min, nothing written";
+                   } else {
+                     nvs_flash_deinit_partition("fctry");
+                     if (esp_partition_erase_range(p, 0, N) != ESP_OK || esp_partition_write(p, 0, buf, N) != ESP_OK) {
+                       result = "WRITE FAILED (fctry may be partly written; safe to retry)";
+                     } else {
+                       memset(buf, 0, N);
+                       if (esp_partition_read(p, 0, buf, N) == ESP_OK && sha_ok(buf)) {
+                         result = "SUCCESS: fctry restored and verified; reboot to load it";
+                         ok = true;
+                       } else {
+                         result = "VERIFY FAILED: read-back does not match";
+                       }
+                     }
+                   }
+                 }
+                 free(buf);
+                 for (int i = 0; i < 60; i++) {
+                   if (ok)
+                     ESP_LOGI(TAG, "%s", result);
+                   else
+                     ESP_LOGE(TAG, "%s", result);
+                   vTaskDelay(pdMS_TO_TICKS(30000));
+                 }
+                 vTaskDelete(nullptr);
+               }, "fctry_rst", 8192, nullptr, 1, nullptr);
+   ```
+
+3. Install. Once the sensor has booted, it tries the URL every 20 s for up to
+   30 minutes. Each failed try logs
+   `attempt N: status=… bytes=…, not usable, retrying in 20 s`.
+4. Serve the file from a machine the sensor can reach. Often an IoT network
+   can't reach your PC. If so, use a host it can reach, such as the Home
+   Assistant host on a port your firewall allows. `serve_once.py` gives the
+   file to the sensor's IP only, once, then exits:
+
+   ```bash
+   python3 scripts/serve_once.py <server-ip> <port> <sensor-ip> /fctry.bin fctry.bin 1800
+   ```
+
+5. Within about 20 s the sensor logs
+   `[fctry_restore]: SUCCESS: fctry restored and verified; reboot to load it`,
+   repeated every 30 s. On a hash or size mismatch it writes nothing.
+6. Remove the block (and the `includes`) and install again. This also reboots
+   the sensor, which then loads the calibration. Check the config dump for
+   `Lux Calibration: factory NVS` and non-zero `Calibration X/Y/Z`.

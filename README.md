@@ -671,7 +671,7 @@ This data is written during Aqara manufacturing and is unique to each unit. Two 
 1. **Your partition table must include `fctry`.** The bundled `partitions_fp2.csv` does.
 2. **The partition must not have been erased.** Follow [FLASHING.md](FLASHING.md), which erases only up to `0x433000`. `esptool erase_flash` destroys it.
 
-The same partition holds the unit's HomeKit identity (setup code, MFi token) and serial number, so keep your full flash backup even after switching to ESPHome. If `fctry` was erased, FLASHING.md shows how to write it back from the backup. Check the log at boot: `Factory lux calibration: ...` means it loaded, and `Factory NVS partition not available` means it didn't.
+The same partition holds the unit's HomeKit identity (setup code, MFi token) and serial number, so keep your full flash backup even after switching to ESPHome. If `fctry` is missing from your partition table or was erased, [Restoring factory data](FLASHING.md#restoring-factory-data-fctry) shows how to put it back from your backup, over serial or over Wi-Fi. To check, look at the config dump in the device logs: `Lux Calibration: factory NVS` means it loaded, and `stock built-in defaults` means it didn't.
 
 ## Documentation
 
