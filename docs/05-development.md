@@ -171,8 +171,9 @@ which skips the register address write).
   enable it.
 - **Factory lux calibration**: `aqara_fp2_accel` reads the stock coefficients
   (lux_low_k/b, lux_high_k/b, lux_low_max) from the `fctry` partition. This needs
-  `fctry` in the partition table and an un-erased partition (see FLASHING.md);
-  otherwise it falls back to raw OPT3001 values.
+  `fctry` in the partition table and an un-erased partition; otherwise it falls
+  back to the stock firmware's built-in coefficients. FLASHING.md "Restoring
+  factory data" covers putting `fctry` back, including without serial.
 - **Accelerometer calibration**: `calculate_calibration()` computes corrections
   but is never called. A calibration trigger mechanism is needed.
 - **HW version (0x0101)**: Handler exists but radar does not respond to READ

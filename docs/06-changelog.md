@@ -86,6 +86,33 @@ is a sections view with the map, presence and zone tiles, Sleep and Fall
 sections that appear only in their modes, and grouped settings and
 diagnostics.
 
+## 2026-11-28 (evening): restoring factory data without serial
+
+Tested on a real FP2 whose `fctry` partition was missing from its partition
+table and whose data had been erased:
+
+- **New FLASHING.md section, "Restoring factory data (`fctry`)".** It shows
+  how to check whether the factory calibration loaded, and how to put it back
+  from your backup, over serial or over Wi-Fi.
+  - **Adding `fctry` to the partition table over OTA.** With ESPHome's
+    `allow_partition_access` and `esphome upload --partition-table`
+    (tested with 2026.11.1), the table at `0x8000` can be rewritten without
+    serial. The sensor checks the new table first.
+  - **Writing the data over Wi-Fi.** A temporary YAML block downloads the
+    image from your LAN, checks its size and SHA-256, writes it, and verifies
+    it by reading it back. On the test unit the config dump then showed
+    `Lux Calibration: factory NVS` and the stock accelerometer corrections.
+- **New `scripts/serve_once.py`.** It serves a file once, to one client IP,
+  then exits, so the private `fctry` image isn't left on a general file
+  server.
+- **`partitions_fp2.csv` comment corrected.** It said OTA can't change the
+  partition table, which is no longer true.
+- **README fix.** It said to check the boot log, but the boot-time calibration
+  messages only appear on serial. The check is now the config dump's
+  `Lux Calibration:` line.
+- **`docs/05` fix.** Without `fctry`, lux falls back to the stock built-in
+  coefficients, not raw values.
+
 ## 2026-11-28 (later) — Edge grid: set cells are excluded; default is now empty
 
 Found while testing the full-review build on a real FP2 (wall mount, Zone
