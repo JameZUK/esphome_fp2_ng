@@ -218,3 +218,7 @@ Behaviour that needs a device test first is listed in
   corrections from `fctry` are used instead.
 - **Radar reset:** the 0x0124 soft reset could replace the GPIO reset.
 - **Thermograph:** 0x0138 / 0x0141 heat-map reports are not decoded.
+- **Radar trace stream:** the radar streams point-cloud and target records
+  to its logging UART by default (0x0901, [protocol.md](protocol.md)). Finding
+  that TX pin on the board would give raw point clouds without touching the
+  ESP link.

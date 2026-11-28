@@ -70,7 +70,7 @@ The full block is in [install.md](install.md#5-write-a-first-config).
 | `target_tracking_interval` | time | `500ms` | Minimum time between `target_tracking` publishes |
 | `emulate_stock` | bool | `false` | Skip the init write burst in Sleep Monitoring. See [Sleep Monitoring setup](#sleep-monitoring-setup) |
 | `fall_detection_sensitivity` | int 0–3 | `1` | Fall sensitivity (0x0123) |
-| `fall_delay_time` | uint16 | not sent | Delay before the radar confirms a fall (0x0179). Unit not documented |
+| `fall_delay_time` | uint16 | not sent | Delay before the radar confirms a fall (0x0179). Unit not known; the fall firmware replaces values above 600 with 20 |
 | `falldown_blind_zone` | grid | not sent | Cells where falls are ignored (0x0180) |
 | `sleep_mount_position` | int 0–3 | not sent | 1 or 2 shifts the bed region a quarter of its width to one side (0x0168). 0 (centred) is the radar default |
 | `sleep_zone_size` | uint32 | radar: 200 × 200 cm | Bed region, `(width_cm << 16) \| length_cm` (0x0169). 160 × 200 cm is `10485960` |

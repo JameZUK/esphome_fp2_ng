@@ -64,7 +64,11 @@ commands. Don't start an ESPHome OTA or power off during a transfer.
 
 ## Getting an image into `mcu_ota`
 
-Extract it from your own backup, then write it over serial:
+Extract it from your own backup, then write it over serial. On some units
+`mcu_ota` is blank in the stock backup (the stock app erases it before writing
+a new radar image); the script then says so. That doesn't stop you flashing
+ESPHome: the radar keeps its own firmware, and only this repair tool needs a
+copy.
 
 ```bash
 python scripts/extract_radar_firmware.py aqara_fp2_<serial>.bin   # writes radar_firmware.bin

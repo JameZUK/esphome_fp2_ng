@@ -305,6 +305,16 @@ def extract_radar_firmware(flash_path: Path) -> tuple[bytes, list[Partition], Pa
 
     raw_blob = data[mcu_ota.offset:mcu_ota.end]
     blob = trim_trailing_ff(raw_blob)
+    if not blob:
+        raise ExtractError(
+            f"the mcu_ota partition (0x{mcu_ota.offset:x}, {mcu_ota.size // 1024} KB) "
+            "is blank (all 0xFF): this backup holds no radar firmware copy. The "
+            "stock app erases mcu_ota when it starts a radar firmware download, "
+            "so some units have none. ESPHome doesn't need it; only the radar "
+            "repair tool does (docs/radar-ota.md). The radar keeps its own "
+            "firmware, so you can still flash ESPHome.",
+            exit_code=3,
+        )
     images = validate_mstr_images(blob, strict=True)
     full_len, _crc = verify_trailer(blob)
     blob = blob + b"\xff" * (full_len - len(blob))  # restore any 0xFF CRC bytes

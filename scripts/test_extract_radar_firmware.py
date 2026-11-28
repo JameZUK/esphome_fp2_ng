@@ -364,8 +364,9 @@ class ExtractRadarFirmwareIntegrationTests(unittest.TestCase):
             path.write_bytes(full)
             with self.assertRaises(erf.ExtractError) as cm:
                 erf.extract_radar_firmware(path)
-            # Empty blob → validate_mstr_images fails with exit code 3
+            # Blank partition → a clear "blank" message, exit code 3
             self.assertEqual(cm.exception.exit_code, 3)
+            self.assertIn("is blank (all 0xFF)", str(cm.exception))
 
 
 class StockBackupTests(unittest.TestCase):

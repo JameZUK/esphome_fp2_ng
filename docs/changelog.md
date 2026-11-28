@@ -126,6 +126,9 @@ Compared with upstream it:
   occupied zones and HTML-escapes names.
 - `extract_radar_firmware.py` checks the trailer CRC32 and reports MSTR
   words 1 and 2 as file count and device ID.
+- `extract_radar_firmware.py` says plainly when `mcu_ota` is blank (some
+  stock units have no radar firmware copy) instead of "radar blob too short".
+- The component builds without `-Wformat` warnings.
 - The card no longer shows "Radar: Presence" or "Radar: Sleep" as a
   warning, and it re-reads the map after an auto-detect or Clear, every
   2 minutes, and after a failed read, so changes made outside it appear
@@ -142,6 +145,11 @@ Compared with upstream it:
 - Documentation reorganised into one file per topic (index in
   [docs/README.md](README.md)); `FLASHING.md` now points to
   [install.md](install.md). New screenshots, and `AGENTS.md` for AI agents.
+- Released under the MIT License (`LICENSE`); code inherited from upstream
+  keeps its author's terms until upstream adds a licence.
+- protocol.md: the 0x0301–0x030A production-test writes (0x0304 can
+  overwrite the radar's phase calibration), 0x0901 trace output, and the
+  0x0168 / 0x0179 fallbacks, checked against the radar code (issue #1).
 - `example_config.yaml` is now a user config (GitHub source, the entity
   names the card expects) instead of a local test build.
 

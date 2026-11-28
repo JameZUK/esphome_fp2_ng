@@ -37,6 +37,7 @@ as `backup/radar_firmware.bin`.
 | 1 | Input problem: missing file or too small for a flash dump | Dump the full `0x0 0x1000000` range |
 | 2 | Partition table problem: bad magic, MD5 mismatch, no `mcu_ota` | Re-dump; ESPHome backups and old stock firmware have no `mcu_ota` |
 | 3 | Image problem: missing `MSTR`, no trailer, trailer CRC32 mismatch | The backup is truncated or corrupt: re-dump and compare two reads |
+| 3 | `mcu_ota` is blank (all 0xFF) | The unit has no radar firmware copy (the stock app erases `mcu_ota` before writing a new radar image). Nothing to extract; you can still flash ESPHome |
 
 ## `sanitize_flash_backup.py`
 
