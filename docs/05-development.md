@@ -214,11 +214,11 @@ which skips the register address write).
   report-enable SubIDs 0x0158/0x0162, which the component turns on when a
   zone `zone_people_count` sensor is configured.
 
-- **Edge grid required for global presence**: The radar does not send global
-  presence/motion reports (0x0103, 0x0104) unless an edge grid is configured.
-  Without it, the radar tracks targets but doesn't trigger binary presence.
-  The component sends a full-coverage default for your `mounting_position`
-  when no `edge_grid` is configured.
+- **Edge grid cells are excluded**: cells set in `edge_grid` are cells the
+  radar does not track targets in, and an all-set grid hides the whole room.
+  The component sends an empty grid when none is configured. An older
+  version of this note said the opposite (that a full-coverage edge grid was
+  needed for presence); a device test on 2026-11-28 disproved it.
 
 ## UART Sniffing (for Protocol Research)
 
