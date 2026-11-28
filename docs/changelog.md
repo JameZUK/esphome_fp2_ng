@@ -128,7 +128,8 @@ Compared with upstream it:
   words 1 and 2 as file count and device ID.
 - `extract_radar_firmware.py` says plainly when `mcu_ota` is blank (some
   stock units have no radar firmware copy) instead of "radar blob too short".
-- The component builds without `-Wformat` warnings.
+- The component builds without `-Wformat` warnings, including the radar
+  firmware download code that `radar_firmware_url` adds (fixed after v2.0.0).
 - The card no longer shows "Radar: Presence" or "Radar: Sleep" as a
   warning, and it re-reads the map after an auto-detect or Clear, every
   2 minutes, and after a failed read, so changes made outside it appear

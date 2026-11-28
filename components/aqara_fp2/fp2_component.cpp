@@ -2737,12 +2737,12 @@ void FP2Component::fw_stage_task_entry_(void *arg) {
   ESP_LOGW(TAG, "=== Firmware staging task started ===");
   uint32_t existing = self->ota_detect_firmware_size_();
   if (existing > 0) {
-    ESP_LOGI(TAG, "Stage firmware: valid firmware already on flash (%u bytes). Re-downloading...", existing);
+    ESP_LOGI(TAG, "Stage firmware: valid firmware already on flash (%" PRIu32 " bytes). Re-downloading...", existing);
   }
 
   if (self->ota_download_firmware_()) {
     uint32_t size = self->ota_detect_firmware_size_();
-    ESP_LOGW(TAG, "Firmware staged: %u bytes written to flash. Ready for OTA.", size);
+    ESP_LOGW(TAG, "Firmware staged: %" PRIu32 " bytes written to flash. Ready for OTA.", size);
   } else {
     ESP_LOGE(TAG, "Firmware staging failed");
   }
@@ -2992,7 +2992,7 @@ bool FP2Component::ota_download_firmware_() {
     uint32_t this_chunk = std::min(ERASE_CHUNK, erase_size - off);
     err = esp_partition_erase_range(mcu_ota_partition_, off, this_chunk);
     if (err != ESP_OK) {
-      ESP_LOGE(TAG, "OTA: partition erase failed at offset %u (0x%x)", off, err);
+      ESP_LOGE(TAG, "OTA: partition erase failed at offset %" PRIu32 " (0x%x)", off, err);
       esp_http_client_close(client);
       esp_http_client_cleanup(client);
       return false;
@@ -3000,7 +3000,7 @@ bool FP2Component::ota_download_firmware_() {
     feed_wdt_if_loop_task_();
     delay(1);  // yield to scheduler (idle task must run)
     if ((off & 0xfffff) == 0) {
-      ESP_LOGI(TAG, "OTA: erased %u/%u bytes", off + this_chunk, erase_size);
+      ESP_LOGI(TAG, "OTA: erased %" PRIu32 "/%" PRIu32 " bytes", off + this_chunk, erase_size);
     }
   }
 
@@ -3046,7 +3046,7 @@ bool FP2Component::ota_download_firmware_() {
     written += read;
     int pct = (int)(written * 100 / content_length);
     if (pct / 10 != last_pct / 10) {
-      ESP_LOGI(TAG, "OTA: download %d%% (%u/%d bytes)", pct, written, content_length);
+      ESP_LOGI(TAG, "OTA: download %d%% (%" PRIu32 "/%d bytes)", pct, written, content_length);
       last_pct = pct;
     }
 
