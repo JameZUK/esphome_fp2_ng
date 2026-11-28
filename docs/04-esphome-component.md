@@ -215,11 +215,9 @@ Four button entities manage the radar's calibration:
   The radar identifies interference sources and sends back
   `INTERFERENCE_AUTO_SET` (0x0125) with the detected interference grid.
 
-- **`clear_edge`** — sends the **full-coverage default** grid to `EDGE_MAP`
-  (0x0107), not an empty one (an empty edge grid stops presence reports).
-  The default is every cell the radar can use for your `mounting_position`,
-  14 rows: wall `0xFFFF`, left corner `0xFFFC`, right corner `0x3FFF` per row.
-  Updates the card sensor.
+- **`clear_edge`** — sends an **empty** grid to `EDGE_MAP` (0x0107). Edge
+  cells are cells the radar ignores, so an empty grid lets it track the
+  whole field of view. Updates the card sensor.
 
 - **`clear_interference`** — sends an empty grid to `INTERFERENCE_MAP` (0x0110),
   clearing all interference source markers. Updates the card sensor.

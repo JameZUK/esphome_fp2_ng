@@ -573,8 +573,8 @@ forwarded cloud write. The radar keeps its own configuration in flash.
       [Report-enable attributes](#report-enable-attributes-0x0157--0x0158--0x0162--0x0163)),
       LOCATION_REPORT_ENABLE, mount position, dwell/walking-distance enables,
       and the optional sleep/fall parameters. 0x0169 goes as UINT32.
-   2. Grid maps: interference, entry/exit, edge (the mount-specific default
-      if no `edge_grid` is configured).
+   2. Grid maps: interference, entry/exit, edge (an empty grid if no
+      `edge_grid` is configured).
    3. Zone maps with per-zone sensitivity.
    4. Zone activation list (0x0202).
    5. Per-zone close/away enable (0x0153).
@@ -660,27 +660,38 @@ reached. Left-corner zone grids now sit two columns further left on the
 radar, and wall-mount grids one column, so re-check zones drawn under the
 old mapping against the card.
 
-## Edge Grid Requirement
+## Edge Grid (0x0107): Set Cells Are Excluded
 
-The radar does **not** send global presence/motion reports (0x0103, 0x0104)
-unless an edge grid (0x0107) is configured. Without it, the radar tracks targets
-(0x0117 data flows) but never triggers binary presence detection.
-(Empirical observation; not re-traced in the radar code.)
+**Cells set in the edge grid are cells the radar treats as room edge and
+does not track targets in.** An edge grid with every cell set hides the
+whole room. This was confirmed on a device on 2026-11-28 (wall mount, FW1,
+zone mode):
 
-If no `edge_grid` is specified in the ESPHome config, the component sends a
-full-coverage default for the configured mount, covering rows 0–13:
+| Edge grid | Result while people walked in front of the sensor |
+|-----------|---------------------------------------------------|
+| every cell set (the old "full-coverage" default, `0xFFFF` × 14 rows) | no targets at all for several minutes; no presence or motion reports |
+| empty (all zero), sent at runtime | track allocated within seconds; presence (0x0104 = 1), motion (0x0103), zone presence (0x0142) and zone motion (0x0115) reported; the 0x0117 zone byte followed the target in and out of zone 1 |
 
-| Mount | Row value | Columns |
-|-------|-----------|---------|
-| wall | `0xFFFF` | 0–15 |
-| left corner | `0xFFFC` | 0–13 |
-| right corner | `0x3FFF` | 2–15 |
+Earlier captures were consistent with this: every target the radar
+reported sat in cells the edge grid left clear.
 
-The same grid is used by the "clear edge" button. An earlier version of this
-doc said the default was `0x3FFC`; the code actually sent `0x3FFF`
-(columns 2–15) for every mount, which left a 1 m strip outside the edge grid
-on left-corner and wall mounts. On a wall mount the default still stops at
-row 13 (7 m), although the radar can track to row 19 (10 m).
+If no `edge_grid` is specified, the component sends an **empty** edge grid.
+That also clears any stale grid the radar kept in flash. **Clear Room
+Boundaries** sends an empty grid too. Mark cells in `edge_grid` only for
+areas you want ignored, such as space beyond a wall or a doorway into
+another room. The radar's own auto-calibration (**Calibrate Room
+Boundaries**, 0x0150 → 0x0149) returns a grid in the same format.
+
+**Superseded.** Earlier versions of this section claimed:
+- the radar sends no presence/motion reports unless an edge grid is
+  configured;
+- a "full-coverage" default should therefore be sent.
+
+Both were wrong. The 2026-11-28 device test shows presence and motion with an
+empty grid, and no tracking at all with a full one. The component sent full
+coverage (columns 2–15) from April to November 2026; if your sensor showed
+phantom targets near one side, latched presence or a people count stuck at 0,
+that was the cause.
 
 ## Sleep Stage (SubID 0x0203)
 

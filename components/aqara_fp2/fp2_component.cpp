@@ -495,35 +495,25 @@ void FP2Component::trigger_reset_absence() {
   enqueue_command_(OpCode::WRITE, AttrId::RESET_ABSENT_STATUS, true);
 }
 
-// Full-coverage edge grid for the configured mount: every cell the radar can
-// actually place a target in, rows 0-13 (7 m). The radar's X bounds depend on
-// WALL_CORNER_POS (FW1 FUN_00028da0/289c8/289a8) and its cell column is
-// floor(2 * (4 - x_m)) (FUN_0001e494), giving valid columns:
-//   wall (1): 0-15     left corner (2): 0-13     right corner (3): 2-15
-// The old default used columns 2-15 for every mount, which left a 1 m strip
-// outside the edge grid on left-corner (the default) and wall mounts.
+// Default edge grid: EMPTY. Cells set in the edge grid (0x0107) are cells the
+// radar treats as room edge and does not track targets in. Verified on a
+// device 2026-11-28: with every cell set (the old "full-coverage" default)
+// the radar reported no targets at all while people walked in front of it;
+// with an empty grid it tracked them at once and reported presence, motion
+// and zone presence. Earlier captures only ever showed targets in the cells
+// the edge grid left clear. Sending zeros also clears any stale edge grid the
+// radar kept in flash.
 GridMap FP2Component::default_edge_grid_() const {
-  uint16_t row_bits;
-  switch (mounting_position_) {
-    case 0x02: row_bits = 0xFFFC; break;  // left corner: cols 0-13
-    case 0x03: row_bits = 0x3FFF; break;  // right corner: cols 2-15
-    default:   row_bits = 0xFFFF; break;  // wall: cols 0-15
-  }
   GridMap grid;
   grid.fill(0);
-  for (int r = 0; r < 14; r++) {
-    grid[r * 2] = row_bits >> 8;
-    grid[r * 2 + 1] = row_bits & 0xFF;
-  }
   return grid;
 }
 
 void FP2Component::clear_edge_calibration() {
-  // Reset to the full-coverage default (not empty — empty disables presence
-  // detection). Forget any configured/auto-calibrated grid so the next init
-  // doesn't put the old one back. Lasts until reboot: a YAML edge_grid is
-  // restored at boot.
-  ESP_LOGI(TAG, "Resetting room boundary to full-coverage default...");
+  // Clear the edge grid (no cells excluded). Forget any configured or
+  // auto-calibrated grid so the next init doesn't put the old one back.
+  // Lasts until reboot: a YAML edge_grid is restored at boot.
+  ESP_LOGI(TAG, "Clearing room boundary (empty edge grid)...");
   GridMap default_grid = default_edge_grid_();
   has_edge_grid_ = false;
   enqueue_command_blob2_(AttrId::EDGE_MAP,
@@ -878,7 +868,7 @@ void FP2Component::check_initialization_() {
       // 0x0109 Enter/Exit Label
       enqueue_command_blob2_(AttrId::ENTRY_EXIT_MAP, exit_data);
 
-      // 0x0107 Edge Label — full-coverage default when not configured
+      // 0x0107 Edge Label — empty when not configured (see default_edge_grid_())
       if (has_edge_grid_) {
         enqueue_command_blob2_(AttrId::EDGE_MAP,
             std::vector<uint8_t>(edge_grid_.begin(), edge_grid_.end()));
@@ -886,7 +876,7 @@ void FP2Component::check_initialization_() {
         GridMap default_edge = default_edge_grid_();
         enqueue_command_blob2_(AttrId::EDGE_MAP,
             std::vector<uint8_t>(default_edge.begin(), default_edge.end()));
-        ESP_LOGI(TAG, "No edge_grid configured, sending full-coverage default for this mount");
+        ESP_LOGI(TAG, "No edge_grid configured, sending an empty edge grid");
       }
     }
 

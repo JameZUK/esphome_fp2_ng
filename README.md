@@ -395,11 +395,11 @@ grid: |-
 
 The radar requires **all three grids** to be sent during init for presence/motion reports (SubID 0x0103/0x0104) to work:
 
-1. **Edge grid** (0x0107) — Room boundary
+1. **Edge grid** (0x0107) — cells the radar treats as room edge and ignores
 2. **Entry/exit grid** (0x0109) — Entry/exit zones
 3. **Interference grid** (0x0110) — Interference sources
 
-The component sends empty defaults for any grid not configured in YAML. You only need to configure `edge_grid` explicitly — the others default to empty (no interference, no entry/exit zones).
+The component sends empty defaults for any grid not configured in YAML: no edge cells, no interference, no entry/exit zones. **Don't fill `edge_grid` with `X`.** Set cells are excluded, so an all-`X` edge grid stops the radar tracking anyone. Mark only areas you want ignored, such as space beyond a wall.
 
 **Boot timing:** The radar ACKs commands sent during its ~38-second boot sequence but does not apply them. The component handles this with a double-init: commands are sent on first heartbeat, then re-sent at 45 seconds after boot.
 

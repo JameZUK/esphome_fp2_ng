@@ -2,6 +2,35 @@
 
 Changes from the upstream [hansihe/esphome_fp2](https://github.com/hansihe/esphome_fp2).
 
+## 2026-11-28 (later) — Edge grid: set cells are excluded; default is now empty
+
+Found while testing the full-review build on a real FP2 (wall mount, Zone
+Detection):
+
+- **With an all-set edge grid the radar tracked nobody.** That was the old
+  "full-coverage" default and the all-`X` `edge_grid` many configs used. The
+  radar reported no targets and no presence or motion while people walked in
+  front of it. Sending an **empty** edge grid at runtime made it track
+  immediately: presence, motion, zone presence and zone motion all reported,
+  and the 0x0117 zone byte followed the target in and out of the zone. Every
+  target seen with the old grid sat in the cells it left clear.
+- **The default edge grid is now empty** when `edge_grid` isn't configured,
+  and **Clear Room Boundaries** sends an empty grid. This supersedes the
+  "default edge grid follows `mounting_position`" item in the entry below.
+- **Docs corrected.** Edge cells mark areas to ignore, not the room. The old
+  claim that presence needs an edge grid was wrong.
+- **If your config has an all-`X` `edge_grid`, remove it** or replace it
+  with dots.
+
+Other device findings from the same session:
+- **Radar ACK sequence numbers.** The radar's ACKs do **not** echo our
+  sequence number, so matching ACKs by SubID is correct.
+- **Zone byte.** 0x0117 byte 13 is the zone ID.
+- **Radar debug log.** The radar emits debug strings on 0x0201 (`begin uid:…
+  x:… y:… zid:…`, `end uid:…`).
+- **Orientation.** A face-down sensor reads `DOWN` and confuses the radar's
+  geometry; a wall mount should read `SIDE`.
+
 ## 2026-11-28 — Full review: safety, protocol and build fixes
 
 A fresh-eyes review of the component, the protocol spec, the radar images and
