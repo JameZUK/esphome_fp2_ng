@@ -47,6 +47,7 @@ FP2RadarOtaButton = aqara_fp2_ns.class_("FP2RadarOtaButton", button.Button)
 FP2RadarFwStageButton = aqara_fp2_ns.class_("FP2RadarFwStageButton", button.Button)
 FP2RadarOtaProbeButton = aqara_fp2_ns.class_("FP2RadarOtaProbeButton", button.Button)
 FP2ResetRadarButton = aqara_fp2_ns.class_("FP2ResetRadarButton", button.Button)
+FP2ResetAbsenceButton = aqara_fp2_ns.class_("FP2ResetAbsenceButton", button.Button)
 FP2RebootSensorButton = aqara_fp2_ns.class_("FP2RebootSensorButton", button.Button)
 FP2Zone = aqara_fp2_ns.class_("FP2Zone", cg.Component)
 
@@ -91,6 +92,8 @@ CONF_RADAR_OTA = "radar_ota"
 CONF_RADAR_FW_STAGE = "radar_fw_stage"
 CONF_RADAR_OTA_PROBE = "radar_ota_probe"
 CONF_RESET_RADAR = "reset_radar"
+CONF_RESET_ABSENCE = "reset_absence"
+CONF_DISABLE_EXTENDED_REPORTS = "disable_extended_reports"
 CONF_REBOOT_SENSOR = "reboot_sensor"
 CONF_TELNET_PORT = "telnet_port"
 CONF_FALL_DETECTION = "fall_detection"
@@ -125,68 +128,66 @@ SENSITIVITY_LEVELS = {
 }
 
 
+# The radar's grid is 20 rows x 16 columns of 0.5 m cells, and a target at
+# x/y metres falls in column floor(2*(4-x)) and row floor(2*y) (FW1
+# FUN_0001e494). Which 14 of the 16 columns hold valid positions depends on
+# the mount (FW1 FUN_00028da0/289c8/289a8):
+#   left corner  x in (-3, 4) -> columns 0-13
+#   right corner x in (-4, 3) -> columns 2-15
+#   wall         x in (-4, 4) -> columns 0-15 (the 14x14 grid uses 1-14)
+# The user's 14x14 grid column c is radar column c + GRID_COL_OFFSETS[mount].
+# Rows map 1:1 (user rows 0-13 = 0-7 m). Before 2026-11 the offset was 2 for
+# every mount, which only fitted right-corner mounts.
+GRID_COL_OFFSETS = {
+    "wall": 1,
+    "left_corner": 0,
+    "right_corner": 2,
+}
+
+
 def parse_ascii_grid(value):
     """
-    Parses a 14x14 ASCII grid into a 40-byte (320-bit) protocol blob.
-    Protocol Grid: 20 rows x 16 cols.
-    Active Area: Centered 14x14 (Rows 3-16, Cols 1-14).
+    Validates a 14x14 ASCII grid and returns it as 14 row bitmasks, bit 13 =
+    user column 0. Converted to the radar's 40-byte layout at codegen, once
+    the mounting position (and so the column offset) is known.
 
     Chars: 'x', 'X' = Active. '.', ' ' = Inactive.
     """
     lines = value.strip().splitlines()
-    # Filter out empty lines or comments if needed, but strict 14 lines is better for now
     lines = [li.strip() for li in lines if li.strip()]
 
     if len(lines) != 14:
         raise cv.Invalid(f"Grid must have exactly 14 rows, got {len(lines)}")
 
+    rows = []
     for i, line in enumerate(lines):
-        # Remove whitespace
         clean_line = line.replace(" ", "")
         if len(clean_line) != 14:
             raise cv.Invalid(
                 f"Row {i + 1} must have 14 characters (excluding spaces), got {len(clean_line)}: '{clean_line}'"
             )
-
-    # Initialize 20x16 grid (320 bits -> 40 bytes)
-    # 20 rows * 16 cols
-    grid_data = bytearray(40)
-
-    # Map 14x14 input to 20x16 output
-    # Input Row 0 -> Output Row 3
-    # Input Col 0 -> Output Col 1
-
-    offset_row = 0
-    offset_col = 2
-
-    for r in range(14):
-        line = lines[r].replace(" ", "")
-        out_r = r + offset_row
-
-        # In the protocol:
-        # Each row is 2 bytes (16 bits) Big Endian.
-        # byte[2*r] is High Byte (Cols 0-7)
-        # byte[2*r + 1] is Low Byte (Cols 8-15)
-        # Bit 15 = Col 0 ... Bit 0 = Col 15
-
-        row_val = 0
-
-        for c in range(14):
-            char = line[c]
+        row = 0
+        for c, char in enumerate(clean_line):
             if char in ("x", "X"):
-                out_c = c + offset_col
-                # Set bit at out_c
-                # Standard convention: MSB is index 0.
-                # So Col 0 is 1 << 15
-                bit_mask = 1 << (15 - out_c)
-                row_val |= bit_mask
+                row |= 1 << (13 - c)
+        rows.append(row)
+    return rows
 
-        # Write row_val to buffer (Big Endian)
-        grid_data[out_r * 2] = (row_val >> 8) & 0xFF
-        grid_data[out_r * 2 + 1] = row_val & 0xFF
 
-    gd = list(grid_data)
-    return gd
+def user_grid_to_radar(rows, col_offset):
+    """
+    14 user row bitmasks -> 40-byte radar grid (20 rows x 16 cols, each row a
+    big-endian u16, bit 15 = radar column 0).
+    """
+    grid_data = bytearray(40)
+    for r, row in enumerate(rows):
+        row_val = 0
+        for c in range(14):
+            if row & (1 << (13 - c)):
+                row_val |= 1 << (15 - (c + col_offset))
+        grid_data[r * 2] = (row_val >> 8) & 0xFF
+        grid_data[r * 2 + 1] = row_val & 0xFF
+    return list(grid_data)
 
 
 def grid_to_hex_string(grid_data):
@@ -233,6 +234,11 @@ CONFIG_SCHEMA = (
 
             cv.Optional(CONF_DEBUG_MODE, default=False): cv.boolean,
             cv.Optional(CONF_EMULATE_STOCK, default=False): cv.boolean,
+            # Escape hatch: send the posture / people-count report-enable
+            # SubIDs (0x0157/0x0158/0x0162) as FALSE, as before 2026-11.
+            cv.Optional(CONF_DISABLE_EXTENDED_REPORTS, default=False): cv.boolean,
+            # FALL_SENSITIVITY (0x0123); the radar accepts 0..3.
+            cv.Optional(CONF_FALL_DETECTION_SENSITIVITY): cv.int_range(min=0, max=3),
             cv.Optional(CONF_RADAR_RESET_PIN): pins.gpio_output_pin_schema,
             cv.Optional(CONF_RADAR_FIRMWARE_URL): cv.url,
             cv.Optional(CONF_MOUNTING_POSITION, default="left_corner"): cv.enum(
@@ -278,6 +284,11 @@ CONFIG_SCHEMA = (
                 icon="mdi:target-account",
                 entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
             ),
+            # Forces the radar's presence state to "empty" (SubID 0x0113).
+            cv.Optional(CONF_RESET_ABSENCE): button.button_schema(
+                FP2ResetAbsenceButton,
+                icon="mdi:account-off",
+            ),
             cv.Optional(CONF_FALL_OVERTIME): binary_sensor.binary_sensor_schema(
                 icon="mdi:alert-octagon",
             ),
@@ -314,7 +325,9 @@ CONFIG_SCHEMA = (
                 icon="mdi:restart-alert",
                 entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
             ),
-            cv.Optional(CONF_TELNET_PORT, default=6666): cv.port,
+            # Debug-only raw UART bridge. Off unless a port is given: it has no
+            # authentication and lets anyone on the network inject radar frames.
+            cv.Optional(CONF_TELNET_PORT): cv.port,
 
             cv.Optional("edge_label_grid_sensor"): text_sensor_.text_sensor_schema(entity_category=ENTITY_CATEGORY_DIAGNOSTIC),
             cv.Optional("entry_exit_grid_sensor"): text_sensor_.text_sensor_schema(entity_category=ENTITY_CATEGORY_DIAGNOSTIC),
@@ -323,7 +336,8 @@ CONFIG_SCHEMA = (
             cv.Optional("orientation_sensor"): text_sensor_.text_sensor_schema(entity_category=ENTITY_CATEGORY_DIAGNOSTIC),
 
             cv.Optional(CONF_GLOBAL_ZONE): ZONE_BASE_SCHEMA,
-            cv.Optional(CONF_ZONES): cv.ensure_list(ZONE_SCHEMA),
+            # Zone IDs are 1..N and the radar accepts IDs up to 30 (0x0114).
+            cv.Optional(CONF_ZONES): cv.All(cv.ensure_list(ZONE_SCHEMA), cv.Length(max=30)),
 
             cv.Optional(CONF_RADAR_SOFTWARE_VERSION): text_sensor_.text_sensor_schema(
                 entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
@@ -409,6 +423,7 @@ SENSOR_MAP = {
     CONF_RADAR_FW_STAGE: (button.new_button, "set_radar_fw_stage_button"),
     CONF_RADAR_OTA_PROBE: (button.new_button, "set_radar_ota_probe_button"),
     CONF_RESET_RADAR: (button.new_button, "set_reset_radar_button"),
+    CONF_RESET_ABSENCE: (button.new_button, "set_reset_absence_button"),
     CONF_REBOOT_SENSOR: (button.new_button, "set_reboot_sensor_button"),
     CONF_TARGET_TRACKING: (text_sensor_.new_text_sensor, "set_target_tracking_sensor"),
 
@@ -431,13 +446,20 @@ ZONE_SENSOR_MAP = {
 }
 
 async def to_code(config):
+    # All user grids (zones, edge, exit, interference, fall blind zone) share
+    # one coordinate system; place them on the radar grid for this mount.
+    col_offset = GRID_COL_OFFSETS[str(config[CONF_MOUNTING_POSITION])]
+
+    def radar_grid(rows):
+        return user_grid_to_radar(rows, col_offset)
+
     zones = []
     if CONF_ZONES in config:
         for i, zone_conf in enumerate(config[CONF_ZONES]):
             var = cg.new_Pvariable(
                 zone_conf[CONF_ID],
                 i + 1,
-                zone_conf[CONF_GRID],
+                radar_grid(zone_conf[CONF_GRID]),
                 zone_conf[CONF_PRESENCE_SENSITIVITY],
             )
             await cg.register_component(var, zone_conf)
@@ -448,6 +470,12 @@ async def to_code(config):
                     sens = await new(zone_conf[key])
                     cg.add(getattr(var, funcName)(sens))
 
+            # The Lovelace card needs the zone presence entity's friendly
+            # name (for its label, and to derive the HA entity ID). Pass it at
+            # codegen: EntityBase::get_name() differs across ESPHome releases.
+            if CONF_PRESENCE in zone_conf and zone_conf[CONF_PRESENCE].get(CONF_NAME):
+                cg.add(var.set_card_name(str(zone_conf[CONF_PRESENCE][CONF_NAME])))
+
             zones.append(var)
 
     var = cg.new_Pvariable(config[CONF_ID])
@@ -456,13 +484,19 @@ async def to_code(config):
 
     cg.add(var.set_debug_mode(config[CONF_DEBUG_MODE]))
     cg.add(var.set_emulate_stock(config[CONF_EMULATE_STOCK]))
-    cg.add(var.set_telnet_port(config[CONF_TELNET_PORT]))
+    cg.add(var.set_disable_extended_reports(config[CONF_DISABLE_EXTENDED_REPORTS]))
+    if CONF_FALL_DETECTION_SENSITIVITY in config:
+        cg.add(var.set_fall_detection_sensitivity(config[CONF_FALL_DETECTION_SENSITIVITY]))
+    if CONF_TELNET_PORT in config:
+        cg.add(var.set_telnet_port(config[CONF_TELNET_PORT]))
 
     if CONF_RADAR_FIRMWARE_URL in config:
         cg.add(var.set_radar_firmware_url(config[CONF_RADAR_FIRMWARE_URL]))
         cg.add_define("USE_RADAR_FW_HTTP")
-        # esp_http_client is a core ESP-IDF component — register via ESPHome's helper
-        esp32.include_builtin_idf_component("esp_http_client")
+        # ESPHome 2026.x excludes esp_http_client unless requested; older
+        # releases have no helper and always build it.
+        if hasattr(esp32, "include_builtin_idf_component"):
+            esp32.include_builtin_idf_component("esp_http_client")
         # HTTPS via GitHub raw — needs mbedTLS certificate bundle
         esp32.add_idf_sdkconfig_option("CONFIG_MBEDTLS_CERTIFICATE_BUNDLE", True)
 
@@ -488,7 +522,7 @@ async def to_code(config):
     if CONF_FALL_DELAY_TIME in config:
         cg.add(var.set_fall_delay_time(config[CONF_FALL_DELAY_TIME]))
     if CONF_FALLDOWN_BLIND_ZONE in config:
-        cg.add(var.set_falldown_blind_zone(config[CONF_FALLDOWN_BLIND_ZONE]))
+        cg.add(var.set_falldown_blind_zone(radar_grid(config[CONF_FALLDOWN_BLIND_ZONE])))
 
     if CONF_GLOBAL_ZONE in config:
         global_zone_conf = config[CONF_GLOBAL_ZONE]
@@ -502,13 +536,13 @@ async def to_code(config):
 
 
     if CONF_INTERFERENCE_GRID in config:
-        cg.add(var.set_interference_grid(config[CONF_INTERFERENCE_GRID]))
+        cg.add(var.set_interference_grid(radar_grid(config[CONF_INTERFERENCE_GRID])))
 
     if CONF_EXIT_GRID in config:
-        cg.add(var.set_exit_grid(config[CONF_EXIT_GRID]))
+        cg.add(var.set_exit_grid(radar_grid(config[CONF_EXIT_GRID])))
 
     if CONF_EDGE_GRID in config:
-        cg.add(var.set_edge_grid(config[CONF_EDGE_GRID]))
+        cg.add(var.set_edge_grid(radar_grid(config[CONF_EDGE_GRID])))
 
     cg.add(var.set_zones(zones))
 
@@ -533,20 +567,21 @@ async def to_code(config):
     # Generate map config JSON data at compile time
     map_config_data = {
         "mounting_position": config[CONF_MOUNTING_POSITION],
+        "grid_col_offset": col_offset,
         "left_right_reverse": config[CONF_LEFT_RIGHT_REVERSE],
     }
 
     # Add grids if present
     if CONF_INTERFERENCE_GRID in config:
         map_config_data["interference_grid"] = grid_to_hex_string(
-            config[CONF_INTERFERENCE_GRID]
+            radar_grid(config[CONF_INTERFERENCE_GRID])
         )
 
     if CONF_EXIT_GRID in config:
-        map_config_data["exit_grid"] = grid_to_hex_string(config[CONF_EXIT_GRID])
+        map_config_data["exit_grid"] = grid_to_hex_string(radar_grid(config[CONF_EXIT_GRID]))
 
     if CONF_EDGE_GRID in config:
-        map_config_data["edge_grid"] = grid_to_hex_string(config[CONF_EDGE_GRID])
+        map_config_data["edge_grid"] = grid_to_hex_string(radar_grid(config[CONF_EDGE_GRID]))
 
     # Add zones
     if CONF_ZONES in config:
@@ -554,7 +589,7 @@ async def to_code(config):
         for zone_conf in config[CONF_ZONES]:
             zone_data = {
                 "sensitivity": zone_conf[CONF_PRESENCE_SENSITIVITY],
-                "grid": grid_to_hex_string(zone_conf[CONF_GRID]),
+                "grid": grid_to_hex_string(radar_grid(zone_conf[CONF_GRID])),
             }
             zones_data.append(zone_data)
         map_config_data["zones"] = zones_data
