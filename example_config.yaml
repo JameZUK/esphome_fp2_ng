@@ -37,6 +37,15 @@ api:
         - api.respond:
             data: !lambda |-
               id(fp2).json_get_map_data(root);
+    # Lets the card's map editor save zones and boundaries to the sensor.
+    - action: set_map_config
+      supports_response: only
+      variables:
+        config: string
+      then:
+        - api.respond:
+            data: !lambda |-
+              id(fp2).json_set_map_data(config, root);
 
 ota:
   - platform: esphome

@@ -19,6 +19,7 @@ from esphome.const import (
     DEVICE_CLASS_OCCUPANCY,
     DEVICE_CLASS_MOTION,
     STATE_CLASS_MEASUREMENT,
+    ENTITY_CATEGORY_CONFIG,
     ENTITY_CATEGORY_DIAGNOSTIC,
     UNIT_CELSIUS,
     ICON_THERMOMETER,
@@ -190,6 +191,35 @@ def user_grid_to_radar(rows, col_offset):
     return list(grid_data)
 
 
+def zone_card_names(zone_conf, index):
+    """(label, presence, motion, people, posture) names for the Lovelace card."""
+
+    def entity_name(key):
+        conf = zone_conf.get(key)
+        return str(conf.get(CONF_NAME) or "") if conf else ""
+
+    presence = entity_name(CONF_PRESENCE)
+    label = zone_conf.get(CONF_NAME)
+    if not label:
+        for suffix in (" Presence", " Occupancy"):
+            if presence.endswith(suffix) and len(presence) > len(suffix):
+                label = presence[: -len(suffix)]
+                break
+    if not label:
+        zone_id = zone_conf[CONF_ID]
+        if getattr(zone_id, "is_manual", False) and zone_id.id:
+            label = str(zone_id.id).replace("_", " ").strip().capitalize()
+        else:
+            label = f"Zone {index + 1}"
+    return (
+        str(label),
+        presence,
+        entity_name(CONF_MOTION),
+        entity_name(CONF_ZONE_PEOPLE_COUNT),
+        entity_name(CONF_POSTURE),
+    )
+
+
 def grid_to_hex_string(grid_data):
     """Convert a 40-byte grid to a compact hex string for storage."""
     return "".join(f"{b:02x}" for b in grid_data)
@@ -212,6 +242,9 @@ ZONE_SCHEMA = (
     cv.Schema(
         {
             cv.GenerateID(CONF_ID): cv.declare_id(FP2Zone),
+            # Label the Lovelace card shows for this zone (e.g. "Bed").
+            # Defaults to the presence entity's name minus " Presence".
+            cv.Optional(CONF_NAME): cv.string_strict,
             cv.Required(CONF_GRID): parse_ascii_grid,
             cv.Optional("zone_map_sensor"): text_sensor_.text_sensor_schema(entity_category=ENTITY_CATEGORY_DIAGNOSTIC),
             cv.Optional(CONF_ZONE_PEOPLE_COUNT): sensor.sensor_schema(
@@ -250,10 +283,14 @@ CONFIG_SCHEMA = (
             cv.Optional(CONF_EXIT_GRID): parse_ascii_grid,
             cv.Optional(CONF_EDGE_GRID): parse_ascii_grid,
 
-            cv.Optional(CONF_TARGET_TRACKING): text_sensor_.text_sensor_schema(entity_category=ENTITY_CATEGORY_DIAGNOSTIC),
+            cv.Optional(CONF_TARGET_TRACKING): text_sensor_.text_sensor_schema(
+                icon="mdi:target-account", entity_category=ENTITY_CATEGORY_DIAGNOSTIC
+            ),
             cv.Optional(CONF_TARGET_TRACKING_INTERVAL, default="500ms"): cv.positive_time_period_milliseconds,
             cv.Optional(CONF_LOCATION_REPORT_SWITCH): switch.switch_schema(
-                FP2LocationSwitch
+                FP2LocationSwitch,
+                icon="mdi:crosshairs-gps",
+                entity_category=ENTITY_CATEGORY_CONFIG,
             ),
             cv.Optional(CONF_OPERATING_MODE): select.select_schema(
                 FP2OperatingModeSelect,
@@ -262,32 +299,33 @@ CONFIG_SCHEMA = (
             cv.Optional(CONF_CALIBRATE_EDGE): button.button_schema(
                 FP2CalibrateEdgeButton,
                 icon="mdi:border-all-variant",
-                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+                entity_category=ENTITY_CATEGORY_CONFIG,
             ),
             cv.Optional(CONF_CALIBRATE_INTERFERENCE): button.button_schema(
                 FP2CalibrateInterferenceButton,
                 icon="mdi:signal-off",
-                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+                entity_category=ENTITY_CATEGORY_CONFIG,
             ),
             cv.Optional(CONF_CLEAR_EDGE): button.button_schema(
                 FP2ClearEdgeButton,
                 icon="mdi:border-none-variant",
-                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+                entity_category=ENTITY_CATEGORY_CONFIG,
             ),
             cv.Optional(CONF_CLEAR_INTERFERENCE): button.button_schema(
                 FP2ClearInterferenceButton,
                 icon="mdi:signal-off",
-                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+                entity_category=ENTITY_CATEGORY_CONFIG,
             ),
             cv.Optional(CONF_DELETE_FALSE_TARGETS): button.button_schema(
                 FP2DeleteFalseTargetsButton,
                 icon="mdi:target-account",
-                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+                entity_category=ENTITY_CATEGORY_CONFIG,
             ),
             # Forces the radar's presence state to "empty" (SubID 0x0113).
             cv.Optional(CONF_RESET_ABSENCE): button.button_schema(
                 FP2ResetAbsenceButton,
                 icon="mdi:account-off",
+                entity_category=ENTITY_CATEGORY_CONFIG,
             ),
             cv.Optional(CONF_FALL_OVERTIME): binary_sensor.binary_sensor_schema(
                 icon="mdi:alert-octagon",
@@ -470,11 +508,10 @@ async def to_code(config):
                     sens = await new(zone_conf[key])
                     cg.add(getattr(var, funcName)(sens))
 
-            # The Lovelace card needs the zone presence entity's friendly
-            # name (for its label, and to derive the HA entity ID). Pass it at
-            # codegen: EntityBase::get_name() differs across ESPHome releases.
-            if CONF_PRESENCE in zone_conf and zone_conf[CONF_PRESENCE].get(CONF_NAME):
-                cg.add(var.set_card_name(str(zone_conf[CONF_PRESENCE][CONF_NAME])))
+            # The Lovelace card needs the zone's label and its entities'
+            # friendly names (to find them in HA). Pass them at codegen:
+            # EntityBase::get_name() differs across ESPHome releases.
+            cg.add(var.set_names(*zone_card_names(zone_conf, i)))
 
             zones.append(var)
 

@@ -2,6 +2,46 @@
 
 Changes from the upstream [hansihe/esphome_fp2](https://github.com/hansihe/esphome_fp2).
 
+## 2026-11-28 (night): Lovelace card v2 and drawing the map from Home Assistant
+
+**Card, rewritten:**
+- Shadow DOM and SVG, with no HTML strings. It follows the HA theme in light
+  and dark.
+- A visual editor with a device picker. `entity_prefix` configs still work.
+- A live map with the sensor's field of view, 1 m distance rings, animated
+  people with trails and tap-for-details, zone outlines that fill when
+  occupied, and a legend that turns layers on and off.
+- Status chips, and a panel that follows the mode: a zone list in Zone
+  Detection, vitals in Sleep Monitoring.
+- **A map editor:** paint zones, excluded cells, interference spots and
+  entrances, set zone sensitivity, run auto-detect, show the grid as YAML, and
+  save to the sensor or reset to the YAML.
+- Posture comes from the component's mapping (1 standing, 2 sitting, 3 lying).
+  It's only shown when posture reports are on: without them the radar puts 2
+  in every record.
+
+**Firmware:**
+- New `set_map_config` API action (`json_set_map_data`). It validates the
+  whole request first, applies it to the radar at once, and saves it in
+  preferences.
+- Saved grids replace the YAML grids until the YAML grid changes (hash check)
+  or the map is reset. The auto-calibration results and the Clear buttons now
+  persist the same way. Before, a reboot brought the YAML grid back.
+- `get_map_config` is now version 2:
+  - all grids are always present, plus override flags;
+  - zone `index`, `id`, `label`, `overridden` and entity names;
+  - `posture_reports`.
+- Zones take an optional `name:` (the label shown on the map).
+- **Entity categories:**
+  - Configuration: Report Targets, the calibrate, clear, delete-false-targets
+    and reset-absence buttons (they were Diagnostic, or none).
+  - New icons for Report Targets and Targets.
+
+**Dashboard:** [examples/fp2-dashboard.yaml](../examples/fp2-dashboard.yaml)
+is a sections view with the map, presence and zone tiles, Sleep and Fall
+sections that appear only in their modes, and grouped settings and
+diagnostics.
+
 ## 2026-11-28 (later) — Edge grid: set cells are excluded; default is now empty
 
 Found while testing the full-review build on a real FP2 (wall mount, Zone

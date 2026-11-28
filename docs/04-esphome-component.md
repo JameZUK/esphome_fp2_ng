@@ -82,11 +82,11 @@ Commands are queued in a `std::deque<FP2Command>` and sent sequentially:
 | `heart_rate_deviation` | sensor (bpm) | measurement | Derived ESP-side: population std-dev of the last 10 HR samples. The radar does not emit a deviation field. |
 | `walking_distance` | sensor | measurement (m) | Cumulative walking distance (SubID 0x0174, confirmed cm÷100) |
 | `target_tracking` | text_sensor | diagnostic | Base64-encoded target data (SubID 0x0117) |
-| `location_report_switch` | switch | — | Show/hide target tracking data (see below) |
-| `calibrate_edge` | button | diagnostic | Trigger edge boundary auto-calibration |
-| `calibrate_interference` | button | diagnostic | Trigger interference auto-calibration |
-| `clear_edge` | button | diagnostic | Clear/reset room boundary calibration |
-| `clear_interference` | button | diagnostic | Clear/reset interference calibration |
+| `location_report_switch` | switch | config | Turns the 0x0117 target stream (live tracking) on and off (see below) |
+| `calibrate_edge` | button | config | Auto-detect room boundaries; the result is saved on the sensor |
+| `calibrate_interference` | button | config | Auto-detect interference sources; the result is saved on the sensor |
+| `clear_edge` | button | config | Clear the room boundary (saved; Reset to YAML in the card undoes it) |
+| `clear_interference` | button | config | Clear the interference grid (saved, like `clear_edge`) |
 | `radar_fw_stage` | button | diagnostic | **EXPERIMENTAL** — Stage radar firmware from URL to flash |
 | `radar_ota` | button | diagnostic | **EXPERIMENTAL** — Flash staged firmware to radar via XMODEM |
 | `radar_temperature` | sensor | temperature | Radar chip temperature in Celsius |
@@ -657,7 +657,8 @@ esp32:
 
 ### Map Config Service (for Lovelace Card)
 
-To use the custom Lovelace card, add this API action:
+The Lovelace card uses two API actions: `get_map_config` to read the map and
+`set_map_config` to save edits from its map editor. Add both:
 
 ```yaml
 api:
@@ -670,7 +671,65 @@ api:
         - api.respond:
             data: !lambda |-
               id(fp2).json_get_map_data(root);
+    # Lets the card's map editor save zones and boundaries to the sensor.
+    - action: set_map_config
+      supports_response: only
+      variables:
+        config: string
+      then:
+        - api.respond:
+            data: !lambda |-
+              id(fp2).json_set_map_data(config, root);
 ```
+
+**Grid format.** Every grid in both actions is 56 hex characters: the
+radar's 16-bit row words for rows 0–13 (0–7 m), row 0 first, with bit 15 =
+radar column 0. User grid column `c` is radar column `c + grid_col_offset`
+(0 left corner, 1 wall, 2 right corner).
+
+**`get_map_config` response** (version 2):
+
+| Key | Meaning |
+|-----|---------|
+| `version` | 2 |
+| `mounting_position`, `grid_col_offset`, `left_right_reverse` | Mount geometry |
+| `posture_reports` | true when 0x0157 is on, i.e. 0x0117 byte 12 is a real posture |
+| `edge_grid`, `exit_grid`, `interference_grid` | Live grids (empty if unset) |
+| `overrides` | `{edge, exit, interference}`: true where a saved runtime edit replaces the YAML |
+| `zones[]` | `index`, `id` (radar zone ID), `label`, `sensitivity` (1–3), `grid`, `overridden`, `name` (presence entity name, for v1 cards) and `entities` (`presence` / `motion` / `people` / `posture` friendly names) |
+
+**`set_map_config`** takes one string, `config`, holding JSON. Every key is
+optional:
+
+```json
+{
+  "edge_grid": "<56 hex>",
+  "exit_grid": "<56 hex>",
+  "interference_grid": "<56 hex>",
+  "zones": [{ "index": 0, "grid": "<56 hex>", "sensitivity": 3 }]
+}
+```
+
+or `{"reset": true}` to drop every saved edit and return to the YAML grids.
+The response is `{"success": true, "map": {...}}` with the same map as
+`get_map_config`, or `{"success": false, "error": "..."}`.
+
+Behaviour:
+- **All or nothing:** the whole request is validated before anything changes.
+- **Busy radar:** it's refused while a radar firmware update runs.
+- **Rows 14–19 are kept:** these rows (7–10 m) of the current grid survive,
+  so cells that auto-calibration marked further out aren't lost.
+- **Applied at once:** changed grids go straight to the radar (0x0107, 0x0109,
+  0x0110, 0x0114, 0x0151) if it has been initialised; otherwise the next init
+  sends them.
+- **Saved on the device:** grids are written to ESPHome preferences and flushed
+  at once. They replace the YAML grids at boot.
+- **YAML changes win:** each saved grid is tagged with a hash of the YAML
+  default it replaced. If that grid (or a zone's sensitivity) is changed in the
+  YAML, the hash no longer matches and the saved copy is ignored, so the newest
+  edit always wins.
+- **Buttons persist too:** the auto-calibration results (0x0149 / 0x0125) and
+  the Clear Room Boundaries / Clear Interference buttons save the same way.
 
 ### Other Options and Buttons
 

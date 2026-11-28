@@ -189,6 +189,10 @@ void FP2Component::setup() {
              saved_mode, sleep_mode_active_, fall_only_mode_active_);
   }
 
+  // Map edits made at runtime (card editor, calibration, Clear buttons)
+  // replace the YAML grids until the YAML grid itself changes.
+  load_map_overrides_();
+
   // Look up the radar firmware staging partition by name. Pointer may be
   // null if the partition table doesn't include mcu_ota (e.g. running on a
   // stock ESPHome partition layout that hasn't been re-flashed for this
@@ -510,29 +514,24 @@ GridMap FP2Component::default_edge_grid_() const {
 }
 
 void FP2Component::clear_edge_calibration() {
-  // Clear the edge grid (no cells excluded). Forget any configured or
-  // auto-calibrated grid so the next init doesn't put the old one back.
-  // Lasts until reboot: a YAML edge_grid is restored at boot.
+  // Clear the edge grid (no cells excluded) and keep it cleared across
+  // reboots, until the map is reset to the YAML defaults or the YAML
+  // edge_grid changes.
   ESP_LOGI(TAG, "Clearing room boundary (empty edge grid)...");
-  GridMap default_grid = default_edge_grid_();
-  has_edge_grid_ = false;
-  enqueue_command_blob2_(AttrId::EDGE_MAP,
-      std::vector<uint8_t>(default_grid.begin(), default_grid.end()));
-  if (edge_label_grid_sensor_ != nullptr) {
-    edge_label_grid_sensor_->publish_state(grid_to_hex_card_format(default_grid));
-  }
+  edge_grid_ = default_edge_grid_();
+  has_edge_grid_ = true;
+  persist_layer_(MapLayer::EDGE);
+  global_preferences->sync();
+  send_layer_(MapLayer::EDGE);
 }
 
 void FP2Component::clear_interference_calibration() {
   ESP_LOGI(TAG, "Clearing interference calibration (sending empty grid)...");
   interference_grid_.fill(0);
-  has_interference_grid_ = false;  // next init sends the empty default too
-  std::vector<uint8_t> empty_grid(40, 0x00);
-  enqueue_command_blob2_(AttrId::INTERFERENCE_MAP, empty_grid);
-  if (interference_grid_sensor_ != nullptr) {
-    GridMap empty{};
-    interference_grid_sensor_->publish_state(grid_to_hex_card_format(empty));
-  }
+  has_interference_grid_ = true;
+  persist_layer_(MapLayer::INTERFERENCE);
+  global_preferences->sync();
+  send_layer_(MapLayer::INTERFERENCE);
 }
 
 void FP2CalibrateInterferenceButton::press_action() {
@@ -1929,13 +1928,10 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
                 ESP_LOGI(TAG, "Received auto-calibrated edge grid (%d bytes)", blob_len);
                 std::copy(payload.begin() + 5, payload.begin() + 45, edge_grid_.begin());
                 has_edge_grid_ = true;
-                // Apply to radar
-                enqueue_command_blob2_(AttrId::EDGE_MAP,
-                    std::vector<uint8_t>(edge_grid_.begin(), edge_grid_.end()));
-                // Update card sensor
-                if (edge_label_grid_sensor_ != nullptr) {
-                    edge_label_grid_sensor_->publish_state(grid_to_hex_card_format(edge_grid_));
-                }
+                // Keep it across reboots, apply it, update the card sensor.
+                persist_layer_(MapLayer::EDGE);
+                global_preferences->sync();
+                send_layer_(MapLayer::EDGE);
             }
         }
         break;
@@ -1948,13 +1944,10 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
                 ESP_LOGI(TAG, "Received auto-calibrated interference grid (%d bytes)", blob_len);
                 std::copy(payload.begin() + 5, payload.begin() + 45, interference_grid_.begin());
                 has_interference_grid_ = true;
-                // Apply to radar
-                enqueue_command_blob2_(AttrId::INTERFERENCE_MAP,
-                    std::vector<uint8_t>(interference_grid_.begin(), interference_grid_.end()));
-                // Update card sensor
-                if (interference_grid_sensor_ != nullptr) {
-                    interference_grid_sensor_->publish_state(grid_to_hex_card_format(interference_grid_));
-                }
+                // Keep it across reboots, apply it, update the card sensor.
+                persist_layer_(MapLayer::INTERFERENCE);
+                global_preferences->sync();
+                send_layer_(MapLayer::INTERFERENCE);
             }
         }
         break;
@@ -2441,40 +2434,304 @@ const char* FP2Component::get_mounting_position_string_() {
   }
 }
 
+// Map data for the Lovelace card. Grids are 56 hex chars: the radar's row
+// words for rows 0-13 (bit 15 = radar column 0); user column c is radar
+// column c + grid_col_offset.
 void FP2Component::json_get_map_data(JsonObject root) {
-  // Global settings
+  root["version"] = 2;
   root["mounting_position"] = get_mounting_position_string_();
   // User grid column c is radar grid column c + grid_col_offset, per mount
   // (GRID_COL_OFFSETS in __init__.py). The card needs it to read the grids
   // and place targets.
   root["grid_col_offset"] = mounting_position_ == 0x02 ? 0 : (mounting_position_ == 0x03 ? 2 : 1);
   root["left_right_reverse"] = left_right_reverse_;
+  // 0x0117 byte 12 only carries a real posture while posture reports
+  // (0x0157) are on; otherwise the radar fills in a constant.
+  bool posture_reports = false;
+  for (auto *z : zones_) posture_reports |= z->posture_sensor != nullptr;
+  root["posture_reports"] = posture_reports && !disable_extended_reports_;
 
-  // Global grids (if configured)
-  if (has_interference_grid_) {
-    root["interference_grid"] = grid_to_hex_card_format(interference_grid_);
-  }
-  if (has_exit_grid_) {
-    root["exit_grid"] = grid_to_hex_card_format(exit_grid_);
-  }
-  if (has_edge_grid_) {
-    root["edge_grid"] = grid_to_hex_card_format(edge_grid_);
+  // Live grids (an unset grid is reported as empty).
+  static const char *const KEYS[3] = {"edge_grid", "exit_grid", "interference_grid"};
+  static const char *const NAMES[3] = {"edge", "exit", "interference"};
+  JsonObject overrides = root["overrides"].to<JsonObject>();
+  for (int i = 0; i < 3; i++) {
+    auto layer = static_cast<MapLayer>(i);
+    root[KEYS[i]] = grid_to_hex_card_format(layer_has_(layer) ? layer_grid_(layer) : GridMap{});
+    overrides[NAMES[i]] = layer_state_[i].overridden;
   }
 
-  // Zones
-  if (!zones_.empty()) {
-    JsonArray zones_array = root["zones"].to<JsonArray>();
-    for (FP2Zone *zone : zones_) {
-      JsonObject zone_obj = zones_array.add<JsonObject>();
-      zone_obj["sensitivity"] = zone->sensitivity;
-      zone_obj["grid"] = grid_to_hex_card_format(zone->grid);
-      // Friendly name of the zone's presence entity (e.g. "Bed Presence").
-      // The card shows it and derives binary_sensor.<device>_<slug> from it.
-      if (!zone->card_name.empty()) {
-        zone_obj["name"] = zone->card_name;
+  JsonArray zones_array = root["zones"].to<JsonArray>();
+  for (size_t i = 0; i < zones_.size(); i++) {
+    FP2Zone *zone = zones_[i];
+    JsonObject zone_obj = zones_array.add<JsonObject>();
+    zone_obj["index"] = (int) i;
+    zone_obj["id"] = zone->id;
+    zone_obj["label"] = zone->label;
+    zone_obj["sensitivity"] = zone->sensitivity;
+    zone_obj["grid"] = grid_to_hex_card_format(zone->grid);
+    zone_obj["overridden"] = zone->overridden;
+    // Friendly names of the zone's entities. "name" (the presence entity)
+    // is kept for cards older than v2.
+    if (!zone->card_name.empty()) zone_obj["name"] = zone->card_name;
+    JsonObject ent = zone_obj["entities"].to<JsonObject>();
+    if (zone->presence_sensor != nullptr) ent["presence"] = zone->card_name;
+    if (zone->motion_sensor != nullptr) ent["motion"] = zone->motion_name;
+    if (zone->zone_people_count_sensor != nullptr) ent["people"] = zone->people_name;
+    if (zone->posture_sensor != nullptr) ent["posture"] = zone->posture_name;
+  }
+}
+
+// --- Runtime map editing ---
+
+static const char *const MAP_LAYER_PREF_KEYS[3] = {"fp2_map_edge", "fp2_map_exit", "fp2_map_interference"};
+static const char *const MAP_LAYER_NAMES[3] = {"edge", "exit", "interference"};
+
+GridMap &FP2Component::layer_grid_(MapLayer layer) {
+  switch (layer) {
+    case MapLayer::EDGE: return edge_grid_;
+    case MapLayer::EXIT: return exit_grid_;
+    default: return interference_grid_;
+  }
+}
+
+bool &FP2Component::layer_has_(MapLayer layer) {
+  switch (layer) {
+    case MapLayer::EDGE: return has_edge_grid_;
+    case MapLayer::EXIT: return has_exit_grid_;
+    default: return has_interference_grid_;
+  }
+}
+
+uint32_t FP2Component::map_hash_(const GridMap &grid, uint8_t extra) {
+  uint32_t h = 2166136261UL;  // FNV-1a
+  auto mix = [&h](uint8_t b) {
+    h ^= b;
+    h *= 16777619UL;
+  };
+  mix(0x02);  // format version
+  for (uint8_t b : grid) mix(b);
+  mix(extra);
+  return h == 0 ? 1 : h;  // 0 means "no saved edit"
+}
+
+void FP2Component::load_map_overrides_() {
+  for (int i = 0; i < 3; i++) {
+    auto layer = static_cast<MapLayer>(i);
+    LayerState &st = layer_state_[i];
+    st.yaml_grid = layer_grid_(layer);
+    st.yaml_has = layer_has_(layer);
+    st.pref = global_preferences->make_preference<MapLayerPref>(fnv1_hash(MAP_LAYER_PREF_KEYS[i]));
+    MapLayerPref saved{};
+    const uint32_t yaml_hash = map_hash_(st.yaml_has ? st.yaml_grid : GridMap{}, st.yaml_has);
+    if (st.pref.load(&saved) && saved.yaml_hash != 0) {
+      if (saved.yaml_hash == yaml_hash) {
+        layer_grid_(layer) = saved.grid;
+        layer_has_(layer) = true;
+        st.overridden = true;
+        ESP_LOGI(TAG, "Using the %s grid saved on the device", MAP_LAYER_NAMES[i]);
+      } else {
+        ESP_LOGI(TAG, "YAML %s grid changed: ignoring the one saved on the device", MAP_LAYER_NAMES[i]);
       }
     }
   }
+  for (FP2Zone *z : zones_) {
+    std::string key = "fp2_map_zone_" + std::to_string(z->id);
+    z->map_pref = global_preferences->make_preference<MapZonePref>(fnv1_hash(key.c_str()));
+    MapZonePref saved{};
+    if (z->map_pref.load(&saved) && saved.yaml_hash != 0) {
+      if (saved.yaml_hash == map_hash_(z->yaml_grid, z->yaml_sensitivity) && saved.sensitivity >= 1 &&
+          saved.sensitivity <= 3) {
+        z->grid = saved.grid;
+        z->sensitivity = saved.sensitivity;
+        z->overridden = true;
+        ESP_LOGI(TAG, "Using the zone %u map saved on the device", z->id);
+      } else {
+        ESP_LOGI(TAG, "YAML for zone %u changed: ignoring the map saved on the device", z->id);
+      }
+    }
+  }
+}
+
+void FP2Component::persist_layer_(MapLayer layer) {
+  LayerState &st = layer_state_[static_cast<int>(layer)];
+  MapLayerPref p{};
+  p.yaml_hash = map_hash_(st.yaml_has ? st.yaml_grid : GridMap{}, st.yaml_has);
+  p.grid = layer_has_(layer) ? layer_grid_(layer) : GridMap{};
+  st.overridden = true;
+  st.pref.save(&p);
+}
+
+void FP2Component::persist_zone_(FP2Zone *zone) {
+  MapZonePref p{};
+  p.yaml_hash = map_hash_(zone->yaml_grid, zone->yaml_sensitivity);
+  p.grid = zone->grid;
+  p.sensitivity = zone->sensitivity;
+  zone->overridden = true;
+  zone->map_pref.save(&p);
+}
+
+// Applies a layer to the radar now (if it has been initialised; otherwise the
+// next init sends it) and publishes its grid text sensor.
+void FP2Component::send_layer_(MapLayer layer) {
+  static const AttrId ATTRS[3] = {AttrId::EDGE_MAP, AttrId::ENTRY_EXIT_MAP, AttrId::INTERFERENCE_MAP};
+  GridMap grid = layer_has_(layer) ? layer_grid_(layer) : GridMap{};
+  if (init_done_) {
+    enqueue_command_blob2_(ATTRS[static_cast<int>(layer)], std::vector<uint8_t>(grid.begin(), grid.end()));
+  }
+  text_sensor::TextSensor *sensor = layer == MapLayer::EDGE   ? edge_label_grid_sensor_
+                                    : layer == MapLayer::EXIT ? entry_exit_grid_sensor_
+                                                              : interference_grid_sensor_;
+  if (sensor != nullptr) sensor->publish_state(grid_to_hex_card_format(grid));
+}
+
+void FP2Component::send_zone_(FP2Zone *zone) {
+  if (init_done_) {
+    std::vector<uint8_t> payload;
+    payload.push_back(zone->id);
+    payload.insert(payload.end(), zone->grid.begin(), zone->grid.end());
+    enqueue_command_blob2_(AttrId::ZONE_MAP, payload);
+    uint16_t sens_val = (zone->id << 8) | (zone->sensitivity & 0xFF);
+    enqueue_command_(OpCode::WRITE, AttrId::ZONE_SENSITIVITY, sens_val);
+  }
+  zone->publish_map(grid_to_hex_card_format(zone->grid));
+}
+
+void FP2Component::reset_map_to_yaml_() {
+  ESP_LOGI(TAG, "Resetting the map to the YAML grids");
+  for (int i = 0; i < 3; i++) {
+    auto layer = static_cast<MapLayer>(i);
+    LayerState &st = layer_state_[i];
+    layer_grid_(layer) = st.yaml_grid;
+    layer_has_(layer) = st.yaml_has;
+    st.overridden = false;
+    MapLayerPref cleared{};
+    st.pref.save(&cleared);
+    send_layer_(layer);
+  }
+  for (FP2Zone *z : zones_) {
+    z->grid = z->yaml_grid;
+    z->sensitivity = z->yaml_sensitivity;
+    z->overridden = false;
+    MapZonePref cleared{};
+    z->map_pref.save(&cleared);
+    send_zone_(z);
+  }
+  global_preferences->sync();
+}
+
+// 56 hex chars (card format, rows 0-13) -> 40-byte radar grid.
+static bool parse_card_hex_grid(const char *hex, GridMap &out) {
+  if (hex == nullptr || strlen(hex) != 56) return false;
+  auto nibble = [](char c) -> int {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+  };
+  out.fill(0);
+  for (int i = 0; i < 28; i++) {
+    int hi = nibble(hex[2 * i]), lo = nibble(hex[2 * i + 1]);
+    if (hi < 0 || lo < 0) return false;
+    out[i] = (uint8_t) ((hi << 4) | lo);
+  }
+  return true;
+}
+
+// set_map_config: {"edge_grid": hex, "exit_grid": hex, "interference_grid": hex,
+//   "zones": [{"index": 0, "grid": hex, "sensitivity": 1-3}]} or {"reset": true}.
+// Everything is validated before anything changes. Responds with
+// {"success": bool, "error": "...", "map": <json_get_map_data>}.
+void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
+  auto fail = [&](const char *msg) {
+    ESP_LOGW(TAG, "set_map_config rejected: %s", msg);
+    root["success"] = false;
+    root["error"] = msg;
+  };
+  if (radar_update_busy_()) return fail("a radar firmware update is in progress");
+
+  JsonDocument doc;
+  if (deserializeJson(doc, config) != DeserializationError::Ok) return fail("config is not valid JSON");
+  JsonObjectConst in = doc.as<JsonObjectConst>();
+  if (in.isNull()) return fail("config must be a JSON object");
+
+  if (in["reset"] | false) {
+    reset_map_to_yaml_();
+    root["success"] = true;
+    json_get_map_data(root["map"].to<JsonObject>());
+    return;
+  }
+
+  static const char *const KEYS[3] = {"edge_grid", "exit_grid", "interference_grid"};
+  bool layer_set[3] = {false, false, false};
+  GridMap layer_new[3]{};
+  for (int i = 0; i < 3; i++) {
+    JsonVariantConst v = in[KEYS[i]];
+    if (v.isNull()) continue;
+    if (!v.is<const char *>() || !parse_card_hex_grid(v.as<const char *>(), layer_new[i]))
+      return fail("grids must be 56-character hex strings");
+    layer_set[i] = true;
+  }
+
+  struct ZoneChange {
+    FP2Zone *zone;
+    bool set_grid;
+    GridMap grid;
+    uint8_t sensitivity;
+  };
+  std::vector<ZoneChange> zone_changes;
+  JsonVariantConst zones_v = in["zones"];
+  if (!zones_v.isNull()) {
+    if (!zones_v.is<JsonArrayConst>()) return fail("zones must be an array");
+    for (JsonVariantConst z : zones_v.as<JsonArrayConst>()) {
+      int idx = z["index"] | -1;
+      if (idx < 0 || idx >= (int) zones_.size()) return fail("zone index out of range");
+      ZoneChange c{zones_[idx], false, {}, zones_[idx]->sensitivity};
+      JsonVariantConst g = z["grid"];
+      if (!g.isNull()) {
+        if (!g.is<const char *>() || !parse_card_hex_grid(g.as<const char *>(), c.grid))
+          return fail("zone grids must be 56-character hex strings");
+        c.set_grid = true;
+      }
+      JsonVariantConst s = z["sensitivity"];
+      if (!s.isNull()) {
+        int sens = s | 0;
+        if (sens < 1 || sens > 3) return fail("zone sensitivity must be 1 (low), 2 (medium) or 3 (high)");
+        c.sensitivity = (uint8_t) sens;
+      }
+      zone_changes.push_back(c);
+    }
+  }
+  if (!layer_set[0] && !layer_set[1] && !layer_set[2] && zone_changes.empty())
+    return fail("nothing to change");
+
+  // Apply, save, send. The card format covers rows 0-13 (0-7 m); keep rows
+  // 14-19 of the current grid (e.g. what auto-calibration marked further out).
+  auto keep_far_rows = [](GridMap &dst, const GridMap &cur) { std::copy(cur.begin() + 28, cur.end(), dst.begin() + 28); };
+  for (int i = 0; i < 3; i++) {
+    if (!layer_set[i]) continue;
+    auto layer = static_cast<MapLayer>(i);
+    if (layer_has_(layer)) keep_far_rows(layer_new[i], layer_grid_(layer));
+    layer_grid_(layer) = layer_new[i];
+    layer_has_(layer) = true;
+    persist_layer_(layer);
+    send_layer_(layer);
+    ESP_LOGI(TAG, "%s grid set from Home Assistant", MAP_LAYER_NAMES[i]);
+  }
+  for (auto &c : zone_changes) {
+    if (c.set_grid) {
+      keep_far_rows(c.grid, c.zone->grid);
+      c.zone->grid = c.grid;
+    }
+    c.zone->sensitivity = c.sensitivity;
+    persist_zone_(c.zone);
+    send_zone_(c.zone);
+    ESP_LOGI(TAG, "Zone %u map set from Home Assistant", c.zone->id);
+  }
+  global_preferences->sync();
+
+  root["success"] = true;
+  json_get_map_data(root["map"].to<JsonObject>());
 }
 
 // --- Radar OTA (XMODEM-1K) ---

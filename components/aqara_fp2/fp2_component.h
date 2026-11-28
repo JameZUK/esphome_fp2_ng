@@ -35,7 +35,19 @@ static const char *const TAG = "aqara_fp2";
 using GridMap = std::array<uint8_t, 40>;
 
 struct FP2Zone : public Component {
-  FP2Zone(uint8_t zone_id, const GridMap grid, uint8_t sensitivity) : id(zone_id), grid(grid), sensitivity(sensitivity) {}
+  FP2Zone(uint8_t zone_id, const GridMap grid, uint8_t sensitivity)
+      : id(zone_id), grid(grid), sensitivity(sensitivity), yaml_grid(grid), yaml_sensitivity(sensitivity) {}
+
+  // Names for the Lovelace card: the zone's label (e.g. "Bed") and the
+  // friendly names of its entities, so the card can find them in HA.
+  void set_names(const std::string &label, const std::string &presence, const std::string &motion,
+                 const std::string &people, const std::string &posture) {
+    this->label = label;
+    this->card_name = presence;
+    this->motion_name = motion;
+    this->people_name = people;
+    this->posture_name = posture;
+  }
 
   void set_presence_sensor(binary_sensor::BinarySensor *sensor) {
     this->presence_sensor = sensor;
@@ -83,9 +95,32 @@ struct FP2Zone : public Component {
   esphome::sensor::Sensor *zone_people_count_sensor{nullptr};
   esphome::text_sensor::TextSensor *posture_sensor{nullptr};
   std::string card_name;  // presence entity's friendly name, for the Lovelace card
-  GridMap grid;
+  std::string label;
+  std::string motion_name;
+  std::string people_name;
+  std::string posture_name;
+  GridMap grid;        // live grid (YAML default, or the saved override)
   uint8_t sensitivity; // 1=Low, 2=Med, 3=High
+  GridMap yaml_grid;           // as compiled from YAML
+  uint8_t yaml_sensitivity;
+  bool overridden{false};      // grid/sensitivity set at runtime and saved on the device
+  ESPPreferenceObject map_pref;
 };
+
+// Saved runtime map edits. yaml_hash is a hash of the YAML default the edit
+// replaced: when the YAML changes, the hash no longer matches and the saved
+// edit is ignored, so whichever was changed last wins. 0 = no saved edit.
+struct MapLayerPref {
+  uint32_t yaml_hash;
+  GridMap grid;
+};
+struct MapZonePref {
+  uint32_t yaml_hash;
+  GridMap grid;
+  uint8_t sensitivity;
+};
+
+enum class MapLayer : uint8_t { EDGE = 0, EXIT = 1, INTERFERENCE = 2 };
 
 class FP2Component;
 
@@ -578,6 +613,17 @@ public:
   void set_map_config_json(const std::string &json) { map_config_json_ = json; }
   JsonDocument get_map_config_json();
   void json_get_map_data(JsonObject root);
+  // Runtime map editing, for an API action with a `config` string variable:
+  //   - action: set_map_config
+  //     supports_response: only
+  //     variables: { config: string }
+  //     then:
+  //       - api.respond:
+  //           data: !lambda 'id(fp2).json_set_map_data(config, root);'
+  // Takes std::string or StringRef (ESPHome 2026.x passes the latter).
+  template<typename S> void json_set_map_data(const S &config, JsonObject root) {
+    this->apply_map_json_(std::string(config.c_str(), config.size()), root);
+  }
 
 protected:
   // Internal logic
@@ -656,6 +702,26 @@ protected:
   bool has_exit_grid_{false};
   GridMap edge_grid_{};
   bool has_edge_grid_{false};
+
+  // Runtime map editing (set_map_config, calibrate/clear buttons). The YAML
+  // values are kept so a saved edit can be checked against them and undone.
+  struct LayerState {
+    GridMap yaml_grid{};
+    bool yaml_has{false};
+    bool overridden{false};
+    ESPPreferenceObject pref;
+  };
+  LayerState layer_state_[3];
+  GridMap &layer_grid_(MapLayer layer);
+  bool &layer_has_(MapLayer layer);
+  void load_map_overrides_();
+  void persist_layer_(MapLayer layer);
+  void persist_zone_(FP2Zone *zone);
+  void send_layer_(MapLayer layer);
+  void send_zone_(FP2Zone *zone);
+  void reset_map_to_yaml_();
+  void apply_map_json_(const std::string &config, JsonObject root);
+  static uint32_t map_hash_(const GridMap &grid, uint8_t extra);
 
   // Global zone
   uint8_t global_presence_sensitivity_{2}; // Default Medium

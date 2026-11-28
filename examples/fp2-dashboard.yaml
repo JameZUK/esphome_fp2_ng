@@ -1,0 +1,247 @@
+# Example Home Assistant dashboard view for one FP2 (esphome_fp2_ng).
+#
+# 1. Replace every "fp2_bedroom" with your device's entity prefix
+#    (the part between the domain and the entity name, e.g. sensor.<prefix>_targets).
+# 2. In the map card, pick your device in the card editor (or set `device:` to
+#    its device ID). `entity_prefix` alone also works.
+# 3. Paste into a dashboard: three dots -> Edit dashboard -> three dots ->
+#    Raw configuration editor, as one entry under `views:`.
+#
+# Sections hide themselves when they don't apply: Sleep only shows in Sleep
+# Monitoring, Fall only in the fall modes. Drop any tile whose entity you
+# don't have.
+title: FP2
+path: fp2
+icon: mdi:radar
+type: sections
+max_columns: 3
+sections:
+  - type: grid
+    column_span: 2
+    cards:
+      - type: heading
+        heading: Live map
+        icon: mdi:radar
+        badges:
+          - type: entity
+            entity: binary_sensor.fp2_bedroom_global_presence
+            show_state: true
+          - type: entity
+            entity: sensor.fp2_bedroom_total_people
+            show_state: true
+      - type: custom:aqara-fp2-card
+        entity_prefix: sensor.fp2_bedroom
+        # device: <device id>
+        auto_tracking: true
+        grid_options:
+          columns: full
+
+  - type: grid
+    cards:
+      - type: heading
+        heading: Presence
+        icon: mdi:home-account
+      - type: tile
+        entity: binary_sensor.fp2_bedroom_global_presence
+        name: Room
+        grid_options: { columns: 6 }
+      - type: tile
+        entity: sensor.fp2_bedroom_total_people
+        name: People
+        grid_options: { columns: 6 }
+      - type: tile
+        entity: binary_sensor.fp2_bedroom_global_motion
+        name: Motion
+        grid_options: { columns: 6 }
+      - type: tile
+        entity: sensor.fp2_bedroom_walking_distance
+        name: Walked
+        grid_options: { columns: 6 }
+      # One block like this per zone
+      - type: heading
+        heading: Bed zone
+        heading_style: subtitle
+        icon: mdi:bed
+      - type: tile
+        entity: binary_sensor.fp2_bedroom_bed_presence
+        name: Occupied
+        grid_options: { columns: 6 }
+      - type: tile
+        entity: sensor.fp2_bedroom_bed_people_count
+        name: People
+        grid_options: { columns: 6 }
+      - type: tile
+        entity: sensor.fp2_bedroom_bed_posture
+        name: Posture
+        grid_options: { columns: 6 }
+      - type: tile
+        entity: binary_sensor.fp2_bedroom_bed_motion
+        name: Motion
+        grid_options: { columns: 6 }
+
+  - type: grid
+    visibility:
+      - condition: state
+        entity: select.fp2_bedroom_operating_mode
+        state: Sleep Monitoring
+    cards:
+      - type: heading
+        heading: Sleep
+        icon: mdi:sleep
+      - type: tile
+        entity: binary_sensor.fp2_bedroom_sleep_presence
+        name: In bed
+        grid_options: { columns: 6 }
+      - type: tile
+        entity: sensor.fp2_bedroom_sleep_state
+        name: Sleep stage
+        grid_options: { columns: 6 }
+      - type: tile
+        entity: sensor.fp2_bedroom_heart_rate
+        name: Heart rate
+        features: [{ type: trend-graph, hours_to_show: 12 }]
+        grid_options: { columns: 6 }
+      - type: tile
+        entity: sensor.fp2_bedroom_respiration_rate
+        name: Breathing
+        features: [{ type: trend-graph, hours_to_show: 12 }]
+        grid_options: { columns: 6 }
+      - type: tile
+        entity: sensor.fp2_bedroom_heart_rate_deviation
+        name: Heart rate variation
+        grid_options: { columns: 12 }
+
+  - type: grid
+    visibility:
+      - condition: or
+        conditions:
+          - condition: state
+            entity: select.fp2_bedroom_operating_mode
+            state: Fall Detection
+          - condition: state
+            entity: select.fp2_bedroom_operating_mode
+            state: Fall + Positioning
+    cards:
+      - type: heading
+        heading: Fall detection
+        icon: mdi:alert
+      - type: tile
+        entity: binary_sensor.fp2_bedroom_fall_detected
+        name: Fall
+        grid_options: { columns: 12 }
+
+  - type: grid
+    cards:
+      - type: heading
+        heading: Sensor
+        icon: mdi:tune-variant
+      - type: tile
+        entity: select.fp2_bedroom_operating_mode
+        name: Mode
+        features: [{ type: select-options }]
+        grid_options: { columns: 12 }
+      - type: tile
+        entity: switch.fp2_bedroom_report_targets
+        name: Live tracking
+        grid_options: { columns: 6 }
+      - type: tile
+        entity: light.fp2_bedroom_status_led
+        name: Status LED
+        grid_options: { columns: 6 }
+      - type: tile
+        entity: sensor.fp2_bedroom_ambient_light
+        name: Light level
+        features: [{ type: trend-graph, hours_to_show: 24 }]
+        grid_options: { columns: 12 }
+
+  - type: grid
+    cards:
+      - type: heading
+        heading: Room setup
+        icon: mdi:floor-plan
+      - type: heading
+        heading: Draw zones, excluded areas and entrances with the pencil on the map.
+        heading_style: subtitle
+      - type: tile
+        entity: button.fp2_bedroom_calibrate_room_boundaries
+        name: Auto-detect boundaries
+        icon: mdi:auto-fix
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target: { entity_id: button.fp2_bedroom_calibrate_room_boundaries }
+          confirmation:
+            text: Walk along the room's walls while it runs (about a minute). Start?
+        grid_options: { columns: 6 }
+      - type: tile
+        entity: button.fp2_bedroom_calibrate_interference
+        name: Auto-detect interference
+        icon: mdi:signal-off
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target: { entity_id: button.fp2_bedroom_calibrate_interference }
+          confirmation:
+            text: Leave the room empty while it runs. Start?
+        grid_options: { columns: 6 }
+      - type: tile
+        entity: button.fp2_bedroom_delete_false_targets
+        name: Delete false targets
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target: { entity_id: button.fp2_bedroom_delete_false_targets }
+        grid_options: { columns: 6 }
+      - type: tile
+        entity: button.fp2_bedroom_clear_room_boundaries
+        name: Clear boundaries
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target: { entity_id: button.fp2_bedroom_clear_room_boundaries }
+          confirmation: { text: "Remove every excluded cell?" }
+        grid_options: { columns: 6 }
+      - type: tile
+        entity: button.fp2_bedroom_clear_interference
+        name: Clear interference
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target: { entity_id: button.fp2_bedroom_clear_interference }
+          confirmation: { text: "Remove every interference cell?" }
+        grid_options: { columns: 6 }
+
+  - type: grid
+    cards:
+      - type: heading
+        heading: Diagnostics
+        icon: mdi:stethoscope
+      - type: tile
+        entity: sensor.fp2_bedroom_radar_state
+        name: Radar
+        grid_options: { columns: 6 }
+      - type: tile
+        entity: sensor.fp2_bedroom_radar_temperature
+        name: Radar temperature
+        grid_options: { columns: 6 }
+      - type: tile
+        entity: sensor.fp2_bedroom_sensor_orientation
+        name: Orientation
+        grid_options: { columns: 6 }
+      - type: tile
+        entity: sensor.fp2_bedroom_radar_version
+        name: Radar firmware
+        grid_options: { columns: 6 }
+      - type: tile
+        entity: update.fp2_bedroom_firmware
+        name: ESPHome firmware
+        grid_options: { columns: 6 }
+      - type: tile
+        entity: button.fp2_bedroom_reset_radar
+        name: Restart radar
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target: { entity_id: button.fp2_bedroom_reset_radar }
+          confirmation: { text: "Restart the radar? Tracking pauses for about 10 seconds." }
+        grid_options: { columns: 6 }
