@@ -2790,14 +2790,110 @@ void FP2Component::trigger_radar_fw_stage() {
 }
 
 void FP2Component::ota_send_trigger_frame_() {
-  // Send OTA_SET_FLAG (SubID=0x0127 BOOL=true) as a raw one-shot frame,
-  // bypassing the command_queue_ / ACK-retry machinery. Stock does it
-  // differently (0x400e6cc4): it repeats the trigger until a status-0 ACK
-  // arrives, then pulses NRESET and waits for the XMODEM 'C' handshake.
-  // Matching that is an open item (docs/radar-ota.md, known issues).
+  // Send OTA_SET_FLAG (SubID=0x0127 BOOL=true) as a raw frame, bypassing the
+  // command queue: the UART belongs to the OTA task by now. The retries and
+  // the ACK wait are in ota_trigger_and_handshake_().
   write_frame_(OpCode::WRITE, next_tx_seq_++, {0x01, 0x27, 0x04 /* BOOL */, 0x01 /* true */});
-  ESP_LOGD(TAG, "TX: op=2 SubID=0x0127 len=4 (one-shot, no ACK)");
+  ESP_LOGD(TAG, "TX: op=2 SubID=0x0127 len=4");
   flush();
+}
+
+// Stock's trigger (CONFIRMED in fp2_aqara_fw1.bin): OtaTrigger_Write_0127
+// (0x400e6e8c) sends 0x0127 every 3 s, up to 3 times (0x400e6f04). On the
+// radar's status-0 ACK (0x400e6cc4) it clears its TX queue, pulses NRESET low
+// for 10 ms (0x400e7694) and starts XMODEM on the 'C' handshake. Earlier
+// builds sent 0x0127 once and started on the running app's 'C' instead; if a
+// 'C' pair arrives before any ACK, that path is still taken.
+bool FP2Component::ota_trigger_and_handshake_() {
+  while (available()) {
+    uint8_t drop;
+    read_byte(&drop);
+  }
+
+  uint8_t win[14] = {0};  // last 14 bytes: the size of an ACK frame
+  uint32_t c_count = 0, last_c = 0, sof_count = 0;
+  bool acked = false;
+  uint32_t t_trigger = millis();
+  uint32_t t_ack = 0;
+
+  // Returns true when two 'C' bytes >= 500 ms apart have been seen.
+  auto feed = [&](uint8_t b) -> bool {
+    memmove(win, win + 1, sizeof(win) - 1);
+    win[sizeof(win) - 1] = b;
+    if (b == 0x55)
+      sof_count++;
+    if (!acked && win[0] == 0x55 && win[1] == 0x00 && win[2] == 0x01 && win[4] == (uint8_t) OpCode::ACK &&
+        win[5] == 0x00 && win[6] == 0x04 && win[8] == 0x01 && win[9] == 0x27 && win[10] == 0x00) {
+      uint16_t crc = crc16(win, 12);
+      if (win[12] == (crc & 0xFF) && win[13] == (crc >> 8)) {
+        if (win[11] == 0) {
+          acked = true;
+          t_ack = millis();
+          ESP_LOGI(TAG, "[xfer] radar ACKed 0x0127 (status 0) after %" PRIu32 " ms", t_ack - t_trigger);
+        } else {
+          ESP_LOGW(TAG, "[xfer] radar ACKed 0x0127 with status %u", win[11]);
+        }
+      }
+    }
+    if (b == 'C') {
+      uint32_t now = millis();
+      if (c_count == 0 || now - last_c >= 500) {
+        c_count++;
+        last_c = now;
+        ESP_LOGI(TAG, "[xfer] handshake 'C' #%" PRIu32 " at %" PRIu32 " ms after the trigger%s", c_count,
+                 now - t_trigger, acked ? "" : " (no ACK yet)");
+      }
+    }
+    return c_count >= 2;
+  };
+
+  // 1. Trigger, retried like stock until the ACK arrives.
+  for (uint8_t attempt = 1; attempt <= OTA_TRIGGER_TRIES && !acked; attempt++) {
+    ota_send_trigger_frame_();
+    ESP_LOGI(TAG, "[xfer] 0x0127 trigger sent (try %u/%u)", attempt, OTA_TRIGGER_TRIES);
+    uint32_t t0 = millis();
+    while (!acked && millis() - t0 < OTA_TRIGGER_RETRY_MS) {
+      while (available()) {
+        uint8_t b;
+        read_byte(&b);
+        if (feed(b)) {
+          ESP_LOGW(TAG, "[xfer] 'C' handshake from the running app before any ACK: starting without a reset");
+          return true;
+        }
+      }
+      vTaskDelay(pdMS_TO_TICKS(5));
+    }
+  }
+
+  // 2. Stock pulses NRESET after the ACK; the radar restarts into its receiver.
+  if (acked && reset_pin_ != nullptr) {
+    reset_pin_->digital_write(false);
+    vTaskDelay(pdMS_TO_TICKS(OTA_TRIGGER_RESET_MS));
+    reset_pin_->digital_write(true);
+    ESP_LOGI(TAG, "[xfer] NRESET pulsed for %" PRIu32 " ms, waiting for 'C'", OTA_TRIGGER_RESET_MS);
+    c_count = 0;  // only count 'C' from the restarted radar
+  } else if (!acked) {
+    ESP_LOGW(TAG, "[xfer] no ACK for 0x0127 after %u tries; waiting for 'C' without a reset", OTA_TRIGGER_TRIES);
+  }
+
+  // 3. Handshake.
+  uint32_t t_wait = millis();
+  while (millis() - t_wait < OTA_HANDSHAKE_TIMEOUT_MS) {
+    while (available()) {
+      uint8_t b;
+      read_byte(&b);
+      if (feed(b)) {
+        ESP_LOGI(TAG, "[xfer] handshake confirmed %" PRIu32 " ms after %s", millis() - t_wait,
+                 acked ? "the reset" : "the last trigger");
+        return true;
+      }
+    }
+    vTaskDelay(pdMS_TO_TICKS(10));
+  }
+  ESP_LOGE(TAG, "[xfer] no XMODEM handshake within %" PRIu32 " s (ACK: %s, 'C' bytes: %" PRIu32
+           ", protocol frames seen: %" PRIu32 ")",
+           OTA_HANDSHAKE_TIMEOUT_MS / 1000, acked ? "yes" : "no", c_count, sof_count);
+  return false;
 }
 
 uint16_t FP2Component::xmodem_crc16_(const uint8_t *data, size_t len) {
@@ -3079,9 +3175,8 @@ void FP2Component::trigger_radar_ota_probe() {
   }
 
   ESP_LOGW(TAG, "=== Radar OTA Probe: handshake test, no image data sent ===");
-  ESP_LOGW(TAG, "Step 1: send WRITE 0x0127 (OTA_SET_FLAG) as one-shot frame (no ACK wait)");
-  ESP_LOGW(TAG, "Step 2: watch for sustained 'C' (0x43) from XMODEM bootloader (20s)");
-  ESP_LOGW(TAG, "Step 3: on handshake confirm, send CAN x3 to abort without writing flash");
+  ESP_LOGW(TAG, "Sends 0x0127 like stock (up to 3 tries until ACKed), pulses NRESET for 10 ms, waits for 'C', "
+           "then sends CAN x3 and resets the radar");
 
   ota_probe_only_ = true;
   ota_firmware_size_ = 0;
@@ -3089,18 +3184,8 @@ void FP2Component::trigger_radar_ota_probe() {
   ota_block_num_ = 1;
   ota_retry_count_ = 0;
   ota_can_count_ = 0;
-  ota_probe_c_count_ = 0;
-  ota_probe_last_c_millis_ = 0;
-  ota_probe_sof_count_ = 0;
-
-  // Sent once, without waiting for an ACK: earlier versions that waited for
-  // one concluded the trigger was rejected and aborted before the handshake.
-  // Stock (0x400e6cc4) does wait for a status-0 ACK, retrying the trigger,
-  // and then pulses NRESET; see ota_send_trigger_frame_().
-  ota_send_trigger_frame_();
-
-  ota_state_ = OtaState::WAITING_HANDSHAKE;
-  ota_state_start_millis_ = millis();
+  if (!ota_spawn_transfer_task_())
+    ota_probe_only_ = false;
 }
 
 void FP2Component::trigger_radar_ota() {
@@ -3155,7 +3240,11 @@ void FP2Component::trigger_radar_ota() {
     return;
   }
 
-  // Gate main loop out of UART while the task drives the transfer.
+  ota_spawn_transfer_task_();
+}
+
+bool FP2Component::ota_spawn_transfer_task_() {
+  // Gate main loop out of UART while the task drives the trigger and transfer.
   ota_state_ = OtaState::TRANSFERRING;
   ota_transfer_ok_ = false;
   ota_transfer_task_running_ = true;
@@ -3171,9 +3260,10 @@ void FP2Component::trigger_radar_ota() {
     ESP_LOGE(TAG, "OTA: failed to spawn transfer task");
     ota_transfer_task_running_ = false;
     ota_state_ = OtaState::IDLE;
-    return;
+    return false;
   }
   ESP_LOGI(TAG, "OTA: transfer task spawned");
+  return true;
 }
 
 void FP2Component::ota_transfer_task_entry_(void *arg) {
@@ -3621,40 +3711,20 @@ void FP2Component::telnet_flush_rx_burst_() {
 }
 
 void FP2Component::ota_transfer_task_run_() {
-  ESP_LOGI(TAG, "[xfer] sending 0x0127 trigger and waiting for handshake");
-  ota_send_trigger_frame_();
-
-  // Drain any stale bytes (the trigger ACK we don't need, residual protocol frames)
-  // so we don't mistake them for XMODEM bytes.
-  while (available()) {
-    uint8_t drop;
-    read_byte(&drop);
+  ESP_LOGI(TAG, "[xfer] %s: sending the 0x0127 trigger", ota_probe_only_ ? "probe" : "radar OTA");
+  if (!ota_trigger_and_handshake_()) {
+    ESP_LOGE(TAG, ota_probe_only_ ? "=== PROBE RESULT: NO XMODEM HANDSHAKE ===" : "[xfer] handshake failed — aborting");
+    return;
   }
 
-  // Wait for 'C' handshake — ≥2 'C's with ≥500 ms separation
-  uint32_t start = millis();
-  uint32_t last_c = 0;
-  uint32_t c_count = 0;
-  while (millis() - start < OTA_HANDSHAKE_TIMEOUT_MS) {
-    while (available()) {
-      uint8_t b;
-      read_byte(&b);
-      if (b == 'C') {
-        if (c_count == 0 || (millis() - last_c) >= 500) {
-          c_count++;
-          last_c = millis();
-          ESP_LOGI(TAG, "[xfer] handshake 'C' #%" PRIu32 "", c_count);
-          if (c_count >= 2)
-            goto handshake_ok;
-        }
-      }
-    }
-    vTaskDelay(pdMS_TO_TICKS(10));
+  if (ota_probe_only_) {
+    ESP_LOGW(TAG, "=== PROBE SUCCESS: XMODEM handshake confirmed; sending CAN x3, no image data ===");
+    uint8_t can_abort[3] = {0x18, 0x18, 0x18};
+    write_array(can_abort, 3);
+    flush();
+    return;
   }
-  ESP_LOGE(TAG, "[xfer] handshake timeout — aborting");
-  return;
 
-handshake_ok:
   // On any abort after this point, tell the receiver with CAN x3 so it leaves
   // XMODEM mode instead of waiting for more blocks.
   auto abort_transfer = [this]() {
@@ -3809,72 +3879,6 @@ void FP2Component::ota_loop_() {
   uint32_t now = millis();
 
   switch (ota_state_) {
-    case OtaState::WAITING_HANDSHAKE: {
-      // Looking for XMODEM-1K bootloader output. CRC mode: repeated 'C' (0x43)
-      // every ~3s. We require ≥2 'C' bytes separated by ≥500ms to suppress
-      // false positives from the radar's normal protocol traffic.
-      while (available()) {
-        uint8_t byte;
-        read_byte(&byte);
-
-        if (byte == 0x55) {
-          // Aqara protocol SOF — radar is still in normal mode, not bootloader
-          ota_probe_sof_count_++;
-        } else if (byte == 'C') {
-          if (ota_probe_c_count_ == 0 ||
-              (now - ota_probe_last_c_millis_) >= 500) {
-            ota_probe_c_count_++;
-            ota_probe_last_c_millis_ = now;
-            if (ota_probe_only_) {
-              ESP_LOGW(TAG, "Probe: isolated 'C' #%u received", ota_probe_c_count_);
-            }
-          }
-
-          if (ota_probe_c_count_ >= 2) {
-            if (ota_probe_only_) {
-              ESP_LOGW(TAG, "=== PROBE SUCCESS: sustained XMODEM 'C' handshake confirmed ===");
-              ESP_LOGW(TAG, "OTA endpoint confirmed. Sending CAN x3 to abort without writing flash.");
-              uint8_t can_abort[3] = {0x18, 0x18, 0x18};
-              write_array(can_abort, 3);
-              flush();
-              ota_state_ = OtaState::DONE;
-              return;
-            }
-            ESP_LOGI(TAG, "OTA: XMODEM handshake confirmed, starting transfer");
-            ota_state_ = OtaState::TRANSFERRING;
-            ota_state_start_millis_ = now;
-            ota_retry_count_ = 0;
-            ota_send_current_block_();
-            return;
-          }
-        } else if (byte == 0x18) {  // CAN
-          ota_can_count_++;
-          if (ota_can_count_ > 10) {
-            ESP_LOGE(TAG, "OTA: too many CAN bytes, aborting");
-            ota_state_ = OtaState::DONE;
-            return;
-          }
-        }
-      }
-      // Timeout check
-      if (now - ota_state_start_millis_ > OTA_HANDSHAKE_TIMEOUT_MS) {
-        if (ota_probe_only_) {
-          ESP_LOGE(TAG, "=== PROBE RESULT: NO XMODEM HANDSHAKE (20s) ===");
-          ESP_LOGE(TAG, "Trigger frame sent but radar never emitted 'C' (0x43)");
-          ESP_LOGE(TAG, "  isolated 'C' bytes: %u (need >=2 for success)", ota_probe_c_count_);
-          ESP_LOGE(TAG, "  Aqara SOF (0x55) bytes seen: %" PRIu32 "", ota_probe_sof_count_);
-          if (ota_probe_sof_count_ > 0) {
-            ESP_LOGE(TAG, "  -> radar is still emitting normal protocol frames");
-            ESP_LOGE(TAG, "  -> 0x0127 alone may be insufficient; check for 2-stage init");
-          }
-        } else {
-          ESP_LOGE(TAG, "OTA: handshake timeout (20s), aborting");
-        }
-        ota_state_ = OtaState::DONE;
-      }
-      break;
-    }
-
     case OtaState::TRANSFERRING: {
       while (available()) {
         uint8_t byte;

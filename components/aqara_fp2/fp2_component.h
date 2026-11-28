@@ -870,7 +870,6 @@ protected:
   // Radar OTA (XMODEM-1K)
   enum class OtaState : uint8_t {
     IDLE,
-    WAITING_HANDSHAKE,  // Waiting for 'C' from radar bootloader
     TRANSFERRING,       // Sending XMODEM-1K blocks
     ENDING,             // Sending EOT, waiting for ACK
     DONE
@@ -892,9 +891,6 @@ protected:
 #ifdef USE_RADAR_FW_HTTP
   static void fw_stage_task_entry_(void *arg);
 #endif
-  uint8_t ota_probe_c_count_{0};     // Sustained 'C' counter — require ≥2 to confirm XMODEM handshake
-  uint32_t ota_probe_last_c_millis_{0};
-  uint32_t ota_probe_sof_count_{0};  // Count of 0x55 SOF bytes seen — indicates radar still in normal protocol mode
 
   // mcu_ota partition looked up at runtime by name (see setup()).
   // Avoids hardcoding an offset — works with any partition layout.
@@ -909,6 +905,13 @@ protected:
   void ota_send_current_block_();
   void ota_send_eot_();
   void ota_send_trigger_frame_();
+  // Runs in the transfer task: the stock trigger sequence, then the XMODEM 'C'
+  // handshake. Returns true once two 'C' bytes >= 500 ms apart have arrived.
+  bool ota_trigger_and_handshake_();
+  bool ota_spawn_transfer_task_();
+  static const uint8_t OTA_TRIGGER_TRIES = 3;
+  static const uint32_t OTA_TRIGGER_RETRY_MS = 3000;
+  static const uint32_t OTA_TRIGGER_RESET_MS = 10;
   // Validates the image in mcu_ota (MSTR header, `www.aqara.com` trailer at
   // the end of the data, trailer CRC32 over everything before it) and returns
   // the XMODEM transfer size, or 0 if there is no complete, intact image.
