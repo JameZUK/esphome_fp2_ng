@@ -1,14 +1,21 @@
+# Example ESPHome config for one Aqara FP2 (esphome_fp2_ng).
+#
+# Copy it to /config/esphome/, rename it, and adjust the name, mounting
+# position and zones. You also need partitions_fp2.csv from
+# components/aqara_fp2/ next to it, and a secrets.yaml.
+# The entity names below are the ones the Lovelace card and
+# examples/fp2-dashboard.yaml look for. Option reference: docs/configuration.md
+
 esphome:
-  name: test-fp2
+  name: fp2-bedroom
+  friendly_name: FP2 Bedroom
 
 esp32:
   board: esp32-solo1
   flash_size: 16MB
-  # Place partitions_fp2.csv (from components/aqara_fp2/) into /config/esphome/
   partitions: partitions_fp2.csv
   framework:
     type: esp-idf
-
     sdkconfig_options:
       CONFIG_FREERTOS_UNICORE: "y"
       CONFIG_ESP_SYSTEM_SINGLE_CORE_MODE: "y"
@@ -19,9 +26,8 @@ esp32:
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
-
   ap:
-    ssid: "Fp2 Fallback Hotspot"
+    ssid: "FP2 Fallback Hotspot"
     password: !secret fallback_hotspot_password
 
 captive_portal:
@@ -29,7 +35,8 @@ captive_portal:
 api:
   encryption:
     key: !secret api_encryption_key
-
+  # The card reads the map with get_map_config and saves edits with
+  # set_map_config (docs/dashboard.md).
   actions:
     - action: get_map_config
       supports_response: only
@@ -37,7 +44,6 @@ api:
         - api.respond:
             data: !lambda |-
               id(fp2).json_get_map_data(root);
-    # Lets the card's map editor save zones and boundaries to the sensor.
     - action: set_map_config
       supports_response: only
       variables:
@@ -61,65 +67,26 @@ uart:
   rx_buffer_size: 2048
 
 external_components:
-  - source:
-      type: local
-      path: components
-  # Switch to this source to build from outside the repo
-  # - source: github://hansihe/esphome_fp2@main
-  #   refresh: 120s
-  #   components: [ aqara_fp2, aqara_fp2_accel ]
+  - source: github://JameZUK/esphome_fp2_ng@main
+    components: [aqara_fp2, aqara_fp2_accel]
+  # Working on the component itself? Use a local checkout instead:
+  # - source: {type: local, path: /path/to/esphome_fp2_ng/components}
 
 aqara_fp2_accel:
   id: fp2_accel
+  light_sensor:
+    name: "Ambient Light"
 
 aqara_fp2:
   id: fp2
   accel: fp2_accel
-
   uart_id: uart_bus
-
   radar_reset_pin: GPIO13
-  mounting_position: left_corner
-  left_right_reverse: false
+  mounting_position: wall          # wall | left_corner | right_corner
 
-  target_tracking:
-    name: "Targets"
-
-  location_report_switch:
-    name: "Report Targets"
-
-  # 14x14 Grid (Active Area)
-  interference_grid: |-
-    . . . . . . . . . . . . . .
-    . . . . . . . . . . . . . .
-    . . . . . . . . . . . . . .
-    . . . . . . . . . . . . . .
-    . . . . . . . . . . . . . .
-    . . . . . . . . . . . . . .
-    . . . . . . . . . . . . . .
-    . . . . . . . . . . . . . .
-    . . . . . . . . . . . . . .
-    . . . . . . . . . . . . . .
-    . . . . . . . . . . . . . .
-    . . . . . . . . . . . . . .
-    . . . . . . . . . . . . . .
-    . . . . . . . . . . . . . .
-
-  exit_grid: |-
-    . . . . . . . . . . . . . .
-    . . . . . . . . . . . . . .
-    . . . . . . . . . . . . . .
-    . . . . . . . . . . . . . .
-    . . . . . . . . . . . . . .
-    . . . . . . . . . . . . . .
-    . . . . . . . . . . . . . .
-    . . . . . . . . . . . . . .
-    . . . . . . . . . . . . . .
-    . . . . . . . . . . . . . .
-    . . . . . . . . . . . . . .
-    . . . . . . . . . . . . . .
-    . . . . . . . . . . . . . .
-    . . . . . . . . . . . . . .
+  # Grids (edge_grid, interference_grid, exit_grid) are optional and default
+  # to empty. Draw them in the card's map editor, or add them here as 14 rows
+  # of 14 '.'/'X' characters (docs/configuration.md#zones-and-grids).
 
   global_zone:
     presence_sensitivity: medium
@@ -129,46 +96,97 @@ aqara_fp2:
       name: "Global Motion"
 
   zones:
-    - id: sofa_zone
-      grid: |-
-        . . X X X . . . . . . . . .
-        . . X X X . . . . . . . . .
-        . . X X X . . . . . . . . .
-        . . . . . . . . . . . . . .
-        . . . . . . . . . . . . . .
-        . . . . . . . . . . . . . .
-        . . . . . . . . . . . . . .
-        . . . . . . . . . . . . . .
-        . . . . . . . . . . . . . .
-        . . . . . . . . . . . . . .
-        . . . . . . . . . . . . . .
-        . . . . . . . . . . . . . .
-        . . . . . . . . . . . . . .
-        . . . . . . . . . . . . . .
+    - id: bed_zone
+      name: Bed                    # label on the card's map
       presence_sensitivity: high
+      grid: |-
+        ..............
+        ...XXXX.......
+        ...XXXX.......
+        ...XXXX.......
+        ..............
+        ..............
+        ..............
+        ..............
+        ..............
+        ..............
+        ..............
+        ..............
+        ..............
+        ..............
       presence:
-        name: "Sofa Zone Presence"
+        name: "Bed Presence"
       motion:
-        name: "Sofa Zone Motion"
+        name: "Bed Motion"
+      zone_people_count:
+        name: "Bed People Count"
+      posture:
+        name: "Bed Posture"
 
+  # Live map and modes
+  target_tracking:
+    name: "Targets"
+  location_report_switch:
+    name: "Report Targets"
+  people_count:
+    name: "Total People"
+  operating_mode:
+    name: "Operating Mode"
+  walking_distance:
+    name: "Walking Distance"
+
+  # Sleep Monitoring (see docs/configuration.md#sleep-monitoring-setup)
+  emulate_stock: true
+  sleep_state:
+    name: "Sleep State"
+  sleep_presence:
+    name: "Sleep Presence"
+  heart_rate:
+    name: "Heart Rate"
+  respiration_rate:
+    name: "Respiration Rate"
+  heart_rate_deviation:
+    name: "Heart Rate Deviation"
+
+  # Fall Detection
+  fall_detection:
+    name: "Fall Detected"
+
+  # Room setup (Configuration category in Home Assistant)
+  calibrate_edge:
+    name: "Calibrate Room Boundaries"
+  calibrate_interference:
+    name: "Calibrate Interference"
+  clear_edge:
+    name: "Clear Room Boundaries"
+  clear_interference:
+    name: "Clear Interference"
+  delete_false_targets:
+    name: "Delete False Targets"
+
+  # Diagnostics
+  radar_state:
+    name: "Radar State"
   radar_software_version:
-    name: "Radar Software Version"
+    name: "Radar Version"
   radar_temperature:
     name: "Radar Temperature"
+  orientation_sensor:
+    name: "Sensor Orientation"
+  reset_radar:
+    name: "Reset Radar"
+  reboot_sensor:
+    name: "Reboot Sensor"
 
-  radar_ota_probe:
-    name: "Radar OTA Probe (safe test)"
+  # Radar firmware repair (experimental): docs/radar-ota.md
 
 binary_sensor:
-  # Button on the bottom of the device
   - platform: gpio
     pin:
       number: GPIO36
       inverted: true
     name: "Device Button"
 
-# Status LED (README: IO27 - LED). Using one channel of RGB as status.
-# Unused: IO26, IO14
 light:
   - platform: status_led
     name: "Status LED"

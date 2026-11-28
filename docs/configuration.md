@@ -1,0 +1,380 @@
+# Configuration
+
+This page is the YAML reference for the `aqara_fp2` and `aqara_fp2_accel`
+ESPHome components: every option and entity, zones and grids, the operating
+modes, Sleep Monitoring setup, and how presence and people counts behave. To
+flash the sensor first, see [install.md](install.md); for the Lovelace card,
+see [dashboard.md](dashboard.md).
+
+## Minimal config
+
+[install.md, step 5](install.md#5-write-a-first-config) has a complete first
+config with Wi-Fi, OTA and the card's API actions; [example_config.yaml](../example_config.yaml)
+has more features. The smallest working component setup is:
+
+```yaml
+uart:
+  id: uart_bus
+  tx_pin: GPIO19
+  rx_pin: GPIO18
+  baud_rate: 890000
+  rx_buffer_size: 2048          # the radar streams 10–20 frames a second
+
+external_components:
+  - source: github://JameZUK/esphome_fp2_ng@main
+    components: [ aqara_fp2, aqara_fp2_accel ]
+
+aqara_fp2_accel:
+  id: fp2_accel
+
+aqara_fp2:
+  id: fp2
+  accel: fp2_accel
+  uart_id: uart_bus
+  radar_reset_pin: GPIO13
+  global_zone:
+    presence:
+      name: "Global Presence"
+```
+
+`aqara_fp2` needs the `api:` component. The status LED (GPIO27) and button
+(GPIO36) are plain ESPHome entities ([hardware.md](hardware.md)).
+
+### Required `esp32:` settings
+
+The full block is in [install.md](install.md#5-write-a-first-config).
+
+| Setting | Value | Why |
+|---------|-------|-----|
+| `board` | `esp32-solo1` | The FP2's ESP32 has one core |
+| `framework.type` | `esp-idf` | |
+| `framework.sdkconfig_options` | `CONFIG_FREERTOS_UNICORE: "y"`, `CONFIG_ESP_SYSTEM_SINGLE_CORE_MODE: "y"` | Single core |
+| `framework.advanced` | `ignore_efuse_mac_crc: true`, `ignore_efuse_custom_mac: true` | Required on the FP2 |
+| `flash_size` | `16MB` | The FP2 has 16 MB |
+| `partitions` | `partitions_fp2.csv`, copied from `components/aqara_fp2/` | Keeps `mcu_ota` (radar firmware) and `fctry` ([factory-data.md](factory-data.md)). Without it you get a 4 MB layout with neither |
+
+## Component options
+
+| Option | Type | Default | What it does |
+|--------|------|---------|--------------|
+| `accel` | ID | required | The `aqara_fp2_accel` component |
+| `uart_id` | ID | — | The radar UART (890000 baud) |
+| `radar_reset_pin` | pin | none | GPIO13. Needed by the watchdog, **Reset Radar** and radar OTA recovery |
+| `mounting_position` | `wall`, `left_corner`, `right_corner` | `left_corner` | Tells the radar how it is mounted (0x0170) and places the grids. See [Mounting](#mounting) |
+| `left_right_reverse` | bool | `false` | Mirror the map left to right (0x0122 = 1) |
+| `global_zone` | block | — | `presence_sensitivity` (`low`, `medium`, `high`; default `medium`; 0x0111) and the `presence` and `motion` entities |
+| `zones` | list, max 30 | — | Detection zones. See [Zones and grids](#zones-and-grids) |
+| `edge_grid` | grid | empty | Cells the radar ignores |
+| `interference_grid` | grid | empty | Spots with moving objects |
+| `exit_grid` | grid | empty | Entrances. Empty lets the radar learn them |
+| `target_tracking_interval` | time | `500ms` | Minimum time between `target_tracking` publishes |
+| `emulate_stock` | bool | `false` | Skip the init write burst in Sleep Monitoring. See [Sleep Monitoring setup](#sleep-monitoring-setup) |
+| `fall_detection_sensitivity` | int 0–3 | `1` | Fall sensitivity (0x0123) |
+| `fall_delay_time` | uint16 | not sent | Delay before the radar confirms a fall (0x0179). Unit not documented |
+| `falldown_blind_zone` | grid | not sent | Cells where falls are ignored (0x0180) |
+| `sleep_mount_position` | int 0–3 | not sent | 1 or 2 shifts the bed region a quarter of its width to one side (0x0168). 0 (centred) is the radar default |
+| `sleep_zone_size` | uint32 | radar: 200 × 200 cm | Bed region, `(width_cm << 16) \| length_cm` (0x0169). 160 × 200 cm is `10485960` |
+| `sleep_bed_height` | uint16 (cm) | not sent | Mattress height (0x0177). The sleep firmware uses 40 if above 150 |
+| `overhead_height` | uint16 (cm) | not sent | Ceiling height (0x0178). The sleep firmware uses 220 outside 150–400. The fall firmware measures it itself; this overrides it |
+| `dwell_time_enable` | bool | `false` | Turns on the dwell field of 0x0155, which is only logged |
+| `disable_extended_reports` | bool | `false` | Send the report-enables 0x0157/0x0158/0x0162 as FALSE whatever entities exist. See [Report enables](#report-enables) |
+| `debug_mode` | bool | `false` | Verbose protocol logging. See [Debugging](#debugging) |
+| `telnet_port` | port | unset (off) | Raw TCP bridge to the radar UART. See [Debugging](#debugging) |
+| `radar_firmware_url` | URL | — | Radar OTA repair: where to download `radar_firmware.bin`. See [radar-ota.md](radar-ota.md) |
+| `fall_overtime_period` | time | — | Deprecated. No effect; a warning is logged |
+
+Options marked "not sent" are written to the radar only when set; zero counts
+as unset. `aqara_fp2_accel` takes `update_interval` (default `100ms`, the
+accelerometer sample period) and the `light_sensor` entity.
+
+## Entities
+
+Every entity is optional; give it a `name:` to create it. The card finds
+entities by entity ID, which ESPHome builds from the name, so keep the names
+in the **Name** column ([dashboard.md](dashboard.md#entity-discovery)). Zone
+entities can have any names.
+
+### Presence, people and tracking
+
+| Key | Type | Source | Reports | Name |
+|-----|------|--------|---------|------|
+| `global_zone.presence` | binary_sensor (occupancy) | 0x0104 | Anyone in the room. 1 s settle filter | Global Presence |
+| `global_zone.motion` | binary_sensor (motion) | 0x0103 | Motion in the room (states 0, 2, 4, 6, 7 are active) | Global Motion |
+| `people_count` | sensor | 0x0164 | People in the room now | Total People |
+| `walking_distance` | sensor (m) | 0x0174 | Cumulative walking distance. Configuring it turns on 0x0173 | Walking Distance |
+| `target_tracking` | text_sensor (diagnostic) | 0x0117 | Base64 target list for the card, while **Report Targets** is on | Targets |
+| `location_report_switch` | switch (configuration) | — | **Report Targets**: publish `target_tracking`. Off at boot. Doesn't affect counting | Report Targets |
+| `operating_mode` | select | 0x0116 | Zone Detection, Fall Detection, Sleep Monitoring, Fall + Positioning | Operating Mode |
+| `aqara_fp2_accel.light_sensor` | sensor (lx) | OPT3001 | Ambient light, read about once a second, published on a change over 5% | Ambient Light |
+| `orientation_sensor` | text_sensor (diagnostic) | accelerometer | `UP`, `SIDE`, `DOWN` and tilted variants, as reported to the radar (0x0143) | Sensor Orientation |
+
+Light uses the unit's factory calibration when `fctry` is intact
+([factory-data.md](factory-data.md)). The status LED shares the sensor's
+window and raises the reading in a dark room; turn it off for clean readings.
+
+### Per zone
+
+| Key | Type | Source | Reports |
+|-----|------|--------|---------|
+| `presence` | binary_sensor (occupancy) | 0x0142, 0x0115 | Someone in the zone. 1 s settle filter |
+| `motion` | binary_sensor (motion) | 0x0115 | Motion in the zone |
+| `zone_people_count` | sensor | 0x0117 zone byte | People in the zone now |
+| `posture` | text_sensor | 0x0154 | `none`, `standing`, `sitting`, `lying`. Configuring it turns on 0x0157 |
+| `zone_map_sensor` | text_sensor (diagnostic) | — | The zone grid as hex |
+
+### Sleep and fall
+
+| Key | Type | Source | Reports | Name |
+|-----|------|--------|---------|------|
+| `sleep_presence` | binary_sensor (occupancy) | 0x0167, 0x0171 | Someone in bed | Sleep Presence |
+| `sleep_state` | text_sensor | 0x0161 | `none`, `awake`, `light`, `deep` (no REM), or `unknown` for an unexpected value | Sleep State |
+| `heart_rate` | sensor (bpm) | 0x0159 | Heart rate, about every 6 s | Heart Rate |
+| `respiration_rate` | sensor (br/min) | 0x0159 | Breathing rate, about every 6 s | Respiration Rate |
+| `heart_rate_deviation` | sensor (bpm) | derived | Standard deviation of the last 10 heart rates (about 60 s). The radar sends none. A rough guide, not clinical HRV | Heart Rate Deviation |
+| `fall_detection` | binary_sensor | 0x0121 | A fall, in the two fall modes. Fires on a fast upright-to-lying fall, not on lying down calmly. Presence-off doesn't clear it | Fall Detected |
+| `fall_overtime` | binary_sensor | — | Deprecated. Always off | — |
+
+### Room setup buttons and auto-calibration
+
+| Key | SubID | What it does | Name |
+|-----|-------|--------------|------|
+| `calibrate_edge` | 0x0150 → 0x0149 | Auto-detects the room boundary into the edge grid. Walk along the walls while it runs (about a minute) | Calibrate Room Boundaries |
+| `calibrate_interference` | 0x0139 → 0x0125 | Auto-detects interference into the interference grid. Leave the room empty while it runs | Calibrate Interference |
+| `clear_edge` | 0x0107 | Sends an empty edge grid | Clear Room Boundaries |
+| `clear_interference` | 0x0110 | Sends an empty interference grid | Clear Interference |
+| `delete_false_targets` | 0x0160 | Deletes every current track (IDs 0–9). Real people come back within a few frames | Delete False Targets |
+| `reset_absence` | 0x0113 | Forces the radar's presence state to empty. In Sleep Monitoring the radar also saves and restarts | Reset Absence |
+
+These buttons, and **Report Targets**, are in Home Assistant's
+**Configuration** entity category. A calibration result or a cleared grid is
+applied at once and saved like a card edit: it replaces the YAML grid until
+that YAML grid changes or you press **Reset to YAML** ([Editing grids from
+the card](#editing-grids-from-the-card)). To keep a result in your config,
+copy it with the card editor's **YAML** button.
+
+### Diagnostics
+
+| Key | Type | Reports | Name |
+|-----|------|---------|------|
+| `radar_state` | text_sensor | `Booting`, `Init sent`, `Re-init`, `Ready`, `Presence`, `Sleep`, `No response`, `Lost` | Radar State |
+| `radar_temperature` | sensor (°C) | Radar chip temperature (0x0128) | Radar Temperature |
+| `radar_software_version` | text_sensor | Radar firmware build (0x0102) | Radar Version |
+| `mounting_position_sensor` | text_sensor | `wall`, `left_upper_corner` or `right_upper_corner` | — |
+| `edge_label_grid_sensor`, `entry_exit_grid_sensor`, `interference_grid_sensor` | text_sensor | The live grids as hex | — |
+| `reset_radar` | button | Pulses the radar reset line (500 ms) and re-runs init | Reset Radar |
+| `reboot_sensor` | button | Clean ESPHome reboot | — |
+| `radar_ota_probe` | button | Radar OTA repair: checks the update handshake, sends no image | — |
+| `radar_fw_stage` | button | Radar OTA repair: downloads `radar_firmware_url` into `mcu_ota` and verifies it | — |
+| `radar_ota` | button | Radar OTA repair: sends the staged image to the radar | — |
+
+`radar_ota` overwrites the radar's own firmware; switching modes never needs
+it. Read [radar-ota.md](radar-ota.md) before adding any of the three.
+
+## Zones and grids
+
+### Grid format
+
+Every grid is 14 lines of 14 cells. Each cell is 0.5 m, so a grid covers
+7 m × 7 m. Row 0 is nearest the sensor. `X` or `x` sets a cell, `.` leaves
+it clear, and spaces are ignored (`. . X X` equals `..XX`).
+
+```yaml
+zones:
+  - id: bed_zone
+    name: Bed                      # label on the card's map
+    presence_sensitivity: high     # low | medium | high (default medium)
+    grid: |-
+      ..............
+      ..XXXX........
+      ..XXXX........
+      ..XXXX........
+      ..............
+      ..............
+      ..............
+      ..............
+      ..............
+      ..............
+      ..............
+      ..............
+      ..............
+      ..............
+    presence: { name: "Bed Presence" }
+    motion: { name: "Bed Motion" }
+    zone_people_count: { name: "Bed People Count" }
+    posture: { name: "Bed Posture" }
+```
+
+A zone's radar ID is its position in the list, from 1. `presence_sensitivity`
+is sent as 0x0151. `name` defaults to the presence entity's name without
+" Presence", then to the `id`, then to "Zone N".
+
+### Grid types
+
+| Grid | Key | SubID | Set cells mean | If unset |
+|------|-----|-------|----------------|----------|
+| Zone | `zones[].grid` | 0x0114 | The zone's area | Required |
+| Excluded | `edge_grid` | 0x0107 | **Excluded**: the radar doesn't track anyone there | Empty: track everywhere |
+| Interference | `interference_grid` | 0x0110 | Spots with moving objects (fans, curtains, plants) that cause false targets | Empty |
+| Entrances | `exit_grid` | 0x0109 | Doorways. The radar creates and drops tracks there first | Empty: the radar learns entrances itself; the card shows them dashed |
+| Fall blind zone | `falldown_blind_zone` | 0x0180 | Areas where falls are ignored | Not sent |
+
+**Don't fill `edge_grid` with `X`:** that hides the whole room. Mark only
+areas to ignore, such as space beyond a wall. The edge, interference and
+entrance grids are sent at every init, empty if not configured.
+
+### Mounting
+
+The 14 grid columns are placed on the radar's 16-column field according to
+`mounting_position`. User column `c` is radar column `c + offset`:
+
+| `mounting_position` | Offset | Coverage |
+|---------------------|--------|----------|
+| `left_corner` (default) | 0 | The whole area the radar covers |
+| `wall` | 1 | Centred, ±3.5 m. The outer 0.5 m on each side and 7–10 m can't be drawn |
+| `right_corner` | 2 | The whole area the radar covers |
+
+The offset applies to every grid. The card draws the sensor and its field of
+view, so check YAML zones there. Zones written for builds before 2026-11-28
+may sit up to two columns off ([changelog.md](changelog.md)). A wall mount
+should read `SIDE` in **Sensor Orientation**; face down (`DOWN`) confuses the
+radar.
+
+### Editing grids from the card
+
+With the `set_map_config` API action, the card's map editor saves grids and
+zone sensitivities on the sensor ([dashboard.md](dashboard.md#map-editor)).
+
+- The radar uses a saved grid at once, and it survives reboots. It replaces
+  the YAML grid.
+- Changing that grid (or that zone's sensitivity) in the YAML discards the
+  saved copy at the next boot, so the newest edit wins.
+- **Reset to YAML** in the editor forgets every saved grid.
+- The auto-detect and Clear buttons save their result the same way.
+- The number of zones, their IDs, names and entities always come from YAML.
+- The editor's **YAML** button shows a grid in YAML form for your config.
+
+## Operating modes
+
+![Aqara app modes](../images/aqara_app_modes.jpeg)
+
+Each mode runs one of three radar firmware images. All three live in the
+radar's own flash, so switching never needs a radar firmware update.
+
+| Mode | Radar firmware | Mount | What works |
+|------|----------------|-------|------------|
+| Zone Detection | FW1 | Wall or corner | Presence, motion, zones, people counts, posture, targets, walking distance |
+| Fall Detection | FW2 | Ceiling | Fall detection, presence. Location reports are off, so no targets, per-zone counts or posture |
+| Fall + Positioning | FW2 | Ceiling | Fall detection plus the target stream |
+| Sleep Monitoring | FW3 | Bedside | Global and sleep presence, sleep state, heart rate, breathing. No zones, motion, counts, posture, targets or walking distance |
+
+In the fall modes, zones and `falldown_blind_zone` may sit 10 rows (5 m)
+off, because the fall firmware shifts rows; this is not yet confirmed on a
+device. In Sleep Monitoring, `radar_temperature` is read once per radar boot.
+
+To switch, pick a mode in **Operating Mode** (0x0116). The radar saves its
+settings and restarts into the matching image in about 5–10 s; `radar_state`
+goes `Booting` → `Init sent` → `Re-init` → `Ready` (`Sleep` in Sleep
+Monitoring). Entities the new mode doesn't produce are cleared: sleep
+entities outside Sleep Monitoring, `fall_detection` outside the fall modes,
+and zone, motion, count, posture and target entities in Sleep Monitoring.
+
+The ESP32 saves the mode and restores it at boot; the radar keeps its own
+copy. If they disagree (for example after running stock firmware), select
+another mode, then the one you want. Mode changes are refused while a radar
+firmware update runs.
+
+## Sleep Monitoring setup
+
+The sleep firmware starts tracking someone only when they move at 0.1 m/s or
+more towards or away from the sensor; someone already lying still is never
+picked up. A tracked person stays tracked through about 63 s of stillness, or
+about 10.5 minutes once asleep. It tracks up to 2 m to each side and 3 m out.
+
+1. Set `emulate_stock: true` under `aqara_fp2:`. Optionally set
+   `sleep_zone_size`, `sleep_bed_height`, `sleep_mount_position` and
+   `overhead_height`. Flash.
+2. Get out of bed.
+3. Select **Zone Detection** and wait about 15 s. The full init runs and the
+   radar saves it.
+4. Select **Sleep Monitoring** and wait about 15 s, until `radar_state`
+   reads `Sleep`.
+5. Walk to the bed and climb in with clear movement.
+6. Lie still. Heart rate and breathing appear within 6–12 s.
+   `heart_rate_deviation` appears after two heart-rate readings and settles
+   after about 60 s.
+
+`emulate_stock: true` skips the component's init write burst in Sleep
+Monitoring, so the radar keeps the settings it saved before the switch.
+Grids and zones are still sent. It is under re-test: the stock firmware does
+send a startup burst, so it may not be needed.
+
+When you get up, the sleep firmware goes silent. After 60 s with no sleep
+signal, global presence, sleep presence, sleep state, heart rate, breathing
+and deviation clear together, so automations see a 60 s delay. If vitals
+never appear, see [troubleshooting.md](troubleshooting.md).
+
+## Presence and people counting
+
+- **`people_count`** is the radar's live total (0x0164).
+- **`zone_people_count`** counts the target records the radar places in
+  each zone (0x0117 zone byte), published on change. It needs the target
+  stream, so it works in Zone Detection and Fall + Positioning.
+- **Zone presence** turns on from the zone presence report (0x0142) or zone
+  motion, and off from the zone presence report or global presence off.
+  0x0142 comes only on a change; zone motion catches a zone occupied at boot.
+- The radar's 60 s peak counts (0x0165, 0x0175) and 30-minute zone entry
+  counts (0x0155) are only logged.
+
+When global presence goes off, the component clears every zone's presence,
+motion, people count and posture; sets `people_count` to 0; empties the
+target list; and clears sleep state, sleep presence, heart rate, breathing
+and deviation. It doesn't clear `fall_detection`: someone lying still after
+a fall can drop out of presence. In Sleep Monitoring, a presence-off report
+is ignored if a sleep signal arrived in the last 30 s.
+
+### Report enables
+
+The radar sends some reports only when asked. The component asks only for
+those an entity uses:
+
+| Configured | Enabled | Reports |
+|------------|---------|---------|
+| `people_count` | 0x0162 | 0x0164 (and 0x0165, 0x0175, logged) |
+| any zone `posture` | 0x0157 | 0x0154, and real posture values in 0x0117 |
+
+0x0158 is never enabled. Nor is 0x0163, which forces presence sensitivity to
+high. If presence or motion stops reporting on your unit, try
+`disable_extended_reports: true`. The card shows posture icons only while
+posture reports are on. The radar's location tracking (0x0112) is on in every
+mode except Fall Detection, whatever **Report Targets** says.
+
+## Radar init and watchdog
+
+- **Init.** The radar acknowledges commands while it boots (about 38 s) but
+  doesn't apply them. The component sends its settings at the first
+  heartbeat, again 45 s later, and again at the first temperature report. It
+  publishes "no occupancy" states only once per radar boot.
+- **After flashing,** target tracking starts at once, but presence reports
+  can take a few minutes.
+- **Watchdog.** If no radar frame arrives for 60 s, the component resets the
+  radar (needs `radar_reset_pin`) and re-runs init. After three tries it
+  reports `Lost` and retries every 10 minutes. Without a reset pin it only
+  reports `Lost`. It runs in every mode and pauses in telnet raw mode.
+
+## Debugging
+
+Leave both off on a working device.
+
+| Option | Effect |
+|--------|--------|
+| `debug_mode: true` | Logs each frame sent and received, ACKs, the grids sent, the command queue and the radar's own debug strings (0x0201) |
+| `telnet_port: <port>` | Starts a raw TCP bridge to the radar UART |
+
+The telnet bridge has **no authentication** and listens on every interface,
+including the fallback hotspot: anyone who can reach it can inject radar
+frames, reset the radar or reboot the ESP32. Enable it only while capturing
+traffic (for example with `nc <sensor-ip> <port>`). Commands, one per line:
+`TX <hex>`, `MODE RAW` / `MODE NORMAL` (pause or resume the component's own
+decoding), `RESET RADAR`, `REBOOT ESP`, `STATUS`, `HELP`. It streams
+`RX t=<ms> <hex>` for each burst from the radar and `TXLOG t=<ms> <hex>` for
+each frame the component sends.

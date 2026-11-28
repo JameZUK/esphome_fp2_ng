@@ -728,19 +728,13 @@ void FP2Component::check_initialization_() {
 
     // 1. Basic Settings
     //
-    // 2026-04-21: Ghidra deep-trace of fp2_aqara_fw1.bin confirmed stock ESP
-    // emits ZERO UART WRITEs on radar-ready (boot_init_main @ 0x400de62c,
-    // radar_ready_init_state @ 0x400e6350, after_radar_ready_poll @ 0x400e62b0
-    // only READ 0x0102/0x0116/0x0128 lazily). All WRITEs are cloud-forwarded
-    // ZCL writes from the Aqara app. Our 15+ WRITE init burst is our
-    // invention and was destabilising FW3 sleep-mode DSS GTrack allocation.
-    //
-    // emulate_stock=true skips this block ONLY in sleep mode so the radar
-    // keeps whatever config is in flash (from prior Aqara-app pairing or
-    // prior WORK_MODE=N flash-save). Zone and Fall modes still get the full
-    // init because their DSS pipelines don't have the GTrack velocity-gate
-    // problem and empirically need our config writes to track properly.
-    // Grids + zones below always run regardless.
+    // emulate_stock=true skips this block ONLY in Sleep Monitoring, so the
+    // radar keeps the config it has in flash; grids and zones below always
+    // run. It was added on the belief that stock sends no writes at startup.
+    // The 2026-11-28 re-review found it does: after_radar_ready_poll
+    // (0x400e62b0) writes 17 parameters, the grids and the zones once per ESP
+    // boot. Sleep Monitoring should be re-tested without emulate_stock
+    // (docs/troubleshooting.md, open issues).
     if (!(emulate_stock_ && sleep_mode_active_)) {
     enqueue_command_(OpCode::WRITE, AttrId::MONITOR_MODE, (uint8_t) 0);
     // 0x0122: 0 = off, 1 = always mirror X, 2 = mirror only when the device
@@ -807,7 +801,7 @@ void FP2Component::check_initialization_() {
     // cloud-attr dispatch table, so stock never writes it and the radar
     // almost certainly rejects / silently drops our WRITE. The YAML
     // option is retained for backwards compatibility of existing configs
-    // but has no effect. See docs/06-changelog.md for the full audit.
+    // but has no effect. See docs/changelog.md.
     if (sleep_mount_position_ > 0) {
       enqueue_command_(OpCode::WRITE, AttrId::SLEEP_MOUNT_POSITION, (uint8_t) sleep_mount_position_);
     }
@@ -1657,12 +1651,11 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
 
     case AttrId::FALL_OVERTIME_DETECTION:
     case AttrId::FALL_OVERTIME_REPORT:
-        // 0x0135 / 0x0136 — NOT fall overtime. 2026-04-23 audit of stock
-        // FW1 confirmed: 0x0135's stock handler (0x400e11ac) reads a u16
-        // calibration/version value (format string "13.25.85"); 0x0136's
-        // stock handler (0x400df760) is a 3-byte stub. Neither is a fall
-        // event. FW2 radar emits only 0x0121 for fall detection — there
-        // is no "fall overtime" stream on the wire.
+        // 0x0135 / 0x0136 — NOT fall overtime. Stock's SubID registration
+        // table (0x3ffb1158) gives 0x0135 the handler at 0x400df760 and
+        // 0x0136 a null entry (0x400e11ac is 0x0134's handler). Neither is a
+        // fall event: FW2 reports falls only through 0x0121, and there is no
+        // "fall overtime" stream on the wire. The enum names are historical.
         //
         // Kept as a no-op to avoid accidental publish. The
         // fall_overtime_sensor_ entity is deprecated and will never
@@ -2797,10 +2790,10 @@ void FP2Component::trigger_radar_fw_stage() {
 
 void FP2Component::ota_send_trigger_frame_() {
   // Send OTA_SET_FLAG (SubID=0x0127 BOOL=true) as a raw one-shot frame,
-  // bypassing the command_queue_ / ACK-retry machinery. Stock firmware does
-  // not wait for a cluster ACK on this SubID — it installs raw-UART RX hooks
-  // and polls for the XMODEM 'C' handshake instead. See Ghidra RE notes:
-  // FUN_400e6e8c in fp2_aqara_fw1.bin at image_base 0x3ffadb5c.
+  // bypassing the command_queue_ / ACK-retry machinery. Stock does it
+  // differently (0x400e6cc4): it repeats the trigger until a status-0 ACK
+  // arrives, then pulses NRESET and waits for the XMODEM 'C' handshake.
+  // Matching that is an open item (docs/radar-ota.md, known issues).
   write_frame_(OpCode::WRITE, next_tx_seq_++, {0x01, 0x27, 0x04 /* BOOL */, 0x01 /* true */});
   ESP_LOGD(TAG, "TX: op=2 SubID=0x0127 len=4 (one-shot, no ACK)");
   flush();
@@ -3099,11 +3092,10 @@ void FP2Component::trigger_radar_ota_probe() {
   ota_probe_last_c_millis_ = 0;
   ota_probe_sof_count_ = 0;
 
-  // Stock firmware (Ghidra: FUN_400e6e8c) sends this frame once and does NOT
-  // wait for a cluster ACK. The radar never emits one for SubID 0x0127 — it
-  // switches its UART into raw XMODEM mode and emits 'C' bytes instead.
-  // Previous implementations that waited for ACK falsely concluded the trigger
-  // was rejected, then aborted before ever seeing the handshake.
+  // Sent once, without waiting for an ACK: earlier versions that waited for
+  // one concluded the trigger was rejected and aborted before the handshake.
+  // Stock (0x400e6cc4) does wait for a status-0 ACK, retrying the trigger,
+  // and then pulses NRESET; see ota_send_trigger_frame_().
   ota_send_trigger_frame_();
 
   ota_state_ = OtaState::WAITING_HANDSHAKE;
@@ -3128,7 +3120,7 @@ void FP2Component::trigger_radar_ota() {
     ESP_LOGE(TAG, "OTA ABORTED: no complete, verified radar image in mcu_ota.");
     if (radar_firmware_url_.empty()) {
       ESP_LOGE(TAG, "Write radar_firmware.bin to 0x433000 over serial, or configure 'radar_firmware_url' "
-               "and press Stage Radar Firmware first (see FLASHING.md).");
+               "and press Stage Radar Firmware first (see docs/radar-ota.md).");
     } else {
       ESP_LOGE(TAG, "Press Stage Radar Firmware, wait for 'Firmware staged', then press this again.");
     }
@@ -3703,7 +3695,7 @@ handshake_ok:
           ESP_LOGW(TAG, "[xfer] NAK on block %d, retry %d", ota_block_num_, retry_count);
           retransmit = true;
         } else if (b == 0x18) {  // CAN
-          // Stock (0x400e7084) ignores CAN while blocks are flowing; a receiver
+          // Stock (0x400e7218) ignores CAN while blocks are flowing; a receiver
           // that has really given up stops ACKing and the per-block timeout
           // below ends the transfer. Count it for the log only.
           can_count++;

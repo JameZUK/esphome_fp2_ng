@@ -1,0 +1,268 @@
+# Changelog
+
+Changes in esphome_fp2_ng, newest first. It records what changed for users
+and anything that alters behaviour or breaks a config; git history holds the
+detail. ⚠ marks changes that may need a config update.
+
+## Changes from upstream
+
+esphome_fp2_ng is a fork of [hansihe/esphome_fp2](https://github.com/hansihe/esphome_fp2).
+Compared with upstream it:
+
+- **Fixes** a report-switch fall-through that misparsed short frames, null
+  pointers when global zone sensors are absent, the ESP-IDF 5.5+ I2C build,
+  wall mounting in the card, the accelerometer PI constant, the ACK format,
+  and the zone grid offset per mount.
+- **Adds** an operating mode select for all three radar images (Zone
+  Detection, Fall Detection, Fall + Positioning, Sleep Monitoring).
+- **Adds sensors:** live global and per-zone people counts, per-zone posture,
+  fall detection (0x0121), sleep monitoring (heart rate, respiration, derived
+  heart-rate deviation, sleep state and presence), walking distance, a radar
+  state sensor and an orientation sensor.
+- **Adds sensor support:** the OPT3001 light sensor and accelerometer with
+  their factory calibration from `fctry`.
+- **Adds tools:** auto-calibration and clear buttons, Reset Absence, Delete
+  False Targets, and a radar firmware repair tool (XMODEM-1K).
+- **Adds a map:** a rewritten Lovelace card with a map editor that saves
+  zones to the sensor.
+- **Documents** the UART protocol, the three radar images and the Ghidra
+  setup used to check them.
+
+## 2026-11-28
+
+**Check your config** ⚠
+
+- **Zone grids follow `mounting_position`.** The 14×14 grid is offset by
+  0 columns (left corner), 1 (wall, centred) or 2 (right corner). It used to
+  be +2 for every mount, which put left-corner zones two columns off and made
+  their two right-hand columns unreachable. Check zones drawn for
+  `left_corner` (the default) or `wall` against the card.
+- **Edge grid cells are excluded areas.** An all-set edge grid stops the
+  radar tracking anyone. The default edge grid is now empty, and **Clear Room
+  Boundaries** sends an empty grid. Remove any all-`X` `edge_grid`.
+- **`left_right_reverse: true` now mirrors.** It sends 1; it used to send 2,
+  which the radar applies only to an upside-down unit.
+- **Report enables** 0x0157 / 0x0162 are turned on only when an entity uses
+  their reports; 0x0158 and 0x0163 stay off. `disable_extended_reports: true`
+  restores all-off.
+- **The telnet bridge is off by default.** `telnet_port` has no default; it
+  used to listen, unauthenticated, on port 6666.
+- **The config needs the 16 MB layout.** Set `flash_size: 16MB` and
+  `partitions: partitions_fp2.csv`. The partition table now includes `fctry`,
+  so factory calibration loads.
+
+**Added**
+
+- Lovelace card v2:
+  - Shadow DOM and SVG, following the HA theme, with a visual editor and
+    device picker (`entity_prefix` still works);
+  - a live map with field of view, distance rings, people with trails, zone
+    outlines that fill when occupied, and layer toggles;
+  - status chips and a mode-aware panel (zone list or vitals);
+  - a map editor for zones, excluded cells, interference spots, entrances
+    and zone sensitivity, with auto-detect, YAML export, save to the sensor
+    and reset to YAML.
+- `set_map_config` API action: validates the request, applies it to the
+  radar at once and saves it. Saved grids replace the YAML grids until the
+  YAML grid changes or the map is reset. Auto-calibration results and the
+  Clear buttons persist the same way.
+- `get_map_config` version 2: all grids with override flags, zone `index`,
+  `id`, `label`, `overridden` and entity names, and `posture_reports`.
+- Optional zone `name:` (the map label).
+- `reset_absence` button (0x0113).
+- Example dashboard [examples/fp2-dashboard.yaml](../examples/fp2-dashboard.yaml).
+- `scripts/serve_once.py`, and restoring `fctry` over Wi-Fi, including adding
+  it to the partition table by OTA (`allow_partition_access`,
+  `esphome upload --partition-table`, tested with 2026.11.1).
+- The radar's self-learned entrance grid (0x0109) shows on the card while no
+  entrances are drawn.
+
+**Changed**
+
+- People counts are live. `people_count` comes only from 0x0164, and
+  `zone_people_count` from the zone byte of each 0x0117 target record.
+  0x0165 and 0x0175 (60 s peaks) and 0x0155 (zone entries per ~30 min) no
+  longer set counts or zone presence.
+- Presence-off publishes an empty target list, so the map clears when the
+  room empties. It no longer clears a fall alarm; only 0x0121 does.
+- Init runs per radar boot, and after a mode change it waits for the
+  WORK_MODE ACK. "No occupancy" states are published only on the first init
+  of each radar boot.
+- Radar watchdog: a radar silent for 60 s is reset; after 3 tries
+  `radar_state` shows `Lost`. It runs in every mode, Sleep Monitoring
+  included.
+- Light sensor calibration matches stock: whole lux, the right range, and
+  stock's built-in defaults for uncalibrated units. It used to cap at
+  830 lux.
+- ACKs are sent at once, outside the command queue, in stock's 4-byte format.
+- 0x0203 is never sent; it is the radar's sleep-stage setter. THERMO_EN
+  (0x0138) and 0x0141 are no longer written. 0x0169 is sent as UINT32.
+- 0x0103 motion values {0,2,4,6,7} count as active; posture (0x0154) maps to
+  zones through the 0x0117 zone byte.
+- Radar OTA:
+  - images must end with a valid `www.aqara.com` trailer and CRC32;
+  - staging erases the whole partition and wipes it on failure;
+  - staging, OTA, probe, radar reset, mode changes and telnet radar commands
+    exclude each other;
+  - CAN during a transfer is ignored and EOT is retried up to 5 times;
+  - after success the component waits up to 60 s for the radar to restart.
+- Entity categories: Report Targets and the calibrate, clear, delete-false-
+  targets and reset-absence buttons are Configuration.
+- Zones are limited to 30. `fall_detection_sensitivity` is accepted. Builds
+  on ESPHome 2025.12.4 and 2026.11.1.
+
+**Fixed**
+
+- ACKs could displace an in-flight WRITE, so it was sent twice.
+- The parser resyncs on 0x55 after a version mismatch and drops partial
+  frames after 50 ms.
+- Delete False Targets deletes track IDs 0–9 (it deleted only track 1).
+- The 0x0122 "fall" handler is gone; 0x0122 is LEFT_RIGHT_REVERSE.
+- Out-of-bounds reads in the 0x0164 / 0x0166 handlers.
+- Orientation debounce no longer stops after a long run of invalid readings.
+- Clear Edge and Clear Interference stick.
+- The command queue is bounded; Reboot uses `App.safe_reboot()`.
+- The card places targets with the radar's real geometry, highlights
+  occupied zones and HTML-escapes names.
+- `extract_radar_firmware.py` checks the trailer CRC32 and reports MSTR
+  words 1 and 2 as file count and device ID.
+- The card no longer shows "Radar: Presence" or "Radar: Sleep" as a
+  warning, and it re-reads the map after an auto-detect or Clear, every
+  2 minutes, and after a failed read, so changes made outside it appear
+  without a reload.
+
+**Docs**
+
+- FLASHING no longer uses `erase_flash` (which destroyed `fctry` and
+  `mcu_ota`) and verifies the backup by reading it twice.
+- Radar OTA writes over the live images; the SBL check is a 13-byte marker
+  compare; switching modes never needs OTA.
+- New: the stock firmware re-review, the corrected Ghidra setup and the radar
+  address map.
+- Documentation reorganised into one file per topic (index in
+  [docs/README.md](README.md)); `FLASHING.md` now points to
+  [install.md](install.md). New screenshots, and `AGENTS.md` for AI agents.
+- `example_config.yaml` is now a user config (GitHub source, the entity
+  names the card expects) instead of a local test build.
+
+Still open: see [firmware.md](firmware.md#open-questions).
+
+## 2026-04-25
+
+- Added `orientation_sensor`, the live accelerometer orientation. A wall
+  mount should read `SIDE`, and a ceiling mount `DOWN`.
+
+## 2026-04-23
+
+- **Fall Detection and Fall + Positioning differ.** Fall Detection writes
+  LOCATION_REPORT_ENABLE = 0 (no target stream); Fall + Positioning writes 1.
+  The value is written before WORK_MODE, so the radar saves it with the mode.
+- **Mode-scoped reset.** On a mode change and at boot, sensors the new mode
+  doesn't produce are cleared, e.g. vitals when leaving Sleep Monitoring.
+  Presence, temperature, radar state and version are never cleared.
+- **Fall SubIDs** ⚠:
+  - `fall_overtime_period` (0x0134) is a no-op; the radar rejects it.
+  - `fall_overtime` never changes; 0x0135 / 0x0136 carry no fall events.
+  - Both YAML options remain for compatibility and log a warning.
+  - `fall_delay_time` (0x0179) and `falldown_blind_zone` (0x0180) are sent.
+  - `fall_detection_sensitivity` is clamped to 0–3, default 1.
+
+## 2026-04-22
+
+- **Sleep Monitoring works end to end.**
+  - Heart rate and respiration come from 0x0159 as direct bpm bytes.
+  - `heart_rate_deviation` is the standard deviation of the last 10 heart-rate
+    samples (about 60 s), computed on the ESP.
+  - New `emulate_stock: true` skips the component's init burst in Sleep
+    Monitoring.
+  - The sleeper must get into bed with some movement after the mode switch.
+- **Sleep-mode presence:**
+  - any 0x0159, 0x0167 = 1 or 0x0171 = 1 sets global presence;
+  - 0x0104 = 0 is ignored while vitals are under 30 s old;
+  - the 45 s re-init keeps fresh occupancy;
+  - all sleep sensors clear after 60 s of radar silence.
+- Radar temperature is also taken from READ responses, because FW3 sends no
+  unsolicited 0x0128.
+
+## 2026-04-20 to 2026-04-21
+
+- Sleep Monitoring selects work mode 9 (FW3, the vital-signs image).
+- Sleep-zone parameters are sent before WORK_MODE = 9.
+- Intermediate changes from these days were later removed: SLEEP_REPORT_ENABLE
+  values (a no-op in FW3) and a per-heartbeat 0x0203 write (it overwrote the
+  sleep stage).
+
+## 2026-04-18
+
+- Fall detection reads SubID 0x0121 from FW2.
+- Radar OTA: UART flushed after every block and EOT; the transfer and the
+  staging download run in their own FreeRTOS tasks.
+- Telnet bridge for scripted radar access: raw TX, a raw mode, radar reset
+  and status. It is off by default since 2026-11-28.
+- New `reset_radar` and `reboot_sensor` buttons.
+
+## 2026-04-17
+
+- **The 16 MB partition layout is the only supported layout** ⚠.
+  `partitions_fp2.csv` keeps `mcu_ota` at 0x433000, and the example config
+  sets `flash_size: 16MB`. The 4 MB fallback is gone.
+- New `radar_ota_probe` button: checks the radar's XMODEM handshake without
+  sending image data.
+- New scripts: `extract_radar_firmware.py` and `sanitize_flash_backup.py`.
+  `backup/` holds the stock `radar_firmware.bin` and a sanitised stock flash
+  image.
+- `.gitignore` blocks full-flash backups, which contain Wi-Fi credentials and
+  HomeKit keys.
+
+## 2026-04-16
+
+- The three radar images in `mcu_ota` identified and validated.
+
+## 2026-04-15
+
+- New `operating_mode` select for the four app modes; it replaces the sleep
+  mode switch ⚠. The mode is saved and restored at boot.
+
+## 2026-04-14
+
+- The edge, entrance and interference grids are always sent at init (empty
+  if not configured).
+- Init is sent twice: on the first heartbeat and 45 s later.
+- New options: `fall_delay_time`, `falldown_blind_zone`, `sleep_bed_height`,
+  `overhead_height`, `sleep_mount_position`, `sleep_zone_size`,
+  `dwell_time_enable`, `delete_false_targets`.
+- New `radar_state` sensor (Booting → Init sent → Re-init → Ready →
+  Presence).
+- Radar hardware version (0x0101) appended to the version string; radar
+  debug strings (0x0201) logged in `debug_mode`.
+- Card: 250 ms update throttle, posture-aware targets, `auto_tracking`, info
+  overlay.
+- Verbose logging only in `debug_mode`.
+
+## 2026-04-13
+
+- Factory calibration from `fctry` for lux and the accelerometer.
+- Radar OTA over XMODEM-1K (experimental), with HTTP staging into `mcu_ota`
+  (`radar_fw_stage`, `radar_firmware_url`).
+- New `walking_distance` sensor (0x0174) and `target_tracking_interval`
+  (default 500 ms).
+- Location reporting always on at the radar; the switch only controls
+  publishing.
+- Zone presence inferred from motion and counts; data-bearing responses are
+  routed to the report handlers; stale states clear on presence-off.
+- Presence reads 0 as empty and non-zero as occupied.
+
+## 2026-04-12
+
+- OPT3001 ambient light sensor (I2C 0x44) under `aqara_fp2_accel`.
+- I2C contention fixed: a 5 ms gap between devices and a bus reset on error.
+
+## 2026-04-11: fork
+
+- Fixed the report-switch fall-through, null pointers with partial
+  `global_zone` configs, the PI typo, the dead accelerometer calibration, the
+  ESP-IDF 5.5+ I2C build and wall mounting in the card.
+- New `people_count` and per-zone `zone_people_count` sensors; zone motion
+  re-enabled.
+- New `calibrate_edge` and `calibrate_interference` buttons; the complete
+  SubID enum.

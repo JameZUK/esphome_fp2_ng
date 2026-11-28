@@ -229,8 +229,8 @@ enum class AttrId : uint16_t {
     FALL_DETECTION_RESULT           = 0x0121, // Fall detection event (uint8: 0=clear, 1=fall type A, 2=fall type B)
     FALL_SENSITIVITY                = 0x0123, // Fall detection sensitivity
     FALL_OVERTIME_PERIOD            = 0x0134, // Fall overtime period
-    FALL_OVERTIME_DETECTION         = 0x0135, // Fall overtime config (handler at 0x400e11ac)
-    FALL_OVERTIME_REPORT            = 0x0136, // Fall overtime report (radar_fall_overtime_det)
+    FALL_OVERTIME_DETECTION         = 0x0135, // Historical name: not fall overtime (stock handler 0x400df760)
+    FALL_OVERTIME_REPORT            = 0x0136, // Historical name: null entry in stock's registration table
     FALL_DELAY_TIME                 = 0x0179, // Delay before confirming fall (uint16)
     FALLDOWN_BLIND_ZONE             = 0x0180, // Fall detection exclusion zones (40B grid)
 
@@ -669,7 +669,7 @@ protected:
   bool radar_ready_{false};  // Set when radar finishes booting (non-heartbeat frame received)
   bool debug_mode_{false};   // Verbose protocol logging
   bool disable_extended_reports_{false};  // force 0x0157/0158/0162 FALSE (pre-2026-11 behaviour)
-  bool emulate_stock_{false}; // Skip init WRITE burst — stock ESP sends no WRITEs at init, only forwards cloud ZCL writes
+  bool emulate_stock_{false}; // Sleep Monitoring only: skip the init WRITE burst (see check_initialization_)
   bool global_presence_active_{false};
   uint32_t last_heartbeat_millis_{0};
   // millis() of last sleep-occupancy signal (any 0x0159 frame, 0x0167 ON,

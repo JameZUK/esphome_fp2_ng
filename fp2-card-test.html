@@ -4,6 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Aqara FP2 card test</title>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" />
     <!--
       Local test page for card.js. Serve the repo root over HTTP, e.g.
         python3 -m http.server 8765
@@ -54,14 +55,36 @@
           this.style.border = "1px solid var(--divider-color)";
         }
       }
+      // Draws the real Material Design Icon when @mdi/js loads (online), else a circle.
+      let MDI = null;
+      const icons = new Set();
+      import("https://cdn.jsdelivr.net/npm/@mdi/js@7.4.47/+esm")
+        .then((m) => { MDI = m; icons.forEach((i) => i._r()); })
+        .catch(() => {});
       class HaIcon extends HTMLElement {
         static get observedAttributes() { return ["icon"]; }
-        connectedCallback() { this._r(); }
+        connectedCallback() { icons.add(this); this._r(); }
+        disconnectedCallback() { icons.delete(this); }
         attributeChangedCallback() { this._r(); }
         _r() {
           const size = getComputedStyle(this).getPropertyValue("--mdc-icon-size").trim() || "24px";
-          this.style.cssText = `display:inline-block;width:${size};height:${size};border-radius:50%;border:2px solid currentColor;box-sizing:border-box;opacity:.7`;
-          this.title = this.getAttribute("icon") || "";
+          const name = (this.getAttribute("icon") || "").replace(/^mdi:/, "");
+          const key = "mdi" + name.split("-").map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join("");
+          this.title = name;
+          if (MDI && MDI[key]) {
+            this.style.cssText = `display:inline-flex;width:${size};height:${size}`;
+            const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+            svg.setAttribute("viewBox", "0 0 24 24");
+            svg.setAttribute("width", "100%");
+            svg.setAttribute("height", "100%");
+            const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+            path.setAttribute("d", MDI[key]);
+            path.setAttribute("fill", "currentColor");
+            svg.append(path);
+            this.replaceChildren(svg);
+          } else {
+            this.style.cssText = `display:inline-block;width:${size};height:${size};border-radius:50%;border:2px solid currentColor;box-sizing:border-box;opacity:.7`;
+          }
         }
       }
       class HaForm extends HTMLElement {
