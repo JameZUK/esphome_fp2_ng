@@ -588,14 +588,17 @@ void AqaraFP2Accel::acc_data_deal(int32_t acc_raw_x, int32_t acc_raw_y, int32_t 
     }
 
     // 4. Debouncing and State Updates
-    // (This logic remains identical to your previous correct implementation)
-    if (acc_state_.deb_invalid < 30) {
-      if (curr_orient == Orientation::INVALID) {
+    // An invalid reading holds the previous orientation for up to 30 samples;
+    // any valid sample resets the count (stock acc_data_deal 0x400e85a8).
+    // The reset used to sit inside the "< 30" test, so after one long
+    // invalid spell every later glitch went straight to INVALID.
+    if (curr_orient == Orientation::INVALID) {
+      if (acc_state_.deb_invalid < 30) {
         acc_state_.deb_invalid++;
         curr_orient = stable_orientation_;
-      } else {
-        acc_state_.deb_invalid = 0;
       }
+    } else {
+      acc_state_.deb_invalid = 0;
     }
 
     Orientation stable_orientation = stable_orientation_;

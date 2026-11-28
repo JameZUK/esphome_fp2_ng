@@ -98,9 +98,13 @@ esp32:
 - **Output**: Direct lux value from 16-bit result register (reg 0x00).
   Exponent (bits 15-12) and mantissa (bits 11-0):
   `lux = 0.01 * 2^exponent * mantissa`
-- **Config**: Register 0x01. Stock firmware uses `0xC610` (single-shot mode,
-  800ms conversion, auto-range). ESPHome driver uses `0xCE10` (continuous mode).
-  Single-shot saves power; continuous is simpler to implement.
+- **Config**: Register 0x01. Stock firmware uses `0xC610` (auto-range,
+  continuous mode, 100 ms conversion). The ESPHome driver uses `0xCE10`
+  (continuous, 800 ms conversion).
+- **Stock pauses lux sampling while the status LED is on** (led.c callback
+  `FUN_400de620` → `FUN_400e80c0` clears the sampling flag), because the LED
+  light reaches the sensor. ESPHome doesn't, so a lit `status_led` raises the
+  reading.
 - **Calibration**: Stock firmware applies linear coefficients per range, stored in
   the factory NVS partition `fctry` (namespace `fac`), not the main `nvs`:
   `lux_low_k`, `lux_low_b` (slope/intercept for low range),
