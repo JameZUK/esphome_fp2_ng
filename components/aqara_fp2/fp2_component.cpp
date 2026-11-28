@@ -1,3 +1,4 @@
+#include <cinttypes>
 #include "fp2_component.h"
 #include "esphome/components/api/api_server.h"
 #include "esphome/components/switch/switch.h"
@@ -621,7 +622,7 @@ void FP2Component::loop() {
 
 
   if (debug_mode_ && bytes_read > 0) {
-    ESP_LOGD(TAG, "[DBG] rd=%d init=%d rdy=%d hb=%u q=%d ack=%u drop=%u init@%u rdy_gate=%d",
+    ESP_LOGD(TAG, "[DBG] rd=%d init=%d rdy=%d hb=%" PRIu32 " q=%d ack=%" PRIu32 " drop=%" PRIu32 " init@%" PRIu32 " rdy_gate=%d",
              bytes_read, init_done_, radar_ready_, last_heartbeat_millis_,
              (int)command_queue_.size(), diag_acks, diag_drops, diag_init_at,
              diag_init_used_ready);
@@ -659,7 +660,7 @@ void FP2Component::check_sleep_quiet_timeout_() {
   if ((millis() - last_vitals_millis_) < SLEEP_QUIET_TIMEOUT_MS_) {
     return;
   }
-  ESP_LOGI(TAG, "Sleep-mode quiet timeout: no occupancy signal for >%us, clearing",
+  ESP_LOGI(TAG, "Sleep-mode quiet timeout: no occupancy signal for >%" PRIu32 "s, clearing",
            SLEEP_QUIET_TIMEOUT_MS_ / 1000U);
   last_vitals_millis_ = 0;
   if (global_presence_active_) {
@@ -721,7 +722,7 @@ void FP2Component::check_initialization_() {
 
   diag_init_at = millis();
   diag_init_used_ready = reinit_done_;
-  ESP_LOGI(TAG, "Init firing: uptime=%u reinit=%d heartbeat=%u",
+  ESP_LOGI(TAG, "Init firing: uptime=%" PRIu32 " reinit=%d heartbeat=%" PRIu32 "",
            millis(), reinit_done_, last_heartbeat_millis_);
     init_done_ = true;
     publish_radar_state_(reinit_done_ ? "Ready" : "Init sent");
@@ -1015,7 +1016,7 @@ void FP2Component::check_initialization_() {
   // those that used to be queued here could never be answered.
   enqueue_read_(AttrId::HW_VERSION);        // 0x0101
 
-  ESP_LOGI(TAG, "Init complete: %d commands queued (uptime=%u ms)",
+  ESP_LOGI(TAG, "Init complete: %d commands queued (uptime=%" PRIu32 " ms)",
            (int)command_queue_.size(), millis());
 }
 
@@ -1365,7 +1366,7 @@ void FP2Component::handle_ack_(AttrId attr_id, const std::vector<uint8_t> &paylo
       ESP_LOGW(TAG, "ACK 0x%04X matched but queue front is not that WRITE", (uint16_t) attr_id);
     }
   } else {
-    ESP_LOGW(TAG, "Unexpected ACK 0x%04X (Waiting for 0x%04X)", attr_id,
+    ESP_LOGW(TAG, "Unexpected ACK 0x%04X (Waiting for 0x%04X)", (uint16_t) attr_id,
              (uint16_t) waiting_for_ack_attr_id_);
   }
 }
@@ -1583,7 +1584,7 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
                 | ((uint32_t) payload[4]) << 16
                 | ((uint32_t) payload[5]) << 8
                 | ((uint32_t) payload[6]);
-            ESP_LOGD(TAG, "Received realtime count report: %u", count);
+            ESP_LOGD(TAG, "Received realtime count report: %" PRIu32 "", count);
         }
         break;
 
@@ -1852,7 +1853,7 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
             // Stock firmware divides by constant 100.0 (at Ram400d0ff4).
             // Raw value is in centimetres; convert to metres.
             float distance_m = (float)raw / 100.0f;
-            ESP_LOGD(TAG, "Walking distance: raw=%u (%.2f m)", raw, distance_m);
+            ESP_LOGD(TAG, "Walking distance: raw=%" PRIu32 " (%.2f m)", raw, distance_m);
             if (walking_distance_sensor_ != nullptr) {
                 walking_distance_sensor_->publish_state(distance_m);
             }
@@ -1887,7 +1888,7 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
       if (!first_temp_seen_) {
         first_temp_seen_ = true;
         radar_ready_ = true;
-        ESP_LOGI(TAG, "First temperature at uptime=%u — radar boot complete", millis());
+        ESP_LOGI(TAG, "First temperature at uptime=%" PRIu32 " — radar boot complete", millis());
         if (init_done_) {
           ESP_LOGI(TAG, "Re-init: resending config commands to fully-booted radar");
           init_done_ = false;
@@ -2089,7 +2090,7 @@ void FP2Component::handle_temperature_report_(const std::vector<uint8_t> &payloa
 void FP2Component::handle_response_(AttrId attr_id, const std::vector<uint8_t> &payload) {
   // Direction/angle queries only arrive after radar finishes booting
   if (!radar_ready_) {
-    ESP_LOGI(TAG, "Radar ready (SubID=0x%04X, uptime=%u)", (uint16_t)attr_id, millis());
+    ESP_LOGI(TAG, "Radar ready (SubID=0x%04X, uptime=%" PRIu32 ")", (uint16_t)attr_id, millis());
     radar_ready_ = true;
   }
 
@@ -3129,18 +3130,18 @@ void FP2Component::trigger_radar_ota() {
 
   // Sanity check firmware size
   if (ota_firmware_size_ < 1024) {
-    ESP_LOGE(TAG, "OTA ABORTED: firmware too small (%u bytes)", ota_firmware_size_);
+    ESP_LOGE(TAG, "OTA ABORTED: firmware too small (%" PRIu32 " bytes)", ota_firmware_size_);
     return;
   }
   if (mcu_ota_partition_ == nullptr ||
       ota_firmware_size_ > mcu_ota_partition_->size) {
-    ESP_LOGE(TAG, "OTA ABORTED: firmware too large or partition missing (%u bytes)",
+    ESP_LOGE(TAG, "OTA ABORTED: firmware too large or partition missing (%" PRIu32 " bytes)",
              ota_firmware_size_);
     return;
   }
 
   uint32_t blocks = ota_firmware_size_ / XMODEM_BLOCK_SIZE;
-  ESP_LOGW(TAG, "=== Starting Radar OTA: %u bytes (%u blocks) ===",
+  ESP_LOGW(TAG, "=== Starting Radar OTA: %" PRIu32 " bytes (%" PRIu32 " blocks) ===",
            ota_firmware_size_, blocks);
   ESP_LOGW(TAG, "WARNING: Do not power off the device during transfer!");
 
@@ -3260,7 +3261,7 @@ void FP2Component::check_radar_watchdog_() {
     ESP_LOGE(TAG, "Radar silent after %u resets — reporting Lost, retrying every 10 min", watchdog_resets_);
     publish_radar_state_("Lost");
   } else {
-    ESP_LOGW(TAG, "No frame from radar for %us — resetting it (attempt %u)", SILENCE_MS / 1000, watchdog_resets_);
+    ESP_LOGW(TAG, "No frame from radar for %" PRIu32 "s — resetting it (attempt %u)", SILENCE_MS / 1000, watchdog_resets_);
     publish_radar_state_("No response");
   }
   pulse_radar_reset_();
@@ -3642,7 +3643,7 @@ void FP2Component::ota_transfer_task_run_() {
         if (c_count == 0 || (millis() - last_c) >= 500) {
           c_count++;
           last_c = millis();
-          ESP_LOGI(TAG, "[xfer] handshake 'C' #%u", c_count);
+          ESP_LOGI(TAG, "[xfer] handshake 'C' #%" PRIu32 "", c_count);
           if (c_count >= 2)
             goto handshake_ok;
         }
@@ -3661,7 +3662,7 @@ handshake_ok:
     write_array(can_abort, 3);
     flush();
   };
-  ESP_LOGI(TAG, "[xfer] handshake confirmed, streaming %u blocks", ota_firmware_size_ / XMODEM_BLOCK_SIZE);
+  ESP_LOGI(TAG, "[xfer] handshake confirmed, streaming %" PRIu32 " blocks", ota_firmware_size_ / XMODEM_BLOCK_SIZE);
 
   uint32_t xfer_start = millis();
   uint32_t last_progress_pct = 0;
@@ -3725,7 +3726,7 @@ handshake_ok:
       last_progress_pct = pct;
       uint32_t elapsed_s = (millis() - xfer_start) / 1000;
       uint32_t rate_bps = elapsed_s ? (ota_firmware_offset_ / elapsed_s) : 0;
-      ESP_LOGI(TAG, "[xfer] %u%% (%u/%u bytes, %us elapsed, %u B/s)",
+      ESP_LOGI(TAG, "[xfer] %" PRIu32 "%% (%" PRIu32 "/%" PRIu32 " bytes, %" PRIu32 "s elapsed, %" PRIu32 " B/s)",
                pct, ota_firmware_offset_, ota_firmware_size_, elapsed_s, rate_bps);
     }
   }
@@ -3765,7 +3766,7 @@ void FP2Component::ota_send_current_block_() {
 
   esp_err_t err = esp_partition_read(mcu_ota_partition_, ota_firmware_offset_, data, to_read);
   if (err != ESP_OK) {
-    ESP_LOGE(TAG, "Flash read error at offset %u (err=0x%x)", ota_firmware_offset_, err);
+    ESP_LOGE(TAG, "Flash read error at offset %" PRIu32 " (err=0x%x)", ota_firmware_offset_, err);
     ota_state_ = OtaState::DONE;
     return;
   }
@@ -3792,7 +3793,7 @@ void FP2Component::ota_send_current_block_() {
   // NAK or CAN. Observed ~640 ms/block without flush vs ~15 ms expected.
   flush();
 
-  ESP_LOGD(TAG, "OTA: sent block %d (offset %u/%u, %d%%)",
+  ESP_LOGD(TAG, "OTA: sent block %d (offset %" PRIu32 "/%" PRIu32 ", %d%%)",
            ota_block_num_, ota_firmware_offset_,
            ota_firmware_size_,
            (int)(ota_firmware_offset_ * 100 / ota_firmware_size_));
@@ -3861,7 +3862,7 @@ void FP2Component::ota_loop_() {
           ESP_LOGE(TAG, "=== PROBE RESULT: NO XMODEM HANDSHAKE (20s) ===");
           ESP_LOGE(TAG, "Trigger frame sent but radar never emitted 'C' (0x43)");
           ESP_LOGE(TAG, "  isolated 'C' bytes: %u (need >=2 for success)", ota_probe_c_count_);
-          ESP_LOGE(TAG, "  Aqara SOF (0x55) bytes seen: %u", ota_probe_sof_count_);
+          ESP_LOGE(TAG, "  Aqara SOF (0x55) bytes seen: %" PRIu32 "", ota_probe_sof_count_);
           if (ota_probe_sof_count_ > 0) {
             ESP_LOGE(TAG, "  -> radar is still emitting normal protocol frames");
             ESP_LOGE(TAG, "  -> 0x0127 alone may be insufficient; check for 2-stage init");
@@ -3886,7 +3887,7 @@ void FP2Component::ota_loop_() {
           // Log progress every 10%
           if ((ota_firmware_offset_ * 10 / ota_firmware_size_) !=
               ((ota_firmware_offset_ - XMODEM_BLOCK_SIZE) * 10 / ota_firmware_size_)) {
-            ESP_LOGI(TAG, "OTA: %d%% (%u/%u bytes)",
+            ESP_LOGI(TAG, "OTA: %d%% (%" PRIu32 "/%" PRIu32 " bytes)",
                      (int)(ota_firmware_offset_ * 100 / ota_firmware_size_),
                      ota_firmware_offset_, ota_firmware_size_);
           }

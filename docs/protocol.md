@@ -148,12 +148,15 @@ the stock cloud writer.
 | 0x0124 | SOFT_RESET | any | E→R | Restarts the radar | FW1 `0x25e04` ACKs, then writes 0xAD to 0xFFFFE11C; FW2 and FW3 do the same (CONFIRMED). No stock handler. The component doesn't send it. |
 | 0x0127 | OTA_SET_FLAG | BOOL | E→R | Starts a radar firmware update | FW1 `0x1dd18` sets boot-parameter bytes 1 and 5 to 1. Stock writer `0x400e6e8c`. See [radar-ota.md](radar-ota.md). |
 | 0x0201 | DEBUG_LOG | STRING | R→E | Radar debug text | For example `begin uid:… x:… y:… zid:…` and `end uid:…`. Logged when `debug_mode` is on. |
-| 0x0302–0x0306 | (production test) | — | E→R | **Never read these on a working unit** | READs of 0x0302, 0x0303 and 0x0305 (flash ID, radar ID, calibration result) set cfg+0x587 = 1 (FW1 `0x25d14`, `0x269ec`, `0x1ea40`; the same in FW3). The radar then stops sending 0x0102 and 0x0128. 0x0306 (`0x1e484`) also sets test mode 2 and forces sensitivity 3 on the DSS. The flag is in the flash-saved config block, so it may survive a reboot (UNVERIFIED). |
+| 0x0901 | TRACE_OUTPUT | UINT8 | E→R | Where the radar's debug output goes | FW1 `0x27510` → `0x1d2f4` stores the mode; FW3 `0x2d660` is the same. The radar's `printf` (`0x254c8`) writes nothing for 0, to UART instance 0 for 1 (LIKELY the ESP link, so text would mix with frames), and to the logging UART (instance 1, opened by `0x1b434`) for 2. Boot (`0xa500`) sets 2. While it is non-zero, a task (`0x1b818`) also streams point-cloud and target records (magic `0xE1E2E3E4`, `0xEEEEEEEE`) to the logging UART. Where that UART's TX pin comes out is OPEN. The component doesn't send it. |
+| 0x0302–0x0306 READ | (production test) | — | E→R | **Never read these on a working unit** | READs of 0x0302, 0x0303 and 0x0305 (flash ID, radar ID, calibration result) set cfg+0x587 = 1 (FW1 `0x25d14`, `0x269ec`, `0x1ea40`; the same in FW3). The radar then stops sending 0x0102 and 0x0128. 0x0306 (`0x1e484`) also sets test mode 2 and forces sensitivity 3 on the DSS. The flag is in the flash-saved config block, so it may survive a reboot (UNVERIFIED). |
+| 0x0301–0x030A WRITE | (production test) | — | E→R | **Never send these** | FW1 dispatcher `0x97c0`, FW3 `0x9f28`, the same in both. 0x0301 (`0x26964`, FW3 `0x2c850`) only enters test mode (cfg+0x587 = 1). **0x0304** (`0x19f6c`, FW3 `0x2a87c`) enters test mode, re-measures the RX phase calibration and, if that succeeds, saves it to the radar's flash (`0x21310`); it then reports 0x0305 = 0 and soft-resets. It can overwrite the factory phase calibration. 0x0308 (`0x262f4`) sets the phase-calibration position and saves the config block; 0x0309 (`0x1ef38`) loads six test target positions (int16 ÷ 100); 0x030A (`0x295e4`) enters test mode. 0x0302, 0x0303, 0x0305 and 0x0306 have no WRITE handler. CONFIRMED (code). |
 | 0x0307 | FACTORY_RESET | BOOL | E→R | Radar factory reset | FW1 `0x13424` erases config sectors 0x31000–0x35000 and sets the boot parameters to mode 3, sleep off. Stock sends BOOL 1 from its factory-reset path (`0x400dc468` → `0x400e6244`), LIKELY 10 button presses. |
 
 Stock also registers these with no handler: 0x0118 (REPORT), 0x0119, 0x0126
 (READ_RESPONSE, REPORT), 0x0129 (reverse read), 0x0130–0x0133, 0x0137 and
-0x0140 (ACK, REPORT).
+0x0140 (ACK, REPORT). The FW1 and FW3 WRITE dispatchers have no handler for
+0x0126 either; they log an error.
 
 ### Presence and motion reports
 
@@ -201,7 +204,7 @@ presence comes from 0x0167, 0x0171 and 0x0159 (CONFIRMED).
 | 0x0139 | INTERFERENCE_AUTO_ENABLE | BOOL | E→R | Start interference auto-detection | Result arrives as 0x0125. |
 | 0x0125 | INTERFERENCE_AUTO_SET | BLOB2(40) | R→E | Learned interference grid | |
 | 0x0160 | DELETE_FALSE_TARGETS | UINT8 | E→R | Track slot 0–9 to delete | Stock range < 10 (`0x400e272c`). FW1 `0x27aec` → `0x14638` deletes the track if it qualifies as a false target. The component's button sends 0–9 in turn. |
-| 0x0113 | RESET_ABSENT_STATUS | BOOL | E↔R | Force "room empty" | FW1 `0x29228` makes the next frame send 0x0103 = 1 and 0x0104 = 0; the radar also reports it back. FW3 `0x2fc60` mutes reports for 200 frames, saves flash and soft-restarts (`0x2b8a8`). Stock writer `0x400e2ee8`. |
+| 0x0113 | RESET_ABSENT_STATUS | BOOL | E↔R | Force "room empty" | FW1 `0x29228` → `0x16bbc` drops every track and clears the people lists and counters (it isn't a noise-learning start), and makes the next frame send 0x0103 = 1 and 0x0104 = 0; the radar also reports it back. FW3 `0x2fc60` mutes reports for 200 frames, saves flash and soft-restarts (`0x2b8a8`). Stock writer `0x400e2ee8`. |
 
 ### Location tracking
 
@@ -247,7 +250,7 @@ rows by 5 m ([Coordinates](#coordinates)).
 |-------|------|------|-----|---------|------------------|
 | 0x0121 | FALL_DETECTION_RESULT | UINT8 | R→E | 0 clear, non-zero fall | FW2 emits it directly (`0x1dc08`: `movw r1,#0x121` at `0x1dc20`, send at `0x1dc2a`). Stock: `radar_fall_detection` `0x400e1e10`, raw value stored. Presence-off doesn't clear it; only 0x0121 = 0 does. |
 | 0x0123 | FALL_SENSITIVITY | UINT8 | E→R | Fall sensitivity | Stock clamps to 0–3 (`0x400e2db8`). |
-| 0x0179 | FALL_DELAY_TIME | UINT16 | E→R | Delay before a fall is confirmed | FW1 `0x262a8` stores it at cfg+0x290; FW2 handles it too (`0x1d4d0`). Stock writer `0x400e20e0`. |
+| 0x0179 | FALL_DELAY_TIME | UINT16 | E→R | Delay before a fall is confirmed | FW1 `0x262a8` stores it at cfg+0x290; FW2 handles it too (`0x1d4d0`). FW2's cold init replaces values above 600 with 20 (`0xdac`). Unit not known. Stock writer `0x400e20e0`. |
 | 0x0180 | FALLDOWN_BLIND_ZONE | BLOB2(40) | E→R | Fall exclusion grid | FW1 `0x1dacc` copies 40 bytes to cfg+0x1c if changed; FW2 `0x15788`. Grid encoding as 0x0107. Stock writer `0x400de6e0`. |
 | 0x0134 | FALL_OVERTIME_PERIOD | UINT32 | E→R | Dead | Stock writes it (`0x400e2d2c`), but the FW1 write dispatcher sends it to the unknown-SubID path (`0x97c0`, `0x9ca4` → `0x9e58`) and so does FW2 (`0x4a54`). The YAML option has no effect. |
 | 0x0135 | FALL_OVERTIME_DETECTION | UINT32 | R→E | Not seen | Stock handler `radar_fall_overtime_det` `0x400df760` stores, ACKs and forwards it as resource `13.25.85`. No `movw #0x135` emitter in the three MSS images, so LIKELY never sent. Ignored. |
@@ -266,7 +269,7 @@ the GTrack allocation rules and [configuration.md](configuration.md) for setup.
 | 0x0171 | SLEEP_IN_OUT | UINT8 | R→E | Bed in/out flag | LIKELY inverted (1 = out): FW3 `0x6d2c` forces it to 1 when the target count is 0 or Reset Absence runs, then sends it (`0x2dfc4`). The component treats 1 as "in" (OPEN). |
 | 0x0176 | SLEEP_EVENT | UINT8 | R→E | Sleep event type | Values UNVERIFIED. Logged only. |
 | 0x0156 | SLEEP_REPORT_ENABLE | BOOL | E→R | Sleep reports enable | A no-op in FW3 (logger-only handler `0x1fca0`). Stock uses `== 1` as one condition for its one-shot 0x0203. The FW1/FW3 READ handlers don't answer it. The component writes it with every mode change (TRUE for Sleep). |
-| 0x0168 | SLEEP_MOUNT_POSITION | UINT8 | E→R | 0 centred; 1/2 shift the bed region ±width/4 along X | FW3 `0x2b808`. |
+| 0x0168 | SLEEP_MOUNT_POSITION | UINT8 | E→R | 0 centred; 1/2 shift the bed region ±width/4 along X | FW3 `0x2b808`. FW3's cold init resets values above 3 (`0x39e2`). |
 | 0x0169 | SLEEP_ZONE_SIZE | UINT32 | E→R | `(width_cm << 16) \| length_cm` | Stock writes UINT32 only when both halves are non-zero (`0x400e247c`). FW3 cold init replaces 0 or −1 with 0x00C800C8 (200 × 200 cm). Sent as BLOB2, FW3's decoder (`0x1d8dc`) passes a length and pointer and the handler (`0x29ff0`) saves garbage. |
 | 0x0177 | SLEEP_BED_HEIGHT | UINT16 | E→R | Mattress height, cm | FW3 clamps values above 150 to 40. |
 | 0x0178 | OVERHEAD_HEIGHT | UINT16 | E↔R | Ceiling height, cm | FW3 clamps values outside 150–400 to 220. FW2 measures it itself (`0x2350` → `0x1c230`), reports it and saves it to flash; a written `overhead_height` overrides it. |
