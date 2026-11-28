@@ -145,6 +145,8 @@ Compared with upstream it:
 - Documentation reorganised into one file per topic (index in
   [docs/README.md](README.md)); `FLASHING.md` now points to
   [install.md](install.md). New screenshots, and `AGENTS.md` for AI agents.
+- Released under the MIT License (`LICENSE`); code inherited from upstream
+  keeps its author's terms until upstream adds a licence.
 - protocol.md: the 0x0301–0x030A production-test writes (0x0304 can
   overwrite the radar's phase calibration), 0x0901 trace output, and the
   0x0168 / 0x0179 fallbacks, checked against the radar code (issue #1).

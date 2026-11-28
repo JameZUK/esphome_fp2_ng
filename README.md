@@ -120,6 +120,14 @@ simply would not exist without that foundational work.
   [hardware documentation](https://github.com/niceboygithub/AqaraPresenceSensorFP2)
 - [simmsb](https://github.com/simmsb): ESP-IDF 5.5+ I2C migration patch
 
+## Licence
+
+esphome_fp2_ng is released under the [MIT License](LICENSE). The code it
+inherits from [hansihe/esphome_fp2](https://github.com/hansihe/esphome_fp2)
+has no licence upstream yet
+([hansihe/esphome_fp2#5](https://github.com/hansihe/esphome_fp2/issues/5)),
+so those parts remain under their author's terms.
+
 ## Disclaimer
 
 This project is not affiliated with or endorsed by Aqara, Texas Instruments or
