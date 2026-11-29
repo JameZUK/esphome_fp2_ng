@@ -96,7 +96,7 @@ def build_manifest(offer: dict[str, Any], file_url: str) -> dict[str, Any]:
         summary = summary[:247] + "..."
     return {
         "model": FP2_MODEL,
-        "source": "Aqara cloud, via the Aqara FP2 Firmware integration",
+        "source": "Aqara cloud, via the Aqara FP2 integration",
         "radar": {
             "version": offer["build"],
             "aqara_version": offer.get("aqara_version"),
