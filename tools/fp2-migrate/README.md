@@ -1,17 +1,37 @@
 # fp2-migrate
 
 Moves a stock Aqara FP2 to ESPHome (esphome_fp2_ng) over the air: a full
-flash backup first, then an ESPHome bootstrap you adopt in the ESPHome Device
-Builder. Linux, NetworkManager, root, and a Wi-Fi adapter with hotspot mode.
+flash backup first, then an ESPHome bootstrap that you adopt in the ESPHome
+Device Builder. No case opening, no soldering. Linux, NetworkManager, root,
+and a Wi-Fi adapter with hotspot (AP) mode.
+
+> **⚠ Lightly tested.** The method has been proven on one unit and the tool
+> tested in pieces; the tool as a whole has not yet migrated a unit by itself.
+> Use it only if you could recover a unit over serial. Status per part:
+> [docs/ota-migration.md#test-status](../../docs/ota-migration.md#test-status).
+
+## Quick start
 
 ```bash
 pipx install "git+https://github.com/JameZUK/esphome_fp2_ng#subdirectory=tools/fp2-migrate"
-fp2-migrate doctor
-fp2-migrate
+fp2-migrate doctor               # root, tools, an adapter with AP mode
+fp2-migrate --interface wlan1    # back up, then install ESPHome
 ```
 
-Guide, options and how it works: [docs/ota-migration.md](../../docs/ota-migration.md).
+Follow the prompts: give the FP2's Wi-Fi, put the FP2 in setup mode when
+asked (unplug and replug a new unit; hold the button about 10 s on one in
+use), wait, then **Adopt** `fp2-migrated-xxxxxx` in the ESPHome Device
+Builder. Keep the run folder: its `backup/` is the only way back to stock.
 
-Layout: `fp2migrate/` (the tool), `payloads/` (the backup canary, ESP-IDF, and
-the ESPHome bootstrap; `payloads/build.sh` builds both), `tests/`
-(`python -m unittest discover -s tests`).
+Full guide, every option, what it changes and how it works:
+[docs/ota-migration.md](../../docs/ota-migration.md).
+
+## Layout
+
+| Path | What it is |
+|------|------------|
+| `fp2migrate/` | The tool (`python -m fp2migrate`, or the `fp2-migrate` script) |
+| `payloads/canary/` | The backup canary (ESP-IDF 5.5.6) |
+| `payloads/bootstrap/` | The ESPHome bootstrap |
+| `payloads/build.sh` | Builds both into `payloads/out/` with `payloads.json` |
+| `tests/` | Unit tests: `python -m unittest discover -s tests` |

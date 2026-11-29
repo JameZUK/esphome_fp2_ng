@@ -63,9 +63,10 @@ Forked from [hansihe/esphome_fp2](https://github.com/hansihe/esphome_fp2).
 ## Quick start
 
 > **No soldering?** A stock FP2 can move to ESPHome over the air with
-> `fp2-migrate` (Linux, a Wi-Fi adapter with hotspot mode): it backs up the
-> whole flash, then installs ESPHome for you to adopt. See
-> [docs/ota-migration.md](docs/ota-migration.md); then continue at step 4.
+> `fp2-migrate` (Linux, a Wi-Fi adapter with hotspot mode; **lightly
+> tested**): it backs up the whole flash, then installs ESPHome for you to
+> adopt. See [docs/ota-migration.md](docs/ota-migration.md); then continue
+> at step 4.
 
 1. **Back up the stock flash** over serial, twice, and compare the copies.
    Keep the backup private. See [docs/install.md](docs/install.md).

@@ -257,4 +257,11 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     if args.cmd is None:
         args = p.parse_args([*(argv or sys.argv[1:]), "run"])
-    return {"run": cmd_run, "backup": cmd_backup, "doctor": cmd_doctor, "key": cmd_key}[args.cmd](args)
+    try:
+        return {"run": cmd_run, "backup": cmd_backup, "doctor": cmd_doctor, "key": cmd_key}[args.cmd](args)
+    except (NetError, ImageError, payloads.PayloadError, keys.KeySourceError, aqara.AqaraError, OSError) as err:
+        print(f"Stopped: {err}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("Interrupted.", file=sys.stderr)
+        return 130

@@ -53,11 +53,21 @@ class Session:
         self.wifi, self.keys, self.workdir, self.say = wifi, keys, workdir, say
         self.hotspot_ssid = f"fp2-migrate-{_token(4).lower()}"
         self.hotspot_psk = _token(16)
-        self.servers = Servers(keys, advertise=HOTSPOT_IP, log_path=workdir / "canary.log")
+        self._servers: Servers | None = None
         self.hotspot_up = False
 
+    @property
+    def servers(self) -> Servers:
+        """Started once the hotspot is up, bound to its address only, so nothing
+        on your other networks can reach the dispatcher or post a canary log."""
+        if self._servers is None:
+            self._servers = Servers(self.keys, advertise=HOTSPOT_IP, host=HOTSPOT_IP,
+                                    log_path=self.workdir / "canary.log")
+        return self._servers
+
     def close(self) -> None:
-        self.servers.close()
+        if self._servers is not None:
+            self._servers.close()
         self.wifi.down("hotspot")
 
     # --- steps --------------------------------------------------------------------
@@ -90,6 +100,7 @@ class Session:
         self.say(f"Paired (model {reply.get('model')}, mac {reply.get('mac')})")
         self.wifi.hotspot(self.hotspot_ssid, self.hotspot_psk)
         self.hotspot_up = True
+        self.servers  # start them on the hotspot's address
         self.say(f"Hotspot {self.hotspot_ssid} is up; waiting for the FP2 to join it")
 
     def deliver(self, offer: Offer) -> None:
