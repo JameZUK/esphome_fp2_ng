@@ -164,7 +164,7 @@ Stock also registers these with no handler: 0x0118 (REPORT), 0x0119, 0x0126
 |-------|------|------|-----|---------|------------------|
 | 0x0103 | MOTION_DETECT | UINT8 | R→E | Global movement event | FW1 sends 0 when targets appear and 1 when all are gone (`0x268d8`). While targets are present it sends 7 when one comes within CLOSING_SETTING + 1 m and 6 when it moves back out (`0x1c234`). Stock (`0x400e1ff4`) and the component treat {0, 2, 4, 6, 7} as active. 2–5 weren't seen in FW1. |
 | 0x0104 | PRESENCE_DETECT | UINT8 | R→E | Global presence: 0 empty, 1 occupied | FW1 `0x26ab8`, on target-count changes. FW1 sends no 0x0117 for an empty room, so the component clears the target list on 0x0104 = 0 (LIKELY). |
-| 0x0115 | DETECT_ZONE_MOTION | UINT16 | R→E | `[zone << 8 \| state]` | Sent with 0x0142 (FW1 `0xf2c0`). Entering: 0x01, 0x0142 = 1, then 0x04. Last person leaving: 0x02, 0x0142 = 0, then 0x08. A target approaching: 0x10; moving away: 0x20 (both need 0x0153). CONFIRMED for FW1 on builds 99 and 100: the codes are a `.data` table at `0x08028b28`, decoded from the TI init image ([reverse-engineering.md](reverse-engineering.md#analysis-tips)). FW2 and FW3 are LIKELY the same. Stock (`0x400e1ec8`) forwards the raw value and rejects zone 0. The component treats 0x01, 0x04, 0x10 and 0x20 as motion and 0x02 and 0x08 as none. |
+| 0x0115 | DETECT_ZONE_MOTION | UINT16 | R→E | `[zone << 8 \| state]` | Sent with 0x0142 (FW1 `0xf2c0`). Entering: 0x01, 0x0142 = 1, then 0x04. Last person leaving: 0x02, 0x0142 = 0, then 0x08. **0x10 / 0x20 are proximity events, not occupancy:** a target entered or left the zone's approach area, the zone plus a margin of 2 × cfg+0xa4 cells (cfg+0xa4 defaults to 2, so about 2 m), built when the zone is written (`0xfefc`). They fire outside the zone and need 0x0153. CONFIRMED for FW1 on builds 99 and 100: the codes are a `.data` table at `0x08028b28`, decoded from the TI init image ([reverse-engineering.md](reverse-engineering.md#analysis-tips)). FW2 (`0x9048`) is the same code with its own table; its codes are LIKELY the same. Stock (`0x400e1ec8`) forwards the raw value and rejects zone 0. The component treats 0x01 and 0x04 as motion, 0x02 and 0x08 as none, and ignores 0x10 and 0x20. |
 | 0x0142 | ZONE_PRESENCE | UINT16 | R→E | `[zone << 8 \| 0 or 1]` | FW1 `0xf2c0`. |
 
 FW3 sends 0x0103, 0x0104 and 0x0128 only in reply to a READ (`0x2c960`,
@@ -192,7 +192,7 @@ presence comes from 0x0167, 0x0171 and 0x0159 (CONFIRMED).
 | 0x0114 | ZONE_MAP | BLOB2(41) | E→R | `[zone ID][grid 40]`, ID 1–30 | FW1 `0xca10`. ID above 30 gets status 1. **ID 0 deletes every zone and also clears the edge, entrance, interference and fall blind-zone grids.** |
 | 0x0151 | ZONE_SENSITIVITY | UINT16 | E→R | `[zone << 8 \| sensitivity]` | The component sends 1–3. |
 | 0x0152 | DETECT_ZONE_TYPE | UINT16 | E→R | `[zone << 8 \| type]` | Stored at cfg+0xae1+ID (FW1 `0x23a5c`). Stock sends `(zone << 8) \| index` into a 40-entry string table at `0x3f40afa0`. Type meanings unknown. The component doesn't send it. |
-| 0x0153 | ZONE_CLOSE_AWAY_ENABLE | UINT16 | E→R | `[zone << 8 \| enable]` | Non-zero enables that zone's approach/leave 0x0115 events. The component enables it for every zone. |
+| 0x0153 | ZONE_CLOSE_AWAY_ENABLE | UINT16 | E→R | `[zone << 8 \| enable]` | Non-zero turns on that zone's approach/away 0x0115 events (0x10 / 0x20); FW1 `0x22e70` stores `value == 0` at cfg+0xb01+zone and saves only on a change. A zone written while empty starts with them on (`0xca10`). Stock sends it per zone from the app's settings. The component sends 0 for every zone, at init and after each zone write. |
 | 0x0202 | ZONE_ACTIVATION_LIST | BLOB2(32) | E→R | One byte per zone ID; 0 deletes that zone | FW1 `0x17b88`. No stock registration entry, but stock sends it at startup. The component sets byte[ID] = ID for each zone. |
 
 ### Calibration and clean-up
@@ -491,7 +491,7 @@ for it. The component doesn't send it.
 2. Wait for the first 0x0102. After a mode change, first wait for the ACK of
    the WORK_MODE WRITE: until then heartbeats come from the old image.
 3. Send the init burst, one WRITE at a time:
-   1. Settings: 0x0105, 0x0122, 0x0111, 0x0106, 0x0153 (`0x0001`), 0x0123,
+   1. Settings: 0x0105, 0x0122, 0x0111, 0x0106, 0x0123,
       0x0158, 0x0162, 0x0163, 0x0157, 0x0112, 0x0170, 0x0172, 0x0173, then
       0x0168, 0x0169 (UINT32), 0x0179, 0x0177, 0x0178 and 0x0180 when
       configured. With `emulate_stock: true` this step is skipped in Sleep

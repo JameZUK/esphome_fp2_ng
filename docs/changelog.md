@@ -28,6 +28,19 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
+## Unreleased
+
+**Fixed**
+
+- ⚠ **A zone no longer turns occupied before anyone is in it**
+  ([#12](https://github.com/JameZUK/esphome_fp2_ng/issues/12)). v2.1.1 also
+  read the radar's 0x0115 codes 0x10 and 0x20 as zone motion. They are
+  approach and move-away events for an area about 2 m around the zone, so
+  walking towards a zone switched on its motion and presence. Zone motion now
+  follows only the entered (0x01, 0x04) and emptied (0x02, 0x08) codes, and
+  the component turns the approach/away events off (0x0153 = 0 per zone)
+  ([protocol.md](protocol.md#presence-and-motion-reports)).
+
 ## 2026-11-29
 
 Releases v2.1.0 and v2.1.1.
