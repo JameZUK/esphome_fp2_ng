@@ -75,7 +75,11 @@ any with `entities: {<role>: <entity_id>}`.
 
 Zone entities are matched by the friendly names `get_map_config` reports, so
 zones can have any names. The map actions are found by the device name; if
-that fails and there is more than one FP2, set `service_prefix`.
+that fails and there is more than one FP2, set `service_prefix`. That happens
+whenever the device name doesn't match the node name, for example after the
+device was renamed in Home Assistant or its `friendly_name` changed
+([naming.md](naming.md#rename-a-unit)). `service_prefix` is the node name
+with `_` for `-`.
 
 ## What the card shows
 
@@ -200,17 +204,37 @@ api:
 ## Example dashboard
 
 [examples/fp2-dashboard.yaml](../examples/fp2-dashboard.yaml) is a sections
-view for one FP2: the live map; presence tiles and a block per zone; a
-**Sleep** section (vitals with 12-hour trends) shown only in Sleep
-Monitoring; a **Fall** section shown only in the fall modes; sensor
-settings; room setup buttons with confirmations; and diagnostics.
+view for one FP2 that shows every entity of
+[example_config.yaml](../example_config.yaml):
+
+- the live map, with presence, people, motion and radar state badges;
+- presence tiles and a block per zone;
+- **Last 24 hours:** occupancy and people-count history;
+- **Sleep** (vitals with 12-hour trends) and **Fall**, each with a note
+  saying in which modes they report;
+- sensor settings: mode, live tracking, status LED, light level, device
+  button;
+- room setup buttons, with confirmations;
+- radar and firmware: radar state, build and temperature, the ESPHome and
+  radar update entities, the heat-map history. The radar one needs
+  `radar_firmware_update` ([radar-ota.md](radar-ota.md#update-entity)), the
+  ESPHome one the ESPHome Device Builder, and the heat-map history the
+  integration;
+- network: Wi-Fi signal, IP and MAC address, SSID and access point;
+- device: uptime, ESPHome version, orientation, mounting, I2C errors,
+  restart and reboot, and the raw text the card decodes (targets, heat map,
+  grids).
 
 1. Replace every `fp2_bedroom` with your device's entity prefix. It expects
    the entity names from [configuration.md](configuration.md#entities);
    delete any tile whose entity you don't have.
-2. In the map card, pick your device (or keep `entity_prefix`).
+2. In the map card, pick your device (or keep `entity_prefix`), and set
+   `service_prefix` to the node name if the device has been renamed.
 3. Open the dashboard's **Raw configuration editor** and paste the file as
-   one entry under `views:`.
+   one entry under `views:`. With several FP2s, paste one view per unit.
+
+To hide Sleep or Fall outside their modes, give the section a `visibility:`
+condition on the `operating_mode` select.
 
 ## Map API reference
 
@@ -281,6 +305,7 @@ The response is `{"success": true, "map": {...}}`, with `map` as in
 | Symptom | Fix |
 |---------|-----|
 | Banner: the sensor has no `get_map_config` action | Add the [API actions](#required-api-actions) and flash. With several FP2s, set `service_prefix` |
+| The same banner after renaming the device, with the actions present | Set `service_prefix` to the node name. After a node rename, reload the ESPHome entry once more so Home Assistant renames the actions ([naming.md](naming.md#rename-a-unit)) |
 | "Pick the FP2 device (or set entity_prefix)" | Set `device` in the visual editor |
 | A chip or the sleep panel is missing | The entity name differs from [Entity discovery](#entity-discovery). Rename it or set `entities:` |
 | No people on the map | Tap the live tracking button or set `auto_tracking`. Fall Detection and Sleep Monitoring send no targets |

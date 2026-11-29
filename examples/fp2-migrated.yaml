@@ -78,6 +78,8 @@ aqara_fp2_accel:
   id: fp2_accel
   light_sensor:
     name: "Ambient Light"
+  i2c_errors:
+    name: "I2C Errors"
 
 aqara_fp2:
   id: fp2
@@ -104,8 +106,22 @@ aqara_fp2:
     name: "Operating Mode"
   walking_distance:
     name: "Walking Distance"
+  occupancy_heatmap:               # the card's heat map
+    name: "Occupancy Heatmap"
   fall_detection:
     name: "Fall Detected"
+
+  # Sleep Monitoring (docs/configuration.md#sleep-monitoring-setup)
+  sleep_state:
+    name: "Sleep State"
+  sleep_presence:
+    name: "Sleep Presence"
+  heart_rate:
+    name: "Heart Rate"
+  respiration_rate:
+    name: "Respiration Rate"
+  heart_rate_deviation:
+    name: "Heart Rate Deviation"
 
   # Room setup (Configuration category in Home Assistant)
   calibrate_edge:
@@ -118,6 +134,8 @@ aqara_fp2:
     name: "Clear Interference"
   delete_false_targets:
     name: "Delete False Targets"
+  reset_absence:
+    name: "Reset Absence"
 
   # Diagnostics
   radar_state:
@@ -132,6 +150,15 @@ aqara_fp2:
     name: "Reset Radar"
   reboot_sensor:
     name: "Reboot Sensor"
+  # The live grids and the mounting as text (hex grids, as in the map API)
+  mounting_position_sensor:
+    name: "Mounting Position"
+  edge_label_grid_sensor:
+    name: "Excluded Grid"
+  entry_exit_grid_sensor:
+    name: "Entrance Grid"
+  interference_grid_sensor:
+    name: "Interference Grid"
 
   # Radar firmware updates: add radar_firmware_update (docs/radar-ota.md#update-entity).
 
@@ -148,3 +175,24 @@ light:
     pin:
       number: GPIO27
       inverted: true
+
+# ESPHome's own diagnostics: Wi-Fi link, time since boot, address and build.
+sensor:
+  - platform: wifi_signal
+    name: "Wi-Fi Signal"
+    update_interval: 60s
+  - platform: uptime
+    name: "Uptime"
+
+text_sensor:
+  - platform: wifi_info
+    ip_address:
+      name: "IP Address"
+    ssid:
+      name: "Wi-Fi SSID"
+    bssid:
+      name: "Wi-Fi BSSID"
+    mac_address:
+      name: "MAC Address"
+  - platform: version
+    name: "ESPHome Version"

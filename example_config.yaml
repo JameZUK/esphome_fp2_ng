@@ -7,6 +7,9 @@
 # examples/fp2-dashboard.yaml look for. Option reference: docs/configuration.md
 
 esphome:
+  # The node name is also the hostname and the start of the map actions'
+  # names (esphome.fp2_bedroom_get_map_config). Pick the room now: renaming
+  # later takes a few steps (docs/naming.md).
   name: fp2-bedroom
   friendly_name: FP2 Bedroom
 
@@ -26,6 +29,11 @@ esp32:
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
+  # If your router registers DHCP clients in local DNS, use that name for
+  # uploads, and add the device to Home Assistant by the same name rather than
+  # its IP address, which can change (docs/naming.md#connect-by-name).
+  # domain: .lan
+  # use_address: fp2-bedroom.lan
   ap:
     ssid: "FP2 Fallback Hotspot"
     password: !secret fallback_hotspot_password
@@ -76,6 +84,8 @@ aqara_fp2_accel:
   id: fp2_accel
   light_sensor:
     name: "Ambient Light"
+  i2c_errors:
+    name: "I2C Errors"
 
 aqara_fp2:
   id: fp2
@@ -122,6 +132,8 @@ aqara_fp2:
         name: "Bed People Count"
       posture:
         name: "Bed Posture"
+      zone_map_sensor:
+        name: "Bed Zone Grid"
 
   # Live map and modes
   target_tracking:
@@ -134,6 +146,8 @@ aqara_fp2:
     name: "Operating Mode"
   walking_distance:
     name: "Walking Distance"
+  occupancy_heatmap:               # the card's heat map
+    name: "Occupancy Heatmap"
 
   # Sleep Monitoring (see docs/configuration.md#sleep-monitoring-setup)
   emulate_stock: true
@@ -163,6 +177,8 @@ aqara_fp2:
     name: "Clear Interference"
   delete_false_targets:
     name: "Delete False Targets"
+  reset_absence:
+    name: "Reset Absence"
 
   # Diagnostics
   radar_state:
@@ -177,6 +193,15 @@ aqara_fp2:
     name: "Reset Radar"
   reboot_sensor:
     name: "Reboot Sensor"
+  # The live grids and the mounting as text (hex grids, as in the map API)
+  mounting_position_sensor:
+    name: "Mounting Position"
+  edge_label_grid_sensor:
+    name: "Excluded Grid"
+  entry_exit_grid_sensor:
+    name: "Entrance Grid"
+  interference_grid_sensor:
+    name: "Interference Grid"
 
   # Radar firmware updates and repair: docs/radar-ota.md
 
@@ -193,3 +218,24 @@ light:
     pin:
       number: GPIO27
       inverted: true
+
+# ESPHome's own diagnostics: Wi-Fi link, time since boot, address and build.
+sensor:
+  - platform: wifi_signal
+    name: "Wi-Fi Signal"
+    update_interval: 60s
+  - platform: uptime
+    name: "Uptime"
+
+text_sensor:
+  - platform: wifi_info
+    ip_address:
+      name: "IP Address"
+    ssid:
+      name: "Wi-Fi SSID"
+    bssid:
+      name: "Wi-Fi BSSID"
+    mac_address:
+      name: "MAC Address"
+  - platform: version
+    name: "ESPHome Version"

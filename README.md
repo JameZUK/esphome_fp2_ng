@@ -148,6 +148,7 @@ Something wrong? See [docs/troubleshooting.md](docs/troubleshooting.md).
 | [docs/ota-migration.md](docs/ota-migration.md) | Stock to ESPHome over the air with `fp2-migrate`, no case opening |
 | [docs/configuration.md](docs/configuration.md) | Every YAML option and entity, zones and grids, mounting, modes, sleep setup |
 | [docs/dashboard.md](docs/dashboard.md) | The Lovelace card, the map editor, an example dashboard, the map API |
+| [docs/naming.md](docs/naming.md) | Naming a unit, connecting Home Assistant by name rather than IP, renaming a unit in use |
 | [docs/factory-data.md](docs/factory-data.md) | The `fctry` partition: check it and restore it from your backup |
 | [docs/home-assistant.md](docs/home-assistant.md) | The Aqara FP2 integration: install, heat-map history, Aqara account |
 | [docs/radar-ota.md](docs/radar-ota.md) | Radar firmware updates: the update entity, staging, probe, OTA and its risks |
