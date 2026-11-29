@@ -25,6 +25,7 @@ from .const import (
     DOWNLOAD_HOSTS,
     FIRMWARE_PATH,
     LOGIN_PATH,
+    REPORT_VERSION_PATH,
     RSA_EXPONENT,
     RSA_MODULUS_HEX,
 )
@@ -172,6 +173,25 @@ class AqaraAppApi:
         upgradeFirmware.downloadUrl. The cloud only offers firmware newer than
         the version it has stored for the device."""
         return self._check(await self._request("GET", FIRMWARE_PATH, f"did={did}")) or []
+
+    async def report_version(self, did: str, model: str, version: str) -> None:
+        """Tell the cloud which firmware a device runs, as the app does for
+        Bluetooth devices. The request body isn't known for certain (the app
+        builds it in code its packer hides), so two likely shapes are tried:
+        the one the FP2 itself uses for this path, then a flat one."""
+        bodies = (
+            {"did": did, "data": {"model": model, "firmwareVersion": version}},
+            {"did": did, "model": model, "firmwareVersion": version},
+        )
+        last: dict[str, Any] = {}
+        for body in bodies:
+            last = await self._request("POST", REPORT_VERSION_PATH, json.dumps(body, separators=(",", ":")))
+            code = str(last.get("code"))
+            if code == CODE_TOKEN_EXPIRED:
+                raise AqaraAuthError("the Aqara login has expired")
+            if code == CODE_OK:
+                return
+        raise AqaraApiError(f"version report refused (code {last.get('code')}: {last.get('message')})")
 
     async def download(self, url: str, max_size: int) -> bytes:
         """Download a firmware file from Aqara's CDN (always over HTTPS)."""

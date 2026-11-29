@@ -143,12 +143,29 @@ The FP2 then downloads only from Home Assistant, so it needs no internet
 access.
 
 - **The cloud only offers an update to a device whose stored version is older
-  than the latest.** A stock FP2 is offered the next release until you
-  install it. Once fetched, the image is kept, even after the offer
-  disappears. An FP2 now on ESPHome keeps its last stock version in the
-  cloud, so if it is still on your account it is offered every new release.
-  If every FP2 is up to date, nothing is fetched until Aqara releases another
-  version.
+  than the latest, and the radar file only once the ESP32 app is current.**
+  - An FP2 on an older app is offered the app (`main`) alone. Its stored
+    version only changes when it installs the app.
+  - When the app's release has a radar build listed in the integration's
+    known files, the integration looks for that radar file in the app's CDN
+    folder.
+  - Once fetched, the image is kept, even after the offer disappears.
+- **Report as one build behind (experimental, opt-in):** under the
+  integration's **Configure**, tick offline FP2s in the second list.
+  - When such a device is offered only the app, the integration reports it to
+    Aqara as already on that app but one radar build behind. The cloud should
+    then offer the radar file.
+  - It uses the call the app makes for Bluetooth devices. The request format
+    is inferred, because the app hides that code, so it may be refused; any
+    error shows in the device's `report_error`.
+  - It changes only what Aqara has stored for that device. Online FP2s are
+    never reported.
+- **Import radar image:** the `aqara_fp2_firmware.import_radar_image` action
+  keeps a radar file from any Aqara URL, after the same checks.
+  - The build comes from the file name (`…_radar_V0100_…` is 100) or the
+    `build` field.
+  - Aqara's file names end with the MD5's last six hex digits, and that is
+    checked when present.
 - **What's stored:**
   - the email or phone number;
   - the password's MD5 (what the Aqara app sends when it logs in);

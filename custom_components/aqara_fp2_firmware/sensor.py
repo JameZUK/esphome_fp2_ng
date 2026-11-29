@@ -58,6 +58,8 @@ class LatestRadarFirmwareSensor(CoordinatorEntity[Fp2FirmwareCoordinator], Senso
             "file": latest.get("file"),
             "size": latest.get("size"),
             "md5": latest.get("md5"),
+            "verified_by": latest.get("verified"),
+            "cdn_url": latest.get("cdn_url"),
             "update_log": latest.get("update_log"),
             "kept_at": latest.get("kept_at"),
             "last_check": data.get("checked"),

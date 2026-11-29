@@ -25,6 +25,7 @@ from .const import (
     CONF_DIDS,
     CONF_PASSWORD_MD5,
     CONF_REGION,
+    CONF_REPORT_DIDS,
     CONF_TOKEN,
     CONF_USER_ID,
     DOMAIN,
@@ -106,7 +107,7 @@ class AqaraFp2FirmwareConfigFlow(ConfigFlow, domain=DOMAIN):
                 return self.async_abort(reason="no_fp2")
         if user_input is not None:
             return self.async_create_entry(
-                title=f"Aqara {self._data[CONF_USERNAME]} ({self._data[CONF_REGION]})",
+                title=f"Aqara account ({self._data[CONF_REGION]})",
                 data=self._data,
                 options={CONF_DIDS: user_input[CONF_DIDS]},
             )
@@ -153,16 +154,25 @@ class AqaraFp2FirmwareOptionsFlow(OptionsFlow):
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:
-            return self.async_create_entry(data={CONF_DIDS: user_input[CONF_DIDS]})
+            return self.async_create_entry(
+                data={
+                    CONF_DIDS: user_input[CONF_DIDS],
+                    CONF_REPORT_DIDS: [d for d in user_input.get(CONF_REPORT_DIDS, []) if d in user_input[CONF_DIDS]],
+                }
+            )
         coordinator = self.config_entry.runtime_data
         try:
             choices = await _fp2_choices(coordinator.api)
         except AqaraApiError:
             return self.async_abort(reason="cannot_connect")
-        current = self.config_entry.options.get(CONF_DIDS, [])
+        options = self.config_entry.options
+        current = options.get(CONF_DIDS, [])
         for did in current:
             choices.setdefault(did, did)
         schema = vol.Schema(
-            {vol.Required(CONF_DIDS, default=current): cv.multi_select(choices)}
+            {
+                vol.Required(CONF_DIDS, default=current): cv.multi_select(choices),
+                vol.Optional(CONF_REPORT_DIDS, default=options.get(CONF_REPORT_DIDS, [])): cv.multi_select(choices),
+            }
         )
         return self.async_show_form(step_id="init", data_schema=schema)

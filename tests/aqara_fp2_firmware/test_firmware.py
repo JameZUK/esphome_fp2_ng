@@ -5,7 +5,10 @@ import zlib
 from custom_components.aqara_fp2_firmware.firmware import (
     build_manifest,
     check_radar_image,
+    md5_hint_from_name,
+    one_radar_build_behind,
     radar_build,
+    radar_build_from_name,
 )
 
 
@@ -52,3 +55,19 @@ def test_build_manifest() -> None:
     assert radar["summary"].endswith("Fix known issues")
     long = build_manifest({**offer, "update_log": "x" * 500}, "http://h/x")
     assert len(long["radar"]["summary"]) <= 250
+
+
+def test_name_helpers() -> None:
+    name = "20250923130946_lumi.motion.agl001_radar_V0100_20250920_445ED8.bin"
+    assert radar_build_from_name(name) == 100
+    assert md5_hint_from_name(name) == "445ed8"
+    assert radar_build_from_name("20260430093908_lumi.motion.agl001.bin") is None
+    assert md5_hint_from_name("20260430093908_lumi.motion.agl001.bin") is None
+
+
+def test_one_radar_build_behind() -> None:
+    assert one_radar_build_behind("1.3.6_0003.0100") == "1.3.6_0003.0099"
+    assert one_radar_build_behind("1.2.4_0002.0066") == "1.2.4_0002.0065"
+    assert one_radar_build_behind("1.3.6_0003.0001") is None
+    assert one_radar_build_behind("4.5.70_0011") is None
+    assert one_radar_build_behind(None) is None

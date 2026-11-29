@@ -43,8 +43,10 @@
     "step": {
       "init": {
         "title": "FP2s to check",
+        "description": "The cloud offers the radar file only to an FP2 already on the newest ESP32 app. Experimental: for the offline FP2s ticked in the second list, when the cloud offers only the ESP32 app, the integration reports them to Aqara as already on that app but one radar build behind, so the radar file is offered too. This changes what Aqara has stored for those devices, not the devices themselves. Online FP2s are never reported.",
         "data": {
-          "dids": "FP2 sensors"
+          "dids": "FP2 sensors",
+          "report_dids": "Offline FP2s to report as one radar build behind"
         }
       }
     },
@@ -56,6 +58,26 @@
     "sensor": {
       "latest_radar_build": {
         "name": "Latest FP2 radar firmware"
+      }
+    }
+  },
+  "services": {
+    "import_radar_image": {
+      "name": "Import radar image",
+      "description": "Download an FP2 radar image from an Aqara URL and keep it if it passes the checks (MD5 suffix in the file name when present, MSTR header, trailer CRC32).",
+      "fields": {
+        "url": {
+          "name": "URL",
+          "description": "The radar file on cdn.aqara.com or another Aqara host."
+        },
+        "build": {
+          "name": "Radar build",
+          "description": "The radar build, if the file name doesn't say (…_radar_V0100_… is build 100)."
+        },
+        "config_entry_id": {
+          "name": "Account",
+          "description": "Which Aqara FP2 Firmware entry to use, if there are several."
+        }
       }
     }
   }

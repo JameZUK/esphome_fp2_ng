@@ -24,22 +24,44 @@ from .api import AqaraApiError, AqaraAppApi, AqaraAuthError
 from .const import (
     CONF_DIDS,
     CONF_PASSWORD_MD5,
+    CONF_REPORT_DIDS,
     CONF_TOKEN,
     CONF_USER_ID,
     DOMAIN,
     FILES_DIR,
+    FP2_MODEL,
+    KNOWN_RADAR_FILES,
+    MAIN_FIRMWARE_TYPE,
     MANIFEST_FILE,
     MAX_IMAGE_SIZE,
     RADAR_FIRMWARE_TYPE,
     SCAN_INTERVAL,
     URL_PATH,
 )
-from .firmware import build_manifest, check_radar_image, radar_build
+from .firmware import (
+    build_manifest,
+    check_radar_image,
+    md5_hint_from_name,
+    one_radar_build_behind,
+    radar_build,
+    radar_build_from_name,
+)
 
 _LOGGER = logging.getLogger(__name__)
 STORAGE_VERSION = 1
 
 type Fp2FirmwareConfigEntry = ConfigEntry[Fp2FirmwareCoordinator]
+
+
+def _offer_details(upgrade: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "version": upgrade.get("firmwareVersion"),
+        "url": upgrade.get("downloadUrl"),
+        "md5": upgrade.get("firmwareMD5"),
+        "size": upgrade.get("fileSize"),
+        "released": upgrade.get("releaseDate"),
+        "update_log": upgrade.get("updateLog"),
+    }
 
 
 class Fp2FirmwareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -50,6 +72,11 @@ class Fp2FirmwareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     manifest under <config>/aqara_fp2_firmware, which Home Assistant serves at
     /aqara_fp2_firmware/. The cloud only offers firmware to a device whose stored
     version is older, so the newest image is kept after the offer disappears.
+
+    The cloud offers the radar file only to an FP2 already on the newest ESP32
+    app. For a device offered only the app it looks for a known radar file in
+    the app's CDN folder, and (opt-in, offline devices only) reports the device
+    as one radar build behind so that the radar file is offered.
     """
 
     config_entry: Fp2FirmwareConfigEntry
@@ -63,6 +90,8 @@ class Fp2FirmwareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
         self.latest: dict[str, Any] | None = None
         self.last_error: str | None = None
+        self._failed_urls: set[str] = set()  # downloads that failed their checks, until restart
+        self._report_failed: dict[str, str] = {}  # did -> why reporting didn't work
 
     async def async_load(self) -> None:
         """Load the kept image's details and rewrite its manifest (the HA URL may have changed)."""
@@ -95,87 +124,168 @@ class Fp2FirmwareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             entry, data={**entry.data, CONF_USER_ID: self.api.user_id, CONF_TOKEN: self.api.token}
         )
 
-    async def _firmware(self, did: str) -> list[dict[str, Any]]:
+    async def _call(self, func, *args):
+        """Call the API, logging in again once if the token has expired."""
         if not self.api.token:
             await self._relogin()
         try:
-            return await self.api.firmware(did)
+            return await func(*args)
         except AqaraAuthError:
             await self._relogin()
-            return await self.api.firmware(did)
+            return await func(*args)
+
+    async def _query(self, did: str) -> dict[str, Any]:
+        device: dict[str, Any] = {"installed": {}, "offered": {}}
+        for part in await self._call(self.api.firmware, did):
+            ftype = str(part.get("firmwareType") or "unknown")
+            device.setdefault("name", part.get("deviceName"))
+            device["online"] = bool(part.get("deviceOnline"))
+            device["installed"][ftype] = part.get("firmwareVersion")
+            upgrade = part.get("upgradeFirmware") or {}
+            if upgrade.get("downloadUrl"):
+                device["offered"][ftype] = _offer_details(upgrade)
+        return device
 
     async def _async_update_data(self) -> dict[str, Any]:
+        options = self.config_entry.options
+        report_dids = set(options.get(CONF_REPORT_DIDS, []))
         devices: dict[str, Any] = {}
-        radar_offers: list[dict[str, Any]] = []
         try:
-            for did in self.config_entry.options.get(CONF_DIDS, []):
-                device: dict[str, Any] = {"installed": {}, "offered": {}}
-                for part in await self._firmware(did):
-                    ftype = str(part.get("firmwareType") or "unknown")
-                    device.setdefault("name", part.get("deviceName"))
-                    device["online"] = bool(part.get("deviceOnline"))
-                    device["installed"][ftype] = part.get("firmwareVersion")
-                    upgrade = part.get("upgradeFirmware") or {}
-                    if upgrade.get("downloadUrl"):
-                        device["offered"][ftype] = upgrade.get("firmwareVersion")
-                        if ftype == RADAR_FIRMWARE_TYPE:
-                            radar_offers.append(upgrade)
+            for did in options.get(CONF_DIDS, []):
+                device = await self._query(did)
+                if did in report_dids and await self._report_behind(did, device):
+                    device = await self._query(did)
+                    device["reported"] = True
+                if did in self._report_failed:
+                    device["report_error"] = self._report_failed[did]
                 devices[did] = device
         except AqaraApiError as err:
             raise UpdateFailed(f"Aqara cloud: {err}") from err
 
         self.last_error = None
-        best = max(
-            radar_offers, key=lambda u: radar_build(u.get("firmwareVersion")) or -1, default=None
-        )
-        build = radar_build(best.get("firmwareVersion")) if best else None
-        if best is not None and build is not None:
-            kept = self.latest
-            missing = kept is not None and not await self.hass.async_add_executor_job(
-                self._file_path(kept).exists
-            )
-            if kept is None or build > kept["build"] or (build == kept["build"] and missing):
-                try:
-                    await self._fetch(best, build)
-                except AqaraApiError as err:
-                    self.last_error = str(err)
-                    _LOGGER.warning("Radar build %s not kept: %s", build, err)
-
+        await self._keep_newest_radar(devices)
         return {"devices": devices, "checked": dt_util.utcnow().isoformat()}
 
-    async def _fetch(self, upgrade: dict[str, Any], build: int) -> None:
+    async def _report_behind(self, did: str, device: dict[str, Any]) -> bool:
+        """If an offline FP2 is offered only the ESP32 app, report it as already
+        on that app but one radar build behind. Returns True if reported."""
+        main = device["offered"].get(MAIN_FIRMWARE_TYPE)
+        if device.get("online") or RADAR_FIRMWARE_TYPE in device["offered"] or not main:
+            return False
+        if did in self._report_failed:
+            return False
+        target = one_radar_build_behind(main.get("version"))
+        if target is None:
+            return False
+        try:
+            await self._call(self.api.report_version, did, FP2_MODEL, target)
+        except AqaraAuthError:
+            raise
+        except AqaraApiError as err:
+            self._report_failed[did] = str(err)
+            _LOGGER.warning("Reporting %s as %s didn't work: %s", did, target, err)
+            return False
+        _LOGGER.info("Reported offline FP2 %s as %s to be offered its radar image", did, target)
+        return True
+
+    async def _keep_newest_radar(self, devices: dict[str, Any]) -> None:
+        radar: list[dict[str, Any]] = []
+        mains: list[dict[str, Any]] = []
+        for device in devices.values():
+            if offer := device["offered"].get(RADAR_FIRMWARE_TYPE):
+                radar.append(offer)
+            if offer := device["offered"].get(MAIN_FIRMWARE_TYPE):
+                mains.append(offer)
+
+        candidates: list[tuple[int, dict[str, Any]]] = []
+        for offer in radar:
+            if (build := radar_build(offer.get("version"))) is not None:
+                candidates.append((build, offer))
+        # Offered only the ESP32 app: look for a known radar file in its folder.
+        for offer in mains:
+            build = radar_build(offer.get("version"))
+            name = KNOWN_RADAR_FILES.get(build) if build is not None else None
+            if name and offer.get("url"):
+                folder = str(offer["url"]).rsplit("/", 1)[0]
+                candidates.append(
+                    (build, {"version": offer.get("version"), "url": f"{folder}/{name}", "released": offer.get("released")})
+                )
+
+        for build, offer in sorted(candidates, key=lambda c: c[0], reverse=True):
+            if not await self._wants(build) or offer["url"] in self._failed_urls:
+                continue
+            try:
+                await self._fetch(offer, build)
+                return
+            except AqaraApiError as err:
+                self._failed_urls.add(offer["url"])
+                self.last_error = f"radar build {build}: {err}"
+                _LOGGER.warning("Radar build %s not kept: %s", build, err)
+
+    async def _wants(self, build: int) -> bool:
+        kept = self.latest
+        if kept is None or build > kept["build"]:
+            return True
+        if build == kept["build"]:
+            return not await self.hass.async_add_executor_job(self._file_path(kept).exists)
+        return False
+
+    async def async_import(self, url: str, build: int | None) -> int:
+        """Keep a radar image from an Aqara URL given by hand. Returns its build."""
+        name = os.path.basename(urlparse(url).path)
+        build = build if build is not None else radar_build_from_name(name)
+        if build is None:
+            raise AqaraApiError("can't tell the radar build from the file name; give it as 'build'")
+        if self.latest is not None and build < self.latest["build"]:
+            raise AqaraApiError(f"build {build} is older than the kept build {self.latest['build']}")
+        await self._fetch({"url": url, "version": None}, build)
+        self.async_update_listeners()
+        return build
+
+    async def _fetch(self, offer: dict[str, Any], build: int) -> None:
         """Download, check and keep one radar image, then publish its manifest."""
-        url = str(upgrade["downloadUrl"])
+        url = str(offer["url"])
+        name = os.path.basename(urlparse(url).path)
+        if (named := radar_build_from_name(name)) is not None and named != build:
+            raise AqaraApiError(f"file name says build {named}, expected {build}")
         data = await self.api.download(url, MAX_IMAGE_SIZE)
-        expected_size = int(upgrade.get("fileSize") or 0)
+        expected_size = int(offer.get("size") or 0)
         if expected_size and len(data) != expected_size:
             raise AqaraApiError(f"size {len(data)}, Aqara says {expected_size}")
         md5 = hashlib.md5(data).hexdigest()
-        expected_md5 = str(upgrade.get("firmwareMD5") or "").lower()
-        if expected_md5 and md5 != expected_md5:
-            raise AqaraApiError(f"MD5 {md5}, Aqara says {expected_md5}")
+        expected_md5 = str(offer.get("md5") or "").lower()
+        if expected_md5:
+            if md5 != expected_md5:
+                raise AqaraApiError(f"MD5 {md5}, Aqara says {expected_md5}")
+            verified = "MD5 from Aqara"
+        elif hint := md5_hint_from_name(name):
+            if not md5.endswith(hint):
+                raise AqaraApiError(f"MD5 {md5} doesn't end with the file name's {hint}")
+            verified = "MD5 suffix in the file name"
+        else:
+            verified = "image CRC only"
         if problem := check_radar_image(data):
             raise AqaraApiError(f"not a complete FP2 radar image: {problem}")
 
-        name = os.path.basename(urlparse(url).path)
         if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", name):
             name = f"fp2_radar_{build:04d}.bin"
-        offer = {
+        kept = {
             "build": build,
-            "aqara_version": upgrade.get("firmwareVersion"),
+            "aqara_version": offer.get("version"),
             "file": name,
             "size": len(data),
             "md5": md5,
+            "verified": verified,
             "cdn_url": url,
-            "released": upgrade.get("releaseDate"),
-            "update_log": upgrade.get("updateLog"),
+            "released": offer.get("released"),
+            "update_log": offer.get("update_log"),
             "kept_at": dt_util.utcnow().isoformat(),
         }
         await self.hass.async_add_executor_job(self._write_file, name, data)
-        self.latest = offer
-        await self._store.async_save({"latest": offer})
+        self.latest = kept
+        await self._store.async_save({"latest": kept})
         await self._write_manifest()
-        _LOGGER.info("Kept FP2 radar build %s (%s, %d bytes)", build, name, len(data))
+        _LOGGER.info("Kept FP2 radar build %s (%s, %d bytes, %s)", build, name, len(data), verified)
 
     def _write_file(self, name: str, data: bytes) -> None:
         self.files_dir.mkdir(parents=True, exist_ok=True)

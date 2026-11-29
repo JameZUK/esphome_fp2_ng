@@ -23,6 +23,28 @@ def radar_build(version: str | None) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def one_radar_build_behind(version: str | None) -> str | None:
+    """'1.3.6_0003.0100' -> '1.3.6_0003.0099': same ESP32 app, radar one build older."""
+    match = re.fullmatch(r"(.*_\d+\.)(\d+)", (version or "").strip())
+    if not match or int(match.group(2)) <= 1:
+        return None
+    width = len(match.group(2))
+    return f"{match.group(1)}{int(match.group(2)) - 1:0{width}d}"
+
+
+def radar_build_from_name(name: str) -> int | None:
+    """The build from a radar file name: 100 from '..._radar_V0100_...bin'."""
+    match = re.search(r"radar_V(\d{1,4})(?:\D|$)", name)
+    return int(match.group(1)) if match else None
+
+
+def md5_hint_from_name(name: str) -> str | None:
+    """Aqara radar file names end with the MD5's last 6 hex digits
+    ('..._445ED8.bin'); None if the name has no such suffix."""
+    match = re.search(r"_([0-9A-Fa-f]{6})\.bin$", name)
+    return match.group(1).lower() if match else None
+
+
 def check_radar_image(data: bytes) -> str | None:
     """Return why `data` isn't a complete FP2 radar image, or None if it is.
 

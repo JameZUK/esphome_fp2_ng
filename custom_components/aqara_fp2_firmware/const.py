@@ -17,6 +17,8 @@ REGIONS = {
 LOGIN_PATH = "/app/v1.0/lumi/user/login"
 DEVICES_PATH = "/app/v1.0/lumi/app/position/device/query"
 FIRMWARE_PATH = "/app/v1.0/lumi/ota/query/firmware"
+# The app reports a device's firmware version here (used for Bluetooth devices).
+REPORT_VERSION_PATH = "/app/v1.0/lumi/dev/info/upload"
 
 # Requests are signed with one of the Aqara Home app's (Appid, Appkey) pairs.
 # The pairs and the request format follow the public Aqara-Firmware-Query
@@ -51,13 +53,25 @@ RSA_MODULUS_HEX = (
 DOWNLOAD_HOSTS = ("aqara.com", "aqara.cn")
 
 FP2_MODEL = "lumi.motion.agl001"
-RADAR_FIRMWARE_TYPE = "zigbee"  # the FP2's radar image; "main" is the ESP32 app
+RADAR_FIRMWARE_TYPE = "zigbee"  # the FP2's radar image
+MAIN_FIRMWARE_TYPE = "main"  # the ESP32 app
+
+# Radar images known by name, by build. The cloud offers the radar file only to
+# an FP2 already on the matching ESP32 app; a device still on an older app is
+# offered the app ("main") alone. When that happens the radar file is looked
+# for in the same CDN folder as the app. Names from the public
+# Aqara-Firmware-Query README.
+KNOWN_RADAR_FILES = {
+    100: "20250923130946_lumi.motion.agl001_radar_V0100_20250920_445ED8.bin",
+}
 
 CONF_REGION = "region"
 CONF_PASSWORD_MD5 = "password_md5"
 CONF_USER_ID = "user_id"
 CONF_TOKEN = "token"
 CONF_DIDS = "dids"
+# Offline FP2s to report as one radar build behind (opt-in, experimental).
+CONF_REPORT_DIDS = "report_dids"
 
 SCAN_INTERVAL = timedelta(hours=6)
 

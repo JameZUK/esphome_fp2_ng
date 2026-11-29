@@ -57,6 +57,7 @@ async def test_full_flow(hass: HomeAssistant, aioclient_mock) -> None:
     assert "password" not in data
     assert result["options"] == {CONF_DIDS: ["lumi1.bbbb"]}
     assert result["result"].unique_id == "EU_7"
+    assert result["title"] == "Aqara account (EU)"  # no account name in titles or entity IDs
 
 
 async def test_bad_login(hass: HomeAssistant, aioclient_mock) -> None:

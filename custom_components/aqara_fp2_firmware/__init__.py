@@ -8,20 +8,72 @@ reads (docs/radar-ota.md#firmware-from-your-aqara-account).
 
 from __future__ import annotations
 
-from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
+import voluptuous as vol
 
-from .api import AqaraAppApi
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import CONF_USERNAME, Platform
+from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.typing import ConfigType
+
+from .api import AqaraApiError, AqaraAppApi
 from .const import CONF_REGION, CONF_TOKEN, CONF_USER_ID, DOMAIN, REGIONS, URL_PATH
 from .coordinator import Fp2FirmwareConfigEntry, Fp2FirmwareCoordinator
 
 PLATFORMS = [Platform.SENSOR]
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 _STATIC_REGISTERED = f"{DOMAIN}_static_path"
+
+SERVICE_IMPORT = "import_radar_image"
+IMPORT_SCHEMA = vol.Schema(
+    {
+        vol.Required("url"): cv.url,
+        vol.Optional("build"): vol.All(vol.Coerce(int), vol.Range(min=1, max=9999)),
+        vol.Optional("config_entry_id"): cv.string,
+    }
+)
+
+
+def entry_title(region: str) -> str:
+    """Entry title; kept free of the account name, which would end up in entity IDs."""
+    return f"Aqara account ({region})"
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Register the import action."""
+
+    async def import_radar_image(call: ServiceCall) -> ServiceResponse:
+        entries = [
+            e
+            for e in hass.config_entries.async_entries(DOMAIN)
+            if e.state is ConfigEntryState.LOADED
+            and call.data.get("config_entry_id") in (None, e.entry_id)
+        ]
+        if not entries:
+            raise HomeAssistantError("No loaded Aqara FP2 Firmware entry")
+        coordinator: Fp2FirmwareCoordinator = entries[0].runtime_data
+        try:
+            build = await coordinator.async_import(call.data["url"], call.data.get("build"))
+        except AqaraApiError as err:
+            raise HomeAssistantError(f"Not imported: {err}") from err
+        return {"build": build, "manifest_url": coordinator.manifest_url(), **(coordinator.latest or {})}
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_IMPORT,
+        import_radar_image,
+        schema=IMPORT_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: Fp2FirmwareConfigEntry) -> bool:
     """Set up one Aqara account."""
+    if entry.title != entry_title(entry.data[CONF_REGION]) and entry.data[CONF_USERNAME] in entry.title:
+        hass.config_entries.async_update_entry(entry, title=entry_title(entry.data[CONF_REGION]))
     api = AqaraAppApi(
         async_get_clientsession(hass),
         REGIONS[entry.data[CONF_REGION]],
