@@ -42,12 +42,6 @@ Then follow the prompts:
 Keep the folder it creates (`fp2-migrate-<date>-<time>`): `backup/` is the
 only way back to stock.
 
-> Until release v2.2.0 is published, the tool stops with "release v2.2.0 has
-> no fp2-migrate payloads". Older releases don't have them either. Build the
-> payloads from a checkout of this repository
-> ([Building the payloads](#building-the-payloads)) and add
-> `--payload-dir tools/fp2-migrate/payloads/out`.
-
 ## Test status
 
 | Part | Status |
@@ -59,7 +53,7 @@ only way back to stock.
 | Wi-Fi layer: adapter detection, fresh scans, hotspot, firewalld ports, servers bound to the hotspot, cleanup (also after Ctrl-C and kill) | CONFIRMED on one machine (Fedora 44, NetworkManager, Realtek RTL8814AU USB dongle) |
 | The packaged tool migrating a unit end to end | OPEN (not yet run on a unit) |
 | The bootstrap on a unit, and its Wi-Fi step through the captive portal | OPEN |
-| Adoption in the ESPHome Device Builder | OPEN (needs release v2.2.0 for the package link) |
+| Adoption in the ESPHome Device Builder | OPEN |
 | `--aqara-login` | OPEN (not run against a live account) |
 | ufw, other distributions, other adapters, other stock versions | OPEN |
 

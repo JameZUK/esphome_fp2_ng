@@ -115,8 +115,7 @@ Forked from [hansihe/esphome_fp2](https://github.com/hansihe/esphome_fp2).
 
   Then adopt the unit in the ESPHome Device Builder: it writes your config
   from [examples/fp2-migrated.yaml](examples/fp2-migrated.yaml). The full
-  guide, and what to do until release v2.2.0 ships the tool's payloads, is
-  in [docs/ota-migration.md](docs/ota-migration.md).
+  guide is in [docs/ota-migration.md](docs/ota-migration.md).
 - **Over serial.** Open the case, back up the stock flash twice and compare
   the copies, then flash ESPHome with the bundled 16 MB partition table.
   Erase with `erase_region 0x0 0x433000`; never use `erase_flash`. Then
