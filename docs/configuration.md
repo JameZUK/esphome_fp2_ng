@@ -145,7 +145,7 @@ aqara_fp2:
 | Key | Type | Source | Reports |
 |-----|------|--------|---------|
 | `presence` | binary_sensor (occupancy) | 0x0142, 0x0115 | Someone in the zone. 1 s settle filter |
-| `motion` | binary_sensor (motion) | 0x0115 | Motion in the zone |
+| `motion` | binary_sensor (motion) | 0x0115 | On when someone enters or moves in the zone, off when it empties ([protocol.md](protocol.md#presence-and-motion-reports)) |
 | `zone_people_count` | sensor | 0x0117 zone byte | People in the zone now |
 | `posture` | text_sensor | 0x0154 | `none`, `standing`, `sitting`, `lying`. Configuring it turns on 0x0157 |
 | `zone_map_sensor` | text_sensor (diagnostic) | — | The zone grid as hex |

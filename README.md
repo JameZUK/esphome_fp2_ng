@@ -10,9 +10,9 @@ Forked from [hansihe/esphome_fp2](https://github.com/hansihe/esphome_fp2).
 
 ![The card's live map: two people with trails, a Bed and a Desk zone, an interference cell, an entrance and an excluded strip](images/card-map.png)
 
-| Map editor | Sleep Monitoring (light theme) |
-|---|---|
-| ![The map editor: painting the Bed zone, with sensitivity buttons and Save](images/card-editor.png) | ![The card in Sleep Monitoring mode showing in bed, light sleep, heart rate and breathing](images/card-sleep-light.png) |
+| Heat map | Map editor | Sleep Monitoring (light theme) |
+|---|---|---|
+| ![The heat map: where people spent time over 24 hours, with a time-per-zone table, the busiest spots and a day-by-hour chart](images/card-heatmap.png) | ![The map editor: renaming the Desk zone to Main desk, with sensitivity buttons and Save 1 change](images/card-editor.png) | ![The card in Sleep Monitoring mode showing in bed, light sleep, heart rate and breathing](images/card-sleep-light.png) |
 
 ## Features
 
@@ -32,6 +32,7 @@ Forked from [hansihe/esphome_fp2](https://github.com/hansihe/esphome_fp2).
 - Status chips and a panel that follows the mode (zone list or sleep vitals).
 - A map editor that paints and names zones and grids and saves them to the
   sensor. No reflash and no YAML edit needed.
+- Fits its column, from half a phone screen to a double-width column.
 
 **History and patterns**
 - An occupancy heat map: where people spent time, standing, sitting or

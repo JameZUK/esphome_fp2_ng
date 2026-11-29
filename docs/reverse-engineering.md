@@ -207,6 +207,17 @@ and add `bridge_mcp_ghidra.py` as the MCP command.
   an offset (FW3 base `0x08029698` + `0x23f0` = TCMB `0x0802ba88`). The old
   flat imports invented `DAT_` labels for such values.
 - **`RamXXXXXXXX` reads** in ESP32 decompiles mean a block is still volatile.
+- **Radar RAM initial values:** TCMB (`0x08000000`) is imported empty, so a
+  global that code only reads (such as the 0x0115 code table at
+  `0x08028b28`) has no value in Ghidra. The TI C runtime fills it at boot
+  from the init table at the end of the TCMA image: records of `(load
+  address, run address)`. The FW1 table sits at file offset `0x49ce8` in
+  build 99. Each load block starts with a handler byte. 0 is zero-fill. 1 is
+  TI LZSS: a flag byte per eight items, LSB first, 1 meaning a literal byte.
+  A 0 means a big-endian 16-bit reference: a 12-bit offset (copy from
+  `out - offset - 1`, with 4095 marking the end) and a 4-bit length plus 3.
+  A length nibble of 15 takes one more length byte. FW1's `.data` (handler 1)
+  decompresses to RAM from `0x0801e000`.
 
 ## UART sniffing
 

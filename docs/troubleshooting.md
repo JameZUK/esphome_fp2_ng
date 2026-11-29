@@ -20,6 +20,11 @@ and open issues. Every option is described in [configuration.md](configuration.m
   `Presence`. After a flash or OTA, presence reports can take 2–5 minutes;
   a power cycle can be faster.
 
+### A zone stays occupied after everyone left
+Before v2.1.1 the component read the radar's zone codes wrongly: the "zone
+empty" code (0x08) switched zone motion, and with it zone presence, back on.
+Update to v2.1.1 ([protocol.md](protocol.md#presence-and-motion-reports)).
+
 ### Presence stays on in an empty room
 - **Something moves** (fan, curtain, plant). With the room empty, press
   **Calibrate Interference**, or paint interference cells in the map editor.
