@@ -1,28 +1,3 @@
-esphome_fp2_ng licensing
-========================
-
-esphome_fp2_ng's own work, by JameZUK and the esphome_fp2_ng contributors,
-is released under the MIT License below.
-
-The project began as a fork of hansihe/esphome_fp2
-(https://github.com/hansihe/esphome_fp2), which has no licence
-(https://github.com/hansihe/esphome_fp2/issues/5). Code and images that come
-from that project are not covered by the MIT License below. They remain under
-their author's copyright, on whatever terms that author sets. At the time of
-writing they are:
-
-- parts of components/aqara_fp2/ and components/aqara_fp2_accel/
-  (roughly a fifth of their code; the rest has been rewritten or added here);
-- parts of example_config.yaml;
-- images/back_screws.jpg, images/flashing_connections.jpg,
-  images/wires_connected.jpg and images/wires_and_usb_connected.jpg.
-
-Everything else, including custom_components/, card.js, tools/fp2-migrate/
-and docs/, is covered by the MIT License below. This notice will be updated
-when hansihe/esphome_fp2 is licensed.
-
--------------------------------------------------------------------------------
-
 MIT License
 
 Copyright (c) 2026 JameZUK and esphome_fp2_ng contributors
