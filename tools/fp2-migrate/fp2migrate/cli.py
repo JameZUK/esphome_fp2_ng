@@ -11,6 +11,7 @@ import argparse
 import getpass
 import os
 import shutil
+import signal
 import socket
 import sys
 import time
@@ -213,7 +214,21 @@ def cmd_run(args) -> int:
     return _session(args, wd, say, dev, k, body)
 
 
+def _interrupt(signum, frame) -> None:
+    raise KeyboardInterrupt
+
+
+def install_signal_handlers() -> None:
+    """Ctrl-C, kill and a closed terminal all end the run through the normal
+    cleanup (adapter, firewall, profiles). SIGINT is reset too: a process
+    started in the background by a non-interactive shell inherits it ignored."""
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    signal.signal(signal.SIGTERM, _interrupt)
+    signal.signal(signal.SIGHUP, _interrupt)
+
+
 def main(argv: list[str] | None = None) -> int:
+    install_signal_handlers()
     p = argparse.ArgumentParser(prog="fp2-migrate", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
