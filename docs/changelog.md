@@ -46,6 +46,13 @@ Compared with upstream it:
 
 **Docs**
 
+- **Posture in Zone Detection is unreliable for sitting, by radar design.**
+  FW1 detects a sit-down, but its stand-up test runs on the raw point
+  centroid, which jumps for a seated person, so it often returns to standing
+  within seconds and stays there until the person moves or about 5 minutes
+  pass ([protocol.md](protocol.md#posture-classifier-fw1)). The thresholds
+  are fixed in the radar image; stock behaves the same.
+
 - `overhead_height` has no effect in Zone Detection: FW1 stores it but never
   reads it.
 - The TI LZSS decoder description now covers two-byte extended lengths; the

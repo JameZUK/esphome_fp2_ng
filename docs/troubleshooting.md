@@ -194,9 +194,12 @@ Open items need a device test before the behaviour changes.
 - **Falls** trigger only on a fast fall from upright. Lying down calmly
   doesn't.
 - **Posture** shows only when a zone `posture` entity or the heat map is
-  configured. Sitting shows 5–8 s after you sit down, and standing returns
-  within a second or so of standing up. The radar has to see you sit down:
-  if you're already seated when it first picks you up, it reads standing
-  until about 5 minutes of stillness. Before v2.1.3 the component showed
-  standing as sitting and sitting as standing.
+  configured. It is the radar's own classifier, and in Zone Detection it is
+  unreliable for sitting: it notices you sit down (after about 5 s), but
+  often returns to standing within seconds while you stay seated, and then
+  reads standing until you move or stay still for about 5 minutes. The same
+  happens if you're already seated when it first picks you up. This is
+  fixed in the radar firmware, which stock units run too
+  ([protocol.md](protocol.md#posture-classifier-fw1)). Before v2.1.3 the
+  component showed standing as sitting and sitting as standing.
 - **Lux sampling** isn't paused while the status LED is on (see above).

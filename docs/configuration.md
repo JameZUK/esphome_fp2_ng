@@ -147,7 +147,7 @@ aqara_fp2:
 | `presence` | binary_sensor (occupancy) | 0x0142, 0x0115 | Someone in the zone. 1 s settle filter |
 | `motion` | binary_sensor (motion) | 0x0115 | On when someone enters the zone, off when it empties ([protocol.md](protocol.md#presence-and-motion-reports)) |
 | `zone_people_count` | sensor | 0x0117 zone byte | People in the zone now |
-| `posture` | text_sensor | 0x0117 posture byte | `standing`, `sitting` or `none` (`lying` is unused in Zone Detection): the first person in the zone. Sitting shows 5–8 s after sitting down ([protocol.md](protocol.md#posture-classifier-fw1)). Configuring it turns on 0x0157 |
+| `posture` | text_sensor | 0x0117 posture byte | `standing`, `sitting` or `none` (`lying` is unused in Zone Detection): the first person in the zone. In Zone Detection the radar often returns to standing a few seconds after someone sits ([protocol.md](protocol.md#posture-classifier-fw1)). Configuring it turns on 0x0157 |
 | `zone_map_sensor` | text_sensor (diagnostic) | — | The zone grid as hex |
 
 ### Sleep and fall

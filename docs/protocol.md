@@ -261,10 +261,29 @@ or 0.
   isn't walking, or about 5 minutes of stillness.
 - **To standing:** the head rises and the person moves, they walk more than
   0.5 m, or they end up more than 0.67 m from where they sat.
-- **Output:** a 56-frame majority vote. Sitting shows about 5–8 s after
-  sitting down; standing returns within about a second.
-- **Limit:** the radar has to see the sit-down. Someone already seated when
-  first tracked reads standing until about 5 minutes of stillness.
+- **Output:** a 56-frame majority vote (`0x1d154`, write at `0x1d214`).
+  Sitting can show only after about 4.4 s in the seated state; a return to
+  standing shows within 0.3 s.
+- **Leaving sitting** (`0xc4b4` exit block at `0xc900`): after an 8-frame
+  hold-off, any of: 5 hits in 25 frames, a hit being a frame whose centroid
+  is more than 0.5 m from one of the previous 5, or models 2a and 2b both
+  firing; or the centroid more than 0.67 m from the sit spot (the centroid
+  of the frame the seated state began) in 3 of 5 frames. The centroid is the
+  raw mean of up to 30 points associated with the track that frame, not the
+  reported position: 0x0117 carries the Kalman position held inside a 0.3 m
+  dead-band (`0xbb24`, `0x22194`), and its speed is 0 in any frame without
+  points. So a seated person whose point centroid jumps around is put back
+  to standing while the reports show them perfectly still.
+- **After that** the sit-down model is skipped while the person is still,
+  so posture stays 2 until they move or until about 5.25 minutes of
+  stillness (2100 frames). Someone already seated when first tracked reads
+  standing the same way.
+- **Limits on a device** (wall mount at 2 m, seat 2.1 m out, build 100):
+  every sit-down was detected, but the radar returned to standing after
+  0.75 to 22 s while the person stayed seated. The thresholds and models
+  are constants in the image; no host-writable setting reaches them, so
+  stock behaves the same. 0x0111 changes the point density and so the odds;
+  interference cells near a seat remove points.
 
 ### Fall detection
 
