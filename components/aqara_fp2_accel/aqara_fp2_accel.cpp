@@ -9,10 +9,15 @@
 namespace esphome {
 namespace aqara_fp2_accel {
 
-// Per-transfer timeout. A transfer at 400 kHz takes well under 1 ms; on a NACK
-// the ESP-IDF 5.x i2c_master driver busy-waits for this long before resetting
-// its state machine, so a long timeout stalls the CPU (it used to be 1000 ms).
-static const int I2C_XFER_TIMEOUT_MS = 20;
+// Per-transfer timeout. A 7-byte read at 400 kHz takes about 0.2 ms. On a NACK
+// the ESP-IDF 5.x i2c_master driver on the ESP32 busy-waits this long for the
+// bus to go idle, which it never does there ("I2C bus is still busy but
+// software timeout detected"), then resets its state machine. So the timeout
+// is also the CPU time each NACK costs. It was 1000 ms, then 20 ms.
+static const int I2C_XFER_TIMEOUT_MS = 5;
+// A failed read is tried once more after the bus reset. The da218B NACKs a
+// small share of reads; the retry nearly always succeeds, so no sample is lost.
+static const int I2C_READ_ATTEMPTS = 2;
 // Same SDA/SCL glitch filter (APB cycles) the legacy driver, and so the stock
 // firmware, applies by default. Zero-initialised it would be off.
 static const uint8_t I2C_GLITCH_IGNORE_CNT = 7;
@@ -105,14 +110,19 @@ bool AqaraFP2Accel::opt3001_init_() {
 
 bool AqaraFP2Accel::opt3001_read_reg_(uint8_t reg, uint16_t *value) {
   uint8_t data[2];
-  esp_err_t err = i2c_master_transmit_receive(
-      opt3001_handle_, &reg, 1, data, 2, I2C_XFER_TIMEOUT_MS);
-  if (err != ESP_OK) {
+  esp_err_t err = ESP_FAIL;
+  for (int attempt = 0; attempt < I2C_READ_ATTEMPTS; attempt++) {
+    err = i2c_master_transmit_receive(opt3001_handle_, &reg, 1, data, 2, I2C_XFER_TIMEOUT_MS);
+    if (err == ESP_OK)
+      break;
     i2c_light_errors_++;
     i2c_last_error_ = err;
     if (err == ESP_ERR_INVALID_STATE || err == ESP_ERR_TIMEOUT) {
       i2c_master_bus_reset(bus_handle_);
     }
+  }
+  if (err != ESP_OK) {
+    i2c_light_lost_++;
     return false;
   }
   *value = ((uint16_t)data[0] << 8) | data[1];
@@ -300,19 +310,37 @@ void AqaraFP2Accel::setup() {
 }
 
 void AqaraFP2Accel::loop() {
-  // Report I2C read errors at most once a minute, only when there are new ones.
+  // Report I2C errors at most once a minute, only when there are new ones. A
+  // failed transfer that the retry recovered is a debug message; a lost read
+  // (both attempts failed) is a warning.
   uint32_t now = millis();
-  if (now - i2c_last_report_ms_ >= 60000) {
-    i2c_last_report_ms_ = now;
+  if (now - i2c_last_report_ms_ >= 60000 || i2c_last_report_ms_ == 0) {
+    i2c_last_report_ms_ = now == 0 ? 1 : now;
     uint32_t acc = i2c_accel_errors_.load();
     uint32_t lux = i2c_light_errors_.load();
-    if (acc != i2c_reported_accel_ || lux != i2c_reported_light_) {
-      ESP_LOGW(TAG, "I2C read errors in the last minute: accelerometer %" PRIu32 ", light %" PRIu32
-               " (since boot %" PRIu32 " / %" PRIu32 ", last: %s)",
+    uint32_t acc_lost = i2c_accel_lost_.load();
+    uint32_t lux_lost = i2c_light_lost_.load();
+    if (acc_lost != i2c_reported_accel_lost_ || lux_lost != i2c_reported_light_lost_) {
+      ESP_LOGW(TAG, "I2C reads lost in the last minute: accelerometer %" PRIu32 ", light %" PRIu32
+               " (failed transfers %" PRIu32 " / %" PRIu32 "; since boot lost %" PRIu32 " / %" PRIu32
+               ", failed %" PRIu32 " / %" PRIu32 ", last: %s)",
+               acc_lost - i2c_reported_accel_lost_, lux_lost - i2c_reported_light_lost_,
+               acc - i2c_reported_accel_, lux - i2c_reported_light_, acc_lost, lux_lost, acc, lux,
+               esp_err_to_name((esp_err_t) i2c_last_error_.load()));
+    } else if (acc != i2c_reported_accel_ || lux != i2c_reported_light_) {
+      ESP_LOGD(TAG, "I2C transfers retried in the last minute: accelerometer %" PRIu32 ", light %" PRIu32
+               ", no reads lost (since boot %" PRIu32 " / %" PRIu32 ", last: %s)",
                acc - i2c_reported_accel_, lux - i2c_reported_light_, acc, lux,
                esp_err_to_name((esp_err_t) i2c_last_error_.load()));
-      i2c_reported_accel_ = acc;
-      i2c_reported_light_ = lux;
+    }
+    i2c_reported_accel_ = acc;
+    i2c_reported_light_ = lux;
+    i2c_reported_accel_lost_ = acc_lost;
+    i2c_reported_light_lost_ = lux_lost;
+    if (i2c_errors_sensor_ != nullptr) {
+      float total = (float) (acc + lux);
+      if (std::isnan(i2c_errors_sensor_->get_raw_state()) || i2c_errors_sensor_->get_raw_state() != total)
+        i2c_errors_sensor_->publish_state(total);
     }
   }
 
@@ -418,25 +446,22 @@ bool AqaraFP2Accel::i2c_read_accel_xyz(int16_t *x, int16_t *y, int16_t *z) {
   uint8_t data[6];
   uint8_t reg_addr = 0x02;
 
-  esp_err_t err = i2c_master_transmit_receive(
-    device_handle_,
-    &reg_addr,
-    1,
-    data,
-    6,
-    I2C_XFER_TIMEOUT_MS
-  );
-
-  if (err != ESP_OK) {
+  esp_err_t err = ESP_FAIL;
+  for (int attempt = 0; attempt < I2C_READ_ATTEMPTS; attempt++) {
+    err = i2c_master_transmit_receive(device_handle_, &reg_addr, 1, data, 6, I2C_XFER_TIMEOUT_MS);
+    if (err == ESP_OK)
+      break;
     i2c_accel_errors_++;
     i2c_last_error_ = err;
-    // Recover the bus if it's stuck — common on single-core ESP32
-    // with two devices sharing the bus
+    // A NACK leaves the ESP32's bus busy until the state machine is reset
+    // (ESP_ERR_INVALID_STATE); a timeout needs the same.
     if (err == ESP_ERR_INVALID_STATE || err == ESP_ERR_TIMEOUT) {
       i2c_master_bus_reset(bus_handle_);
-    } else {
-      ESP_LOGW(TAG, "Failed to read accelerometer data: %s", esp_err_to_name(err));
     }
+  }
+
+  if (err != ESP_OK) {
+    i2c_accel_lost_++;
     *x = 0;
     *y = 0;
     *z = 0;

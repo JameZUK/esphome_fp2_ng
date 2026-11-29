@@ -121,6 +121,25 @@ Status LED off when you need clean readings.
 ### Lux uses `stock built-in defaults`, or `Calibration X/Y/Z: 0`
 The factory calibration didn't load. See [factory-data.md](factory-data.md).
 
+### `I2C bus is still busy` in the log
+`i2c.master: I2C bus is still busy but software timeout detected` means one
+read wasn't acknowledged (a NACK), almost always from the accelerometer. On
+the ESP32, ESP-IDF's I2C driver leaves the bus busy after a NACK. It waits out
+the 5 ms transfer timeout, logs this line and resets the bus.
+
+- **Retried:** the component tries the read once more, so the sample is
+  normally kept. Retried reads are a debug message, once a minute: `I2C
+  transfers retried in the last minute`.
+- **Lost:** only reads that failed twice are a warning (`I2C reads lost`). A
+  lost accelerometer sample is skipped, not averaged in as zero.
+- **Stock** uses the same bus settings and ignores read errors altogether
+  (`0x400e8558` never checks the result), so it hides the same NACKs.
+- **To watch the rate,** add the `i2c_errors` diagnostic sensor under
+  `aqara_fp2_accel` ([configuration.md](configuration.md)).
+
+A rate that keeps climbing, or lost reads every minute, points at the
+hardware: the I2C lines or the 3.3 V supply.
+
 ## Card
 
 | Symptom | Cause and fix |

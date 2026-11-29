@@ -30,7 +30,20 @@ Compared with upstream it:
 
 ## Unreleased
 
+**Added**
+
+- **`i2c_errors` sensor** on `aqara_fp2_accel` (diagnostic, optional): failed
+  I2C transfers since boot, updated at most once a minute.
+
 **Changed**
+
+- **I2C reads are retried once.** The accelerometer occasionally NACKs a
+  read, which ESP-IDF's driver turns into `I2C bus is still busy but software
+  timeout detected` and a bus reset. The component now reads again after the
+  reset, so the sample is kept. The transfer timeout drops from 20 ms to 5 ms,
+  which is also the CPU time each NACK costs. Retried reads log at debug
+  level; only lost reads warn
+  ([troubleshooting.md](troubleshooting.md#i2c-bus-is-still-busy-in-the-log)).
 
 - **Radar OTA has run end to end.** On 2026-11-29 the update entity updated
   a radar from build 86 to 100 in about 90 s. The transfer took about 35 s,

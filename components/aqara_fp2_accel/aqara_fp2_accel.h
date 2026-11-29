@@ -92,6 +92,7 @@ class AqaraFP2Accel : public Component {
   // Light sensor
   float get_lux() const;
   void set_light_sensor(sensor::Sensor *sensor) { light_sensor_ = sensor; }
+  void set_i2c_errors_sensor(sensor::Sensor *sensor) { i2c_errors_sensor_ = sensor; }
 
   // Task configuration
   void set_update_interval(uint32_t interval_ms) { update_interval_ms_ = interval_ms; }
@@ -160,15 +161,22 @@ class AqaraFP2Accel : public Component {
   uint8_t opt3001_read_counter_{0};
 
   // I2C error counters, written by the accel task and reported from loop().
-  // A NACK in the ESP-IDF i2c_master driver waits out the whole transfer
-  // timeout, so keep the timeout short (see I2C_XFER_TIMEOUT_MS).
+  // *_errors_ count failed transfers, including ones the retry recovered;
+  // *_lost_ count reads that failed on every attempt. A NACK in the ESP-IDF
+  // i2c_master driver waits out the whole transfer timeout, so keep the
+  // timeout short (see I2C_XFER_TIMEOUT_MS).
   std::atomic<uint32_t> i2c_accel_errors_{0};
   std::atomic<uint32_t> i2c_light_errors_{0};
+  std::atomic<uint32_t> i2c_accel_lost_{0};
+  std::atomic<uint32_t> i2c_light_lost_{0};
   std::atomic<int32_t> i2c_last_error_{0};
   uint32_t i2c_reported_accel_{0};
   uint32_t i2c_reported_light_{0};
+  uint32_t i2c_reported_accel_lost_{0};
+  uint32_t i2c_reported_light_lost_{0};
   uint32_t i2c_last_report_ms_{0};
   sensor::Sensor *light_sensor_{nullptr};
+  sensor::Sensor *i2c_errors_sensor_{nullptr};  // failed transfers since boot, both devices
 
   // Factory NVS lux calibration (two-range piecewise linear), all in lux.
   // Mirrors stock fw1 FUN_400e8238: each range is usable only when its k > 0

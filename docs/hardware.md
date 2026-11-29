@@ -153,9 +153,11 @@ and EN. See [install.md](install.md).
 - **LED:** GPIO14 blue, GPIO26 red, GPIO27 green, all active low; stock drives
   them with LEDC PWM. The example config uses GPIO27 as `status_led`; GPIO14
   and GPIO26 are free.
-- **I2C:** both sensors share GPIO32/33. Back-to-back reads can contend on the
-  single core, so the component waits 5 ms between the two devices and calls
-  `i2c_master_bus_reset` after a timeout or invalid-state error.
+- **I2C:** both sensors share GPIO32/33 at 400 kHz with the ESP32's internal
+  pull-ups, as in stock (`i2c_param_config` at `0x400e8cac`). The component
+  waits 5 ms between the two devices. After a timeout or invalid-state error
+  it calls `i2c_master_bus_reset` and tries the read once more
+  ([troubleshooting](troubleshooting.md#i2c-bus-is-still-busy-in-the-log)).
 - **Power:** USB-C, 5 V, about 1 A, no battery. Wi-Fi transmit bursts can
   brown out the ESP32 on a weak supply: use a good cable and charger, not a
   PC port.
