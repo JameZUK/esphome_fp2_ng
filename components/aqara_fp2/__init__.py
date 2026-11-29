@@ -39,6 +39,7 @@ CODEOWNERS = ["@JameZUK"]
 aqara_fp2_ns = cg.esphome_ns.namespace("aqara_fp2")
 FP2Component = aqara_fp2_ns.class_("FP2Component", cg.Component, uart.UARTDevice)
 FP2LocationSwitch = aqara_fp2_ns.class_("FP2LocationSwitch", switch.Switch)
+FP2PetFilterSwitch = aqara_fp2_ns.class_("FP2PetFilterSwitch", switch.Switch)
 FP2RadarUpdate = aqara_fp2_ns.class_("FP2RadarUpdate", update.UpdateEntity)
 FP2OperatingModeSelect = aqara_fp2_ns.class_("FP2OperatingModeSelect", select.Select)
 FP2CalibrateEdgeButton = aqara_fp2_ns.class_("FP2CalibrateEdgeButton", button.Button)
@@ -127,6 +128,18 @@ CONF_HEART_RATE = "heart_rate"
 CONF_RESPIRATION_RATE = "respiration_rate"
 CONF_HEART_RATE_DEV = "heart_rate_deviation"
 CONF_WALKING_DISTANCE = "walking_distance"
+CONF_MAX_TARGET_SPEED = "max_target_speed"
+CONF_MAX_TARGET_SNR = "max_target_snr"
+CONF_PRIMARY_POSTURE = "primary_posture"
+CONF_PEAK_PEOPLE_COUNT = "peak_people_count"
+CONF_NEW_TRACKS_COUNT = "new_tracks_count"
+CONF_PEOPLE_ENTRIES = "people_entries"
+CONF_DWELL_TIME = "dwell_time"
+CONF_PROXIMITY_EVENT = "proximity_event"
+CONF_ZONE_APPROACH = "zone_approach"
+CONF_SLEEP_EVENT = "sleep_event"
+CONF_DEBUG_LOG = "debug_log"
+CONF_PET_FILTER_SWITCH = "pet_filter_switch"
 
 MOUNTING_POSITIONS = {
     "wall": 0x01,
@@ -266,6 +279,9 @@ ZONE_SCHEMA = (
             ),
             cv.Optional(CONF_POSTURE): text_sensor_.text_sensor_schema(
                 icon="mdi:human",
+            ),
+            cv.Optional(CONF_ZONE_APPROACH): binary_sensor.binary_sensor_schema(
+                icon="mdi:radar",
             ),
         }
     ).extend(ZONE_BASE_SCHEMA)
@@ -468,6 +484,57 @@ CONFIG_SCHEMA = (
                 accuracy_decimals=2,
                 state_class=STATE_CLASS_MEASUREMENT,
             ),
+            cv.Optional(CONF_MAX_TARGET_SPEED): sensor.sensor_schema(
+                icon="mdi:speedometer",
+                unit_of_measurement="m/s",
+                accuracy_decimals=2,
+                state_class=STATE_CLASS_MEASUREMENT,
+            ),
+            cv.Optional(CONF_MAX_TARGET_SNR): sensor.sensor_schema(
+                icon="mdi:signal-variant",
+                accuracy_decimals=0,
+                state_class=STATE_CLASS_MEASUREMENT,
+            ),
+            cv.Optional(CONF_PRIMARY_POSTURE): text_sensor_.text_sensor_schema(
+                icon="mdi:human",
+            ),
+            cv.Optional(CONF_PEAK_PEOPLE_COUNT): sensor.sensor_schema(
+                icon="mdi:account-multiple-plus",
+                accuracy_decimals=0,
+                state_class=STATE_CLASS_MEASUREMENT,
+            ),
+            cv.Optional(CONF_NEW_TRACKS_COUNT): sensor.sensor_schema(
+                icon="mdi:account-plus",
+                accuracy_decimals=0,
+                state_class=STATE_CLASS_MEASUREMENT,
+            ),
+            cv.Optional(CONF_PEOPLE_ENTRIES): sensor.sensor_schema(
+                icon="mdi:door-open",
+                accuracy_decimals=0,
+                state_class=STATE_CLASS_MEASUREMENT,
+            ),
+            cv.Optional(CONF_DWELL_TIME): sensor.sensor_schema(
+                icon="mdi:timer-outline",
+                unit_of_measurement="s",
+                accuracy_decimals=0,
+                state_class=STATE_CLASS_MEASUREMENT,
+            ),
+            cv.Optional(CONF_PROXIMITY_EVENT): text_sensor_.text_sensor_schema(
+                icon="mdi:motion-sensor",
+            ),
+            cv.Optional(CONF_SLEEP_EVENT): sensor.sensor_schema(
+                icon="mdi:bed-clock",
+                accuracy_decimals=0,
+            ),
+            cv.Optional(CONF_DEBUG_LOG): text_sensor_.text_sensor_schema(
+                icon="mdi:console",
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ),
+            cv.Optional(CONF_PET_FILTER_SWITCH): switch.switch_schema(
+                FP2PetFilterSwitch,
+                icon="mdi:paw",
+                entity_category=ENTITY_CATEGORY_CONFIG,
+            ),
         }
     )
     .extend(uart.UART_DEVICE_SCHEMA)
@@ -484,6 +551,17 @@ SENSOR_MAP = {
     CONF_RESPIRATION_RATE: (sensor.new_sensor, "set_respiration_rate_sensor"),
     CONF_HEART_RATE_DEV: (sensor.new_sensor, "set_heart_rate_dev_sensor"),
     CONF_WALKING_DISTANCE: (sensor.new_sensor, "set_walking_distance_sensor"),
+    CONF_MAX_TARGET_SPEED: (sensor.new_sensor, "set_max_target_speed_sensor"),
+    CONF_MAX_TARGET_SNR: (sensor.new_sensor, "set_max_target_snr_sensor"),
+    CONF_PRIMARY_POSTURE: (text_sensor_.new_text_sensor, "set_primary_posture_sensor"),
+    CONF_PEAK_PEOPLE_COUNT: (sensor.new_sensor, "set_peak_people_count_sensor"),
+    CONF_NEW_TRACKS_COUNT: (sensor.new_sensor, "set_new_tracks_count_sensor"),
+    CONF_PEOPLE_ENTRIES: (sensor.new_sensor, "set_people_entries_sensor"),
+    CONF_DWELL_TIME: (sensor.new_sensor, "set_dwell_time_sensor"),
+    CONF_PROXIMITY_EVENT: (text_sensor_.new_text_sensor, "set_proximity_event_sensor"),
+    CONF_SLEEP_EVENT: (sensor.new_sensor, "set_sleep_event_sensor"),
+    CONF_DEBUG_LOG: (text_sensor_.new_text_sensor, "set_debug_log_sensor"),
+    CONF_PET_FILTER_SWITCH: (switch.new_switch, "set_pet_filter_switch"),
     CONF_RADAR_SOFTWARE_VERSION: (text_sensor_.new_text_sensor, "set_radar_software_sensor"),
     CONF_RADAR_STATE: (text_sensor_.new_text_sensor, "set_radar_state_sensor"),
     CONF_LOCATION_REPORT_SWITCH: (switch.new_switch, "set_location_report_switch"),
@@ -516,6 +594,7 @@ ZONE_SENSOR_MAP = {
     CONF_MOTION: (binary_sensor.new_binary_sensor, "set_motion_sensor"),
     CONF_ZONE_PEOPLE_COUNT: (sensor.new_sensor, "set_zone_people_count_sensor"),
     CONF_POSTURE: (text_sensor_.new_text_sensor, "set_posture_sensor"),
+    CONF_ZONE_APPROACH: (binary_sensor.new_binary_sensor, "set_approach_sensor"),
 
     # Text config sensors
     "zone_map_sensor": (text_sensor_.new_text_sensor, "set_map_sensor"),

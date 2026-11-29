@@ -77,8 +77,8 @@ The full block is in [install.md](install.md#5-write-a-first-config).
 | `sleep_zone_size` | uint32 | radar: 200 × 200 cm | Bed region, `(width_cm << 16) \| length_cm` (0x0169). 160 × 200 cm is `10485960` |
 | `sleep_bed_height` | uint16 (cm) | not sent | Mattress height (0x0177). The sleep firmware uses 40 if above 150 |
 | `overhead_height` | uint16 (cm) | not sent | Ceiling height (0x0178). The sleep firmware uses 220 outside 150–400. The fall firmware measures it itself; this overrides it. Zone Detection ignores it |
-| `dwell_time_enable` | bool | `false` | Turns on the dwell field of 0x0155, which is only logged |
-| `disable_extended_reports` | bool | `false` | Send the report-enables 0x0157/0x0158/0x0162 as FALSE whatever entities exist. See [Report enables](#report-enables) |
+| `dwell_time_enable` | bool | `false` | Turns on the dwell field of 0x0155 (also enabled automatically when `dwell_time` is configured) |
+| `disable_extended_reports` | bool | `false` | Send the report-enables 0x0157/0x0158/0x0162/0x0163 as FALSE whatever entities exist. See [Report enables](#report-enables) |
 | `debug_mode` | bool | `false` | Verbose protocol logging. See [Debugging](#debugging) |
 | `telnet_port` | port | unset (off) | Raw TCP bridge to the radar UART. See [Debugging](#debugging) |
 | `radar_firmware_url` | URL | — | Radar OTA repair: where to download `radar_firmware.bin`. See [radar-ota.md](radar-ota.md) |
@@ -103,9 +103,18 @@ entities can have any names.
 | `global_zone.presence` | binary_sensor (occupancy) | 0x0104 | Anyone in the room. 1 s settle filter | Global Presence |
 | `global_zone.motion` | binary_sensor (motion) | 0x0103 | Motion in the room (states 0, 2, 4, 6, 7 are active) | Global Motion |
 | `people_count` | sensor | 0x0164 | People in the room now | Total People |
+| `peak_people_count` | sensor | 0x0165 | Highest people count seen in the last ~60 s. Configuring it turns on 0x0162 | — |
+| `new_tracks_count` | sensor | 0x0166 | New tracks since the last report. Configuring it turns on 0x0158 | — |
+| `people_entries` | sensor | 0x0155 | Zone entry count reported about every 30 min. Configuring it turns on 0x0158 | — |
+| `dwell_time` | sensor (s) | 0x0155 | Cumulative dwell time (0.15 × person-frames) reported about every 30 min. Configuring it turns on 0x0172 | — |
 | `walking_distance` | sensor (m) | 0x0174 | Cumulative walking distance. Configuring it turns on 0x0173 | Walking Distance |
+| `max_target_speed` | sensor (m/s) | 0x0117 bytes 7–8 | Highest speed magnitude across active targets, throttled by `target_tracking_interval` | — |
+| `max_target_snr` | sensor | 0x0117 bytes 9–10 | Highest SNR sum across active targets, throttled by `target_tracking_interval` | — |
+| `primary_posture` | text_sensor | 0x0117 byte 12 | Posture of the first active target (`standing`, `sitting`, `lying`, or `none`). Configuring it turns on 0x0157 | — |
+| `proximity_event` | text_sensor | 0x0103 | Decoded global movement/proximity event (`present`, `none`, `motion`, `approaching`, `receding`) | — |
 | `target_tracking` | text_sensor (diagnostic) | 0x0117 | Base64 target list for the card, while **Report Targets** is on | Targets |
 | `location_report_switch` | switch (configuration) | — | **Report Targets**: publish `target_tracking`. Off at boot. Doesn't affect counting | Report Targets |
+| `pet_filter_switch` | switch (configuration) | 0x0163 | Pet and non-human target filter. Always off at boot; re-writes global `presence_sensitivity` (0x0111) after toggling | — |
 | `occupancy_heatmap` | text_sensor (diagnostic) | 0x0117 | Per-minute summary of where people were and in which posture, for the card's [heat map](#occupancy-heat-map) | Occupancy Heatmap |
 | `operating_mode` | select | 0x0116 | Zone Detection, Fall Detection, Sleep Monitoring, Fall + Positioning | Operating Mode |
 | `aqara_fp2_accel.light_sensor` | sensor (lx) | OPT3001 | Ambient light, read about once a second, published on a change over 5% | Ambient Light |
@@ -148,6 +157,7 @@ aqara_fp2:
 | `motion` | binary_sensor (motion) | 0x0115 | On when someone enters the zone, off when it empties ([protocol.md](protocol.md#presence-and-motion-reports)) |
 | `zone_people_count` | sensor | 0x0117 zone byte | People in the zone now |
 | `posture` | text_sensor | 0x0117 posture byte | `standing`, `sitting` or `none` (`lying` is unused in Zone Detection): the first person in the zone. In Zone Detection the radar often returns to standing a few seconds after someone sits ([protocol.md](protocol.md#posture-classifier-fw1)). Configuring it turns on 0x0157 |
+| `zone_approach` | binary_sensor | 0x0115 (0x10 / 0x20) | On when a target enters the zone's ~2 m approach margin, off when it moves away. Opt-in per zone: sends 0x0153 = 1 only for zones that configure it |
 | `zone_map_sensor` | text_sensor (diagnostic) | — | The zone grid as hex |
 
 ### Sleep and fall
@@ -159,6 +169,7 @@ aqara_fp2:
 | `heart_rate` | sensor (bpm) | 0x0159 | Heart rate, about every 6 s | Heart Rate |
 | `respiration_rate` | sensor (br/min) | 0x0159 | Breathing rate, about every 6 s | Respiration Rate |
 | `heart_rate_deviation` | sensor (bpm) | derived | Standard deviation of the last 10 heart rates (about 60 s). The radar sends none. A rough guide, not clinical HRV | Heart Rate Deviation |
+| `sleep_event` | sensor | 0x0176 | Raw numeric sleep event code from the sleep firmware | — |
 | `fall_detection` | binary_sensor | 0x0121 | A fall, in the two fall modes. Fires on a fast upright-to-lying fall, not on lying down calmly. Presence-off doesn't clear it | Fall Detected |
 | `fall_overtime` | binary_sensor | — | Deprecated. Always off | — |
 
@@ -187,6 +198,7 @@ copy it with the card editor's **YAML** button.
 | `radar_state` | text_sensor | `Booting`, `Init sent`, `Re-init`, `Ready`, `Presence`, `Sleep`, `No response`, `Lost` | Radar State |
 | `radar_temperature` | sensor (°C) | Radar chip temperature (0x0128) | Radar Temperature |
 | `radar_software_version` | text_sensor | Radar firmware build (0x0102) | Radar Version |
+| `debug_log` | text_sensor | Latest radar debug string (0x0201), truncated to 255 characters | — |
 | `mounting_position_sensor` | text_sensor | `wall`, `left_upper_corner` or `right_upper_corner` | — |
 | `edge_label_grid_sensor`, `entry_exit_grid_sensor`, `interference_grid_sensor` | text_sensor | The live grids as hex | — |
 | `reset_radar` | button | Pulses the radar reset line (500 ms) and re-runs init | Reset Radar |
@@ -352,11 +364,14 @@ never appear, see [troubleshooting.md](troubleshooting.md).
 - **Zone presence** turns on from the zone presence report (0x0142) or zone
   motion, and off from the zone presence report or global presence off.
   0x0142 comes only on a change; zone motion catches a zone occupied at boot.
-- The radar's 60 s peak counts (0x0165, 0x0175) and 30-minute zone entry
-  counts (0x0155) are only logged.
+- The radar's 60 s peak counts (0x0165) and 30-minute zone entry and dwell
+  counts (0x0155) are optional entities (`peak_people_count`, `people_entries`,
+  `dwell_time`); per-zone 60 s peaks (0x0175) are logged only.
 
 When global presence goes off, the component clears every zone's presence,
-motion, people count and posture; sets `people_count` to 0; empties the
+motion, approach, people count and posture; sets `people_count`,
+`max_target_speed` and `max_target_snr` to 0; sets `primary_posture` and
+`proximity_event` to `none`; empties the
 target list; and clears sleep state, sleep presence, heart rate, breathing
 and deviation. It doesn't clear `fall_detection`: someone lying still after
 a fall can drop out of presence. In Sleep Monitoring, a presence-off report
@@ -369,12 +384,16 @@ those an entity uses:
 
 | Configured | Enabled | Reports |
 |------------|---------|---------|
-| `people_count` | 0x0162 | 0x0164 (and 0x0165, 0x0175, logged) |
-| any zone `posture`, or `occupancy_heatmap` | 0x0157 | 0x0154, and real posture values in 0x0117 |
+| `people_count` or `peak_people_count` | 0x0162 | 0x0164, 0x0165 (and 0x0175, logged) |
+| `new_tracks_count` or `people_entries` | 0x0158 | 0x0166 and 0x0155 entries |
+| `dwell_time` (or `dwell_time_enable: true`) | 0x0172 | 0x0155 dwell time |
+| any zone `posture`, `primary_posture`, or `occupancy_heatmap` | 0x0157 | 0x0154, and real posture values in 0x0117 |
+| `pet_filter_switch` toggled on | 0x0163 | Pet and non-human filtering; always off at boot |
 
-0x0158 is never enabled. Nor is 0x0163, which forces presence sensitivity to
-high. If presence or motion stops reporting on your unit, try
-`disable_extended_reports: true`. The card shows posture icons only while
+When `pet_filter_switch` is toggled, the component re-sends global
+`presence_sensitivity` (0x0111) right after 0x0163. If presence or motion
+stops reporting on your unit, try `disable_extended_reports: true`, which
+forces 0x0157, 0x0158, 0x0162 and 0x0163 FALSE. The card shows posture icons only while
 posture reports are on. The radar's location tracking (0x0112) is on in every
 mode except Fall Detection, whatever **Report Targets** says.
 

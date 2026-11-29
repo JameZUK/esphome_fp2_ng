@@ -32,6 +32,14 @@ Compared with upstream it:
 
 **Added**
 
+- **Additional radar telemetry entities** on `aqara_fp2`
+  ([configuration.md](configuration.md#presence-people-and-tracking)):
+  `max_target_speed`, `max_target_snr` and `primary_posture` (from 0x0117),
+  `peak_people_count` (0x0165), `new_tracks_count` (0x0166),
+  `people_entries` and `dwell_time` (0x0155), `proximity_event` (0x0103),
+  per-zone `zone_approach` (0x0115 0x10/0x20, enabling 0x0153 only for zones
+  that opt in), `sleep_event` (0x0176), `debug_log` (0x0201) and an opt-in
+  `pet_filter_switch` (0x0163, always off at boot).
 - **Over-the-air migration from stock: `fp2-migrate`** (`tools/fp2-migrate`,
   [ota-migration.md](ota-migration.md)). **Lightly tested.** A Linux tool
   that moves a stock FP2 to ESPHome without opening the case. It pairs the
