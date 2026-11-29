@@ -32,7 +32,7 @@ Seen directly by this project (CONFIRMED):
 | 86 | — | First value in the April 2026 stock dump's `mcu_ver` history. The project's test unit (ESPHome) reports it |
 | 98 | — | Second value in that history |
 | 99 | `1.3.3_0002.0099` | The April 2026 stock dump: app 1.3.3, `mcu_ver` 99. `backup/radar_firmware.bin` is this image |
-| 100 | `1.3.6_0003.0100` | The Aqara app, November 2026, on two stock units |
+| 100 | `1.3.6_0003.0100` | The Aqara app, November 2026, on two stock units; the image fetched by the Aqara FP2 Firmware integration (below) |
 
 **A unit reporting an old build (OPEN).** Build 86 matches release 1.2.8
 (October 2024, below). The radar also keeps factory backup images at QSPI
@@ -99,7 +99,32 @@ behaviour is usually an inference.
 | `1.3.1_0001.0096` | Apr–May 2025 | 86 → 96 | Users reported no ghosting | [HA forum p24](https://community.home-assistant.io/t/aqara-new-people-presence-sensor-fp2/545374?page=24) |
 | `1.3.3_0002.0099` | by Sep 2025 | 96 → 99 (98 in between) | Entrance/exit self-learning; ceiling "Fall Detection + Target Positioning" mode | [Aqara forum](https://forum.aqara.com/t/fp2-fw-1-3-3-detection-mode-fall-detection-target-positioning/84480) |
 | `1.3.6_0003.0099` | Jun 2026 | none | "Fix known issues". Users reported ghosts inside interference zones | [Aqara forum](https://forum.aqara.com/t/ghost-presence-inside-interference-zone-after-firmware-1-3-6-0003-0099/307218) |
-| `1.3.6_0003.0100` | radar file dated Sep 2025 | 99 → 100 | No notes found. Delivered as a separate radar-only file (`lumi.motion.agl001_radar_V0100`) | [Aqara-Firmware-Query](https://github.com/absent42/Aqara-Firmware-Query) |
+| `1.3.6_0003.0100` | radar file dated Sep 2025; app 1.3.6 offered from May 2026 | 99 → 100 | No notes found. A separate radar-only file; the zone and fall apps changed, sleep didn't ([below](#build-100-compared-with-99)) | [Aqara-Firmware-Query](https://github.com/absent42/Aqara-Firmware-Query) |
 
-Only build 99 has been analysed ([firmware.md](firmware.md)); build 100
-hasn't been captured yet.
+Build 99 is the one analysed throughout [firmware.md](firmware.md).
+
+### Build 100 compared with 99
+
+Fetched on 2026-11-29: `20250923130946_lumi.motion.agl001_radar_V0100_20250920_445ED8.bin`,
+2,424,849 bytes, MD5 `002013d205f0826f434e6bca7f445ed8`. It is on Aqara's CDN
+next to the ESP32 app 1.3.6 (`…/prd/lumi.motion.agl001/`).
+
+- **Layout:** the same as 99. It has the same size, the same three `MSTR`
+  regions and a valid trailer CRC. The two SBLs are byte-identical.
+- **Build number:** every app writes 100 to config byte 0x19 at start-up,
+  where 99 wrote 99 (FW1 at file offsets 0x146a4/0x147c2, FW2 0xd30ba, FW3
+  0x1a3cae).
+- **FW1 (Zone Detection):** rebuilt; 687 KB of 712 KB differ. Two debug
+  strings about entrance/exit learning are gone ("Import and export labeling
+  haved set by user", "Learn Import and export labeling:"), so the 1.3.3
+  entrance/exit self-learning was probably reworked (LIKELY).
+- **FW2 (Fall Detection):** rebuilt from a newer source tree (`update12` →
+  `update13`); 572 KB of 844 KB differ. The fall algorithm's debug output
+  gained point-cloud counts (`pcNums`, `orgNums`) and lost the height
+  estimate (`tmp_high`, `median_height`, `max_meanhigh`), so fall detection
+  was reworked (LIKELY).
+- **FW3 (Sleep Monitoring):** 28 bytes differ: the build number and
+  checksums. The sleep code is unchanged.
+
+Whether build 100 changes the UART protocol hasn't been checked; do that
+before installing it with the component.

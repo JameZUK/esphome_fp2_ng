@@ -162,6 +162,8 @@ async def test_known_radar_file_next_to_the_app(hass: HomeAssistant, aioclient_m
     state = sensor_state(hass)
     assert state.state == "100"
     assert state.attributes["verified_by"] == "MD5 suffix in the file name"
+    manifest = json.loads((Path(hass.config.path(FILES_DIR)) / MANIFEST_FILE).read_text())
+    assert "released 2025-09-23" in manifest["radar"]["summary"]  # the file's date, not the app's
     assert not any(call[1].path.endswith("agl001.bin") for call in aioclient_mock.mock_calls)  # the app isn't downloaded
 
 

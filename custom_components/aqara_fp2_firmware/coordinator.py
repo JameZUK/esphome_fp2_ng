@@ -45,6 +45,7 @@ from .firmware import (
     one_radar_build_behind,
     radar_build,
     radar_build_from_name,
+    released_from_name,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -97,6 +98,10 @@ class Fp2FirmwareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Load the kept image's details and rewrite its manifest (the HA URL may have changed)."""
         stored = await self._store.async_load() or {}
         self.latest = stored.get("latest")
+        # 0.2.0 dated radar files found by name with the app's release date.
+        if self.latest and (named := released_from_name(self.latest["file"])) and self.latest.get("released") != named:
+            self.latest["released"] = named
+            await self._store.async_save({"latest": self.latest})
         if self.latest and await self.hass.async_add_executor_job(self._file_path(self.latest).exists):
             await self._write_manifest()
 
@@ -207,8 +212,9 @@ class Fp2FirmwareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             name = KNOWN_RADAR_FILES.get(build) if build is not None else None
             if name and offer.get("url"):
                 folder = str(offer["url"]).rsplit("/", 1)[0]
+                # The app offer's date is the app's; the radar file's is in its name.
                 candidates.append(
-                    (build, {"version": offer.get("version"), "url": f"{folder}/{name}", "released": offer.get("released")})
+                    (build, {"version": offer.get("version"), "url": f"{folder}/{name}", "released": released_from_name(name)})
                 )
 
         for build, offer in sorted(candidates, key=lambda c: c[0], reverse=True):
@@ -238,7 +244,7 @@ class Fp2FirmwareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             raise AqaraApiError("can't tell the radar build from the file name; give it as 'build'")
         if self.latest is not None and build < self.latest["build"]:
             raise AqaraApiError(f"build {build} is older than the kept build {self.latest['build']}")
-        await self._fetch({"url": url, "version": None}, build)
+        await self._fetch({"url": url, "version": None, "released": released_from_name(name)}, build)
         self.async_update_listeners()
         return build
 

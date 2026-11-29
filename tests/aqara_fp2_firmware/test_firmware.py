@@ -7,6 +7,7 @@ from custom_components.aqara_fp2_firmware.firmware import (
     check_radar_image,
     md5_hint_from_name,
     one_radar_build_behind,
+    released_from_name,
     radar_build,
     radar_build_from_name,
 )
@@ -71,3 +72,9 @@ def test_one_radar_build_behind() -> None:
     assert one_radar_build_behind("1.3.6_0003.0001") is None
     assert one_radar_build_behind("4.5.70_0011") is None
     assert one_radar_build_behind(None) is None
+
+
+def test_released_from_name() -> None:
+    ms = released_from_name("20250923130946_lumi.motion.agl001_radar_V0100_20250920_445ED8.bin")
+    assert ms == 1758632986000  # 2025-09-23 13:09:46 UTC
+    assert released_from_name("radar.bin") is None

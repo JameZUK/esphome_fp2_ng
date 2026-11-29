@@ -38,6 +38,19 @@ def radar_build_from_name(name: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def released_from_name(name: str) -> int | None:
+    """Aqara file names start with the upload time, '20250923130946_...' (UTC
+    assumed); returned in milliseconds like the cloud's releaseDate."""
+    match = re.match(r"(\d{14})_", name)
+    if not match:
+        return None
+    try:
+        when = datetime.strptime(match.group(1), "%Y%m%d%H%M%S").replace(tzinfo=UTC)
+    except ValueError:
+        return None
+    return int(when.timestamp() * 1000)
+
+
 def md5_hint_from_name(name: str) -> str | None:
     """Aqara radar file names end with the MD5's last 6 hex digits
     ('..._445ED8.bin'); None if the name has no such suffix."""
