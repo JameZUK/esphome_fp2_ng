@@ -42,11 +42,6 @@ Then follow the prompts:
 Keep the folder it creates (`fp2-migrate-<date>-<time>`): `backup/` is the
 only way back to stock.
 
-> Until release v2.2.0 is published, install from a checkout of this branch
-> (`pipx install ./tools/fp2-migrate`), build the payloads
-> ([Building the payloads](#building-the-payloads)) and add
-> `--payload-dir tools/fp2-migrate/payloads/out`.
-
 ## Test status
 
 | Part | Status |
@@ -58,7 +53,7 @@ only way back to stock.
 | Wi-Fi layer: adapter detection, fresh scans, hotspot, firewalld ports, servers bound to the hotspot, cleanup (also after Ctrl-C and kill) | CONFIRMED on one machine (Fedora 44, NetworkManager, Realtek RTL8814AU USB dongle) |
 | The packaged tool migrating a unit end to end | OPEN (not yet run on a unit) |
 | The bootstrap on a unit, and its Wi-Fi step through the captive portal | OPEN |
-| Adoption in the ESPHome Device Builder | OPEN (needs release v2.2.0 for the package link) |
+| Adoption in the ESPHome Device Builder | OPEN |
 | `--aqara-login` | OPEN (not run against a live account) |
 | ufw, other distributions, other adapters, other stock versions | OPEN |
 
@@ -194,7 +189,7 @@ fp2-migrate [global options] [run | backup | doctor | key] [command options]
 |---------|--------------|
 | `run` (default) | Back up, then install the ESPHome bootstrap (or your image) |
 | `backup` | Back up the full flash, then return the FP2 to stock |
-| `doctor` | Check this machine: root, tools, adapters, ports, firewall |
+| `doctor` | Check this machine: root, tools, adapters, ports, firewall, and that the payloads can be found |
 | `key` | Only find Aqara's key (no root needed) |
 
 Global options:
@@ -341,6 +336,14 @@ flash before boot, and reboot into stock.
 
 ## Troubleshooting
 
+- **"release vX has no fp2-migrate payloads".** That release doesn't carry
+  the two images the tool pushes: it isn't published yet, or it is older than
+  the tool (releases before v2.2.0 never had them). A new release gets them a
+  few minutes after it is published, once CI has built them. Pass
+  `--release` with a release whose assets list `payloads.json`, or build them
+  yourself ([Building the payloads](#building-the-payloads)) and pass
+  `--payload-dir`. The tool checks this before it downloads anything else or
+  touches the network, and `doctor` checks it too.
 - **The setup hotspot never shows.** A unit set up in the Aqara app doesn't
   open it on power-up: hold the button about 10 s. The window lasts 10
   minutes after power-up; unplug and replug for a new one.

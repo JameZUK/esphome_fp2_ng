@@ -28,12 +28,15 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
-## Unreleased
+## 2026-11-29
+
+Releases v2.1.0, v2.1.1, v2.1.2, v2.1.3 and v2.2.0.
 
 **Added**
 
-- **Over-the-air migration from stock: `fp2-migrate`** (`tools/fp2-migrate`,
-  [ota-migration.md](ota-migration.md)). **Lightly tested.** A Linux tool
+- **Over-the-air migration from stock: `fp2-migrate`** (v2.2.0;
+  `tools/fp2-migrate`, [ota-migration.md](ota-migration.md)). **Lightly
+  tested.** A Linux tool
   that moves a stock FP2 to ESPHome without opening the case. It pairs the
   unit to its own hotspot, backs up the whole flash with a canary firmware
   that points the boot back at stock first, then installs an ESPHome
@@ -42,15 +45,8 @@ Compared with upstream it:
   default Aqara's public copy of 1.3.6); the tool ships only its hash. The
   method was proven on a unit with stock app 1.3.3; the packaged tool's own
   live run is still to come.
-- **`examples/fp2-migrated.yaml`**: the config the migrated unit is adopted
-  with (no `partitions:`; it keeps the stock table).
-
-## 2026-11-29
-
-Releases v2.1.0, v2.1.1, v2.1.2 and v2.1.3.
-
-**Added**
-
+- **`examples/fp2-migrated.yaml`** (v2.2.0): the config the migrated unit
+  is adopted with (no `partitions:`; it keeps the stock table).
 - **`i2c_errors` sensor** (v2.1.1) on `aqara_fp2_accel` (diagnostic,
   optional): failed I2C transfers since boot, updated at most once a minute.
 - **Radar firmware update entity** (`radar_firmware_update`). It shows the

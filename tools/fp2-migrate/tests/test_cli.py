@@ -41,5 +41,35 @@ class HelpTest(unittest.TestCase):
         self.assertIn("fp2-migrate", out)
 
 
+class DoctorTest(unittest.TestCase):
+    """doctor reports a release without payloads (the rest of the machine mocked as fine)."""
+
+    def run_doctor(self, found):
+        import contextlib
+        import io
+        from unittest import mock
+
+        sys.path.insert(0, str(ROOT))
+        from fp2migrate import cli, payloads
+        out = io.StringIO()
+        with mock.patch("os.geteuid", return_value=0), \
+                mock.patch.object(cli.shutil, "which", return_value="/usr/bin/x"), \
+                mock.patch.object(cli, "sh", return_value="running"), \
+                mock.patch.object(cli, "wifi_devices", return_value=[]), \
+                mock.patch.object(payloads, "available", return_value=found), \
+                contextlib.redirect_stdout(out):
+            code = cli.main(["--release", "v2.1.3", "doctor"])
+        return code, out.getvalue()
+
+    def test_missing_payloads_fail(self):
+        code, out = self.run_doctor(False)
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL  release v2.1.3 has no fp2-migrate payloads", out)
+
+    def test_offline_is_only_a_note(self):
+        _, out = self.run_doctor(None)
+        self.assertIn("note  couldn't reach GitHub", out)
+
+
 if __name__ == "__main__":
     unittest.main()
