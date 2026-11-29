@@ -62,6 +62,43 @@ counts and per-zone statistics. mDNS advertises `_hap._tcp` and
 `_aqara-setup._tcp`. Counts never reach HomeKit, which is why this project
 exists.
 
+### Cloud link and firmware updates
+
+- **Transport:**
+  - TCP, with a 2-byte big-endian length before an RFC 7252 CoAP message
+    (8-byte token). There is no TLS.
+  - Payloads are AES-128-CBC encrypted with the unit's `fctry` `key`. The
+    Uri-Query option uses a firmware-wide constant key (DROM `0x3f42c4fc`).
+  - The first connection goes to NVS `aiot/country_domain`, port 5050. Its
+    reply names the broker IP and port; port 11111 has been seen
+    (`0x4012dd34`, `0x4012ee6c`).
+  - (CONFIRMED, from a read-only review.)
+- **Identity:**
+  - The model is `lumi.motion.agl001`. The DID is `lumi1.` plus the `fctry`
+    `mac` in lower case (`0x400db2f0`).
+  - The token comes from binding through the phone app
+    (`/v1.0/lumi/dev/connect/gateway`, `0x40130b44`) and is refreshed once
+    per boot.
+  - The query's `sign` is an MD5 of the payload, not a keyed MAC.
+- **Version report:** on connect, `/lumi/dev/info/upload` (`0x401306f8`)
+  sends the `%s_%04d.%04d` version string, including the radar build
+  ([radar-firmware-versions.md](radar-firmware-versions.md)).
+- **Updates are push-only (CONFIRMED):**
+  - The unit never asks for firmware. The cloud sends
+    `/v1.0/lumi/dev/ota/upgrade/firmware` (handler `0x4012fff8`) with one
+    `sDev` entry whose `firmware[]` lists `firmwareType`, `filePath`,
+    `firmwareVersion`, `fileSize` and `firmwareMd5`.
+  - Only two types are accepted:
+    - `main` is the ESP32 app, installed first through esp_ota;
+    - `zigbee` is the radar image, written raw to `mcu_ota` from offset 0 and
+      then sent to the radar over XMODEM.
+  - `filePath` is fetched as-is with esp_http_client, with no extra headers.
+    Certificate verification is LIKELY off.
+  - Size and MD5 are checked, with up to 10 tries (`0x400e68f4`).
+- **Where the files live:** the Aqara app's API returns the same files' URLs
+  on `cdn.aqara.com`, with MD5 and release notes, for devices on your account
+  ([radar-firmware-versions.md](radar-firmware-versions.md#getting-official-images)).
+
 ### Protocol handling
 
 - **Registration table** at DRAM `0x3FFB1158`: 139 entries of 32 bytes, each

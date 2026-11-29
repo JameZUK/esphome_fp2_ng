@@ -11,7 +11,7 @@ Aqara's app shows versions like `1.3.6_0003.0100`:
 | Part | Meaning |
 |------|---------|
 | `1.3.6` | ESP32 app version |
-| `0003` | A number fixed in each ESP32 build: 2 in app 1.3.3, 3 in 1.3.6. Meaning unknown |
+| `0003` | A number fixed in each ESP32 build: 2 in app 1.3.3, 3 in 1.3.6. It changes between re-releases of one app version (1.2.3 shipped as `0002` and `0005`), so it is probably a package revision (LIKELY) |
 | `0100` | Radar build: the number the radar sends in its 0x0102 heartbeat |
 
 Stock builds the string in `configure_for_radar_version` (`0x400daaa0`,
@@ -25,27 +25,75 @@ config byte 0x19 (`0x38c2`). Its 0x0102 report sends that byte (FW1
 
 ## Known builds
 
+Seen directly by this project (CONFIRMED):
+
 | Radar build | Aqara version | Where it was seen |
 |-------------|---------------|-------------------|
 | 86 | — | First value in the April 2026 stock dump's `mcu_ver` history. The project's test unit (ESPHome) reports it |
 | 98 | — | Second value in that history |
 | 99 | `1.3.3_0002.0099` | The April 2026 stock dump: app 1.3.3, `mcu_ver` 99. `backup/radar_firmware.bin` is this image |
-| 100 | `1.3.6_0003.0100` | The Aqara app, November 2026 |
+| 100 | `1.3.6_0003.0100` | The Aqara app, November 2026, on two stock units |
 
-**A unit reporting an old build (OPEN).** The radar keeps factory backup
-images at QSPI 0x40000 and 0x100000. Its bootloader boots them when the main
-images fail their CRC checks ([radar-ota.md](radar-ota.md#radar-flash-layout)).
-The test unit reports 86, while the stock dump's radar had reached 99. Either
-the dump came from another unit, or this radar is running a factory backup.
-That isn't settled.
+**A unit reporting an old build (OPEN).** Build 86 matches release 1.2.8
+(October 2024, below). The radar also keeps factory backup images at QSPI
+0x40000 and 0x100000, and its bootloader boots them when the main images fail
+their CRC checks ([radar-ota.md](radar-ota.md#radar-flash-layout)). The test
+unit reports 86, while the stock dump's radar had reached 99. So either the
+dump came from another unit, or this radar runs a backup or never got past
+1.2.8. That isn't settled.
+
+## Getting official images
+
+Aqara doesn't publish firmware files. The routes, best first:
+
+1. **The Aqara app's API, with your own account.**
+   - `GET /app/v1.0/lumi/ota/query/firmware?did=<DID>` returns each offered
+     file's `downloadUrl` (on `cdn.aqara.com`), `firmwareMD5`, `fileSize` and
+     release notes. The FP2's radar image is a separate `zigbee` entry.
+   - [Aqara-Firmware-Query](https://github.com/absent42/Aqara-Firmware-Query)
+     implements it.
+   - It only offers files to a device on your account whose reported version
+     is older than the latest.
+   - It signs requests with the Aqara app's embedded keys, which Aqara's terms
+     may not allow; use it only with your own account.
+2. **Capture a stock unit's update.**
+   - The unit downloads `filePath` itself, with no extra headers
+     ([firmware.md](firmware.md#cloud-link-and-firmware-updates)).
+   - A capture at the router shows the host, and the full URL if the link is
+     plain HTTP.
+3. **Dead ends:**
+   - The official Open API's `query.ota.firmware` returns versions and notes,
+     but no URLs.
+   - The unit never asks the cloud for firmware, so emulating it only helps
+     while the cloud is pushing an update.
 
 ## Release notes
 
-Aqara publishes release notes per app version, not per radar build. Notes
-gathered so far are below; an image this project hasn't analysed is listed
-as such.
+Aqara publishes notes per release, not per radar build, and only some
+releases have any. The table summarises what users and Aqara posted. It is
+REPORTED, not checked against the images: each row links its source. "Radar
+change" means the last field moved; whether a note describes radar or ESP32
+behaviour is usually an inference.
 
-| Version | Notes | Source |
-|---------|-------|--------|
-| `1.3.6_0003.0100` | Not yet collected. The image hasn't been captured or analysed | — |
-| `1.3.3_0002.0099` | The image analysed throughout these docs ([firmware.md](firmware.md)) | Stock dump |
+| Version | Date | Radar change | Notes | Source |
+|---------|------|--------------|-------|--------|
+| `1.1.6_0005.0025` | Apr 2023 | — | Works locally without internet after setup | [HA forum](https://community.home-assistant.io/t/aqara-fp2-presence-sensor/564481) |
+| `1.1.7_0002.0028` | May 2023 | 25 → 28 | Fixes enter/leave reports; removes the 1 m multi-target limit; whole-zone sensitivity; fewer restarts | [HA forum p10](https://community.home-assistant.io/t/aqara-new-people-presence-sensor-fp2/545374?page=10) |
+| `1.1.9_0001.0034` | Jul 2023 | 28 → 34 | General fixes, more accurate person detection | [iphone-ticker.de](https://www.iphone-ticker.de/aqara-anwesenheitssensor-fp2-neue-firmware-verspricht-weitere-verbesserungen-216571/) |
+| `1.2.0_0002.0037` | Oct 2023 | 34 → 37 | No notes; users reported heavy ghosting | [HA forum p20](https://community.home-assistant.io/t/aqara-new-people-presence-sensor-fp2/545374?page=20) |
+| `1.2.2_0002.0056` | Oct 2023 | 37 → 56 | Less ghosting than 1.2.0 | [HA forum p22](https://community.home-assistant.io/t/aqara-new-people-presence-sensor-fp2/545374?page=22) |
+| `1.2.3_0002.0059` | Oct–Dec 2023 | 56 → 59 | Adds Sleep Monitoring mode; better precision and stability | [HomeKit News](https://homekitnews.com/2023/10/17/aqara-fp2-update-adds-sleep-monitoring-functionality/) |
+| `1.2.3_0005.0066` | Dec 2023 | 59 → 66 | Same notes; radar-only re-release | [HA forum p22](https://community.home-assistant.io/t/aqara-new-people-presence-sensor-fp2/545374?page=22) |
+| `1.2.4_0002.0066` | Dec 2023 | none | People count and visit count | [HA forum p23](https://community.home-assistant.io/t/aqara-new-people-presence-sensor-fp2/545374?page=23) |
+| `1.2.5_0003.0072` | Feb 2024 | 66 → 72 | Corner mounting; vacuums and pets marked as interference; better sleep monitoring | [HA forum p23](https://community.home-assistant.io/t/aqara-new-people-presence-sensor-fp2/545374?page=23) |
+| `1.2.5_0003.0074` | Mar 2024 | 72 → 74 | No notes | [HA forum](https://community.home-assistant.io/t/has-anyone-updated-their-aqara-fp2-to-the-latest-firmware-version-yet/704808) |
+| `1.2.6_0001.0077` | Apr–May 2024 | 74 → 77 | Less ghosting | [HA forum p7](https://community.home-assistant.io/t/aqara-fp2-presence-sensor/564481?page=7) |
+| `1.2.7_0010.0080` | Jun 2024 | 77 → 80 | No notes | [SmartThings forum p8](https://community.smartthings.com/t/aqara-fp2-tested-with-smartthings/270688?page=8) |
+| `1.2.8_0006.0086` | Oct 2024 | 80 → 86 | SmartThings support; HomeKit fixes | [SmartThings forum p9](https://community.smartthings.com/t/aqara-fp2-tested-with-smartthings/270688?page=9) |
+| `1.3.1_0001.0096` | Apr–May 2025 | 86 → 96 | Users reported no ghosting | [HA forum p24](https://community.home-assistant.io/t/aqara-new-people-presence-sensor-fp2/545374?page=24) |
+| `1.3.3_0002.0099` | by Sep 2025 | 96 → 99 (98 in between) | Entrance/exit self-learning; ceiling "Fall Detection + Target Positioning" mode | [Aqara forum](https://forum.aqara.com/t/fp2-fw-1-3-3-detection-mode-fall-detection-target-positioning/84480) |
+| `1.3.6_0003.0099` | Jun 2026 | none | "Fix known issues". Users reported ghosts inside interference zones | [Aqara forum](https://forum.aqara.com/t/ghost-presence-inside-interference-zone-after-firmware-1-3-6-0003-0099/307218) |
+| `1.3.6_0003.0100` | radar file dated Sep 2025 | 99 → 100 | No notes found. Delivered as a separate radar-only file (`lumi.motion.agl001_radar_V0100`) | [Aqara-Firmware-Query](https://github.com/absent42/Aqara-Firmware-Query) |
+
+Only build 99 has been analysed ([firmware.md](firmware.md)); build 100
+hasn't been captured yet.
