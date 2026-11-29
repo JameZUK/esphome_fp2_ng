@@ -14,6 +14,7 @@ from esphome.const import (
 CONF_UPDATE_INTERVAL = "update_interval"
 CONF_LIGHT_SENSOR = "light_sensor"
 CONF_I2C_ERRORS = "i2c_errors"
+CONF_PAUSE_LUX_ON_LED = "pause_lux_on_led"
 
 AUTO_LOAD = ["sensor"]
 
@@ -26,6 +27,7 @@ CONFIG_SCHEMA = cv.Schema(
     {
         cv.GenerateID(): cv.declare_id(AqaraFP2Accel),
         cv.Optional(CONF_UPDATE_INTERVAL, default="100ms"): cv.positive_time_period_milliseconds,
+        cv.Optional(CONF_PAUSE_LUX_ON_LED, default=True): cv.boolean,
         cv.Optional(CONF_LIGHT_SENSOR): sensor.sensor_schema(
             unit_of_measurement=UNIT_LUX,
             icon=ICON_BRIGHTNESS_5,
@@ -58,6 +60,7 @@ async def to_code(config):
 
     # Set update interval in milliseconds
     cg.add(var.set_update_interval(config[CONF_UPDATE_INTERVAL].total_milliseconds))
+    cg.add(var.set_pause_lux_on_led(config[CONF_PAUSE_LUX_ON_LED]))
 
     if CONF_LIGHT_SENSOR in config:
         sens = await sensor.new_sensor(config[CONF_LIGHT_SENSOR])

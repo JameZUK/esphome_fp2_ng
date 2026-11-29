@@ -175,9 +175,12 @@ Then document the SubID in [protocol.md](protocol.md) and the change in
 The da218B accelerometer (0x27) and the OPT3001 (0x44) share the I2C bus on
 GPIO32/33. One FreeRTOS task (`accel_task_`) reads both, with a 5 ms
 `vTaskDelay` between them, and reads the OPT3001 every 10th cycle (about
-1 s). On `ESP_ERR_INVALID_STATE` or `ESP_ERR_TIMEOUT` it resets the bus with
-`i2c_master_bus_reset()`. Lux is cached under a mutex and published from the
-main loop.
+1 s). When `pause_lux_on_led` is enabled (the default), OPT3001 reads pause
+while GPIO14, GPIO26 or GPIO27 is active and for 1800 ms afterwards, while
+accelerometer reads continue unaffected. On `ESP_ERR_INVALID_STATE` or
+`ESP_ERR_TIMEOUT` it resets the bus with `i2c_master_bus_reset()`. Lux is
+cached under a mutex and published from the main loop once a valid sample has
+been read.
 
 The ESP-IDF 5.5+ `i2c_master` API gives each device its own
 `i2c_master_dev_handle_t` on a shared `i2c_master_bus_handle_t`. Use
@@ -234,7 +237,6 @@ Behaviour that needs a device test first is listed in
 - **Fall modes:** apply FW2's 5 m row offset to zones, blind zone and card.
 - **Sleep Monitoring:** re-test without `emulate_stock`; flip 0x0171 if it
   proves inverted.
-- **Light sensor:** pause lux sampling while the status LED is lit.
 - **Accelerometer:** `calculate_calibration()` is never called; the factory
   corrections from `fctry` are used instead.
 - **Radar reset:** the 0x0124 soft reset could replace the GPIO reset.

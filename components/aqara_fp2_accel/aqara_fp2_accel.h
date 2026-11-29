@@ -2,6 +2,7 @@
 
 #include "esphome/components/sensor/sensor.h"
 #include "esphome/core/component.h"
+#include "lux_led_gate.h"
 #include <cstdint>
 #include <array>
 #include <freertos/FreeRTOS.h>
@@ -78,8 +79,10 @@ class AqaraFP2Accel : public Component {
 
   // Light sensor
   float get_lux() const;
+  bool has_lux() const;
   void set_light_sensor(sensor::Sensor *sensor) { light_sensor_ = sensor; }
   void set_i2c_errors_sensor(sensor::Sensor *sensor) { i2c_errors_sensor_ = sensor; }
+  void set_pause_lux_on_led(bool pause) { pause_lux_on_led_ = pause; }
 
   // Task configuration
   void set_update_interval(uint32_t interval_ms) { update_interval_ms_ = interval_ms; }
@@ -98,6 +101,8 @@ class AqaraFP2Accel : public Component {
   bool opt3001_read_lux_(float *lux);
   bool opt3001_write_reg_(uint8_t reg, uint16_t value);
   bool opt3001_read_reg_(uint8_t reg, uint16_t *value);
+  bool is_any_led_on_() const;
+  bool update_lux_led_gate_();
 
   // Data processing
   void read_process_accel();
@@ -145,7 +150,11 @@ class AqaraFP2Accel : public Component {
   i2c_master_dev_handle_t opt3001_handle_{nullptr};
   bool opt3001_initialized_{false};
   float lux_value_{0.0f};
+  bool lux_valid_{false};
   uint8_t opt3001_read_counter_{0};
+  bool pause_lux_on_led_{true};
+  LuxLedGate lux_led_gate_{};
+  bool lux_paused_logged_{false};
 
   // I2C error counters, written by the accel task and reported from loop().
   // *_errors_ count failed transfers, including ones the retry recovered;

@@ -145,8 +145,10 @@ and EN. See [install.md](install.md).
 - **LED cross-talk.** The sensor and the LED share the front window, so a lit
   LED raises the reading, most of all in a dark room. Stock pauses lux
   sampling while the LED is on (led.c callback `0x400de620` → `0x400e80c0`
-  clears the sampling flag). The component doesn't yet (OPEN). For clean
-  readings, turn the `Status LED` off.
+  clears the sampling flag). By default (`pause_lux_on_led: true`), the
+  component pauses OPT3001 reads whenever GPIO14, GPIO26 or GPIO27 is active
+  (plain GPIO or LEDC PWM) and waits 1.8 s after all three are off so a full
+  800 ms conversion finishes without LED light.
 
 ## RGB LED, I2C bus and power
 

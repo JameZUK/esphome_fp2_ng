@@ -153,8 +153,9 @@ All CONFIRMED:
 - **Init** (`FUN_400e8d24`): config `0xC610` (auto-range, 100 ms,
   continuous). The component uses `0xCE10` (800 ms, continuous).
 - **LED interlock** (CONFIRMED): `led.c` callback `FUN_400de620` →
-  `FUN_400e80c0` stops lux sampling while the status LED is lit. The
-  component doesn't, so a lit status LED raises the reading.
+  `FUN_400e80c0` stops lux sampling while the status LED is lit. The component
+  matches this by default (`pause_lux_on_led: true`), checking GPIO14, GPIO26
+  and GPIO27 in hardware and holding off for 1.8 s after they turn off.
 - **Per-sample processing** (`FUN_400e8238`, CONFIRMED, all in whole lux):
 
 ```
@@ -441,7 +442,6 @@ fallback and the component's repair tool are in [radar-ota.md](radar-ota.md).
 | Radar OTA trigger | CONFIRMED in stock | The component sends 0x0127 once and pulses no reset before waiting for `C` |
 | Radar OTA speed and erase | OPEN | The component takes about 720 ms per block against well under 50 ms for stock; the radar's receiver and erase routine are not located |
 | `emulate_stock` | OPEN | Stock sends a startup burst too; re-test Sleep Monitoring without the option |
-| Lux and LED | CONFIRMED in stock | Stock pauses lux sampling while the LED is lit; the component doesn't |
 | 0x0163 and silent presence | LIKELY | 0x0163's sensitivity override is the suspected cause of presence going quiet with all report-enables on; the component keeps it FALSE |
 | Report-enable gating in FW2/FW3 | OPEN | Traced in FW1 only |
 | Work mode 5 | LIKELY | Ceiling-mount variant of FW1 |

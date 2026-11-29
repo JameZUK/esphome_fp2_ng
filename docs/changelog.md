@@ -45,6 +45,17 @@ Compared with upstream it:
 - **`examples/fp2-migrated.yaml`**: the config the migrated unit is adopted
   with (no `partitions:`; it keeps the stock table).
 
+**Fixed**
+
+- **OPT3001 light sensor pauses while onboard LEDs are lit**
+  (`aqara_fp2_accel`, `pause_lux_on_led`, default `true`). Inspects the ESP32
+  GPIO and LEDC hardware state for GPIO14, GPIO26 and GPIO27 directly (plain
+  GPIO or LEDC PWM, without requiring `esp_driver_ledc`) and holds off lux
+  reads for 1.8 s after all three LEDs turn off so a clean 800 ms OPT3001
+  conversion completes and `status_led` blinks cannot leak through. Also skips
+  publishing a placeholder `0.0 lx` at boot before the first clean sample is
+  read. Accelerometer sampling is unaffected.
+
 ## 2026-11-29
 
 Releases v2.1.0, v2.1.1, v2.1.2 and v2.1.3.
