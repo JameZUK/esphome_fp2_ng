@@ -1,0 +1,150 @@
+# ESPHome config for an FP2 migrated over the air with fp2-migrate
+# (docs/ota-migration.md). The migration bootstrap points the ESPHome Device
+# Builder here: "Adopt" makes a config that pulls in this file as a package
+# and adds your Wi-Fi secrets and a new API encryption key.
+#
+# Differences from example_config.yaml:
+# - No partitions: line. A migrated unit keeps the stock Aqara partition table
+#   (apps at 0x20000 and 0x220000, fctry and mcu_ota where the component looks
+#   for them). App OTA never writes the table and the firmware reads the one in
+#   flash, so the build's table doesn't matter. Don't serial-flash a migrated
+#   unit with a factory image from this config: that would write ESPHome's
+#   default table, which has no fctry or mcu_ota entries.
+# - No zones yet: draw them in the card's map editor once the sensor is in place.
+
+substitutions:
+  name: fp2-migrated
+  friendly_name: FP2
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  name_add_mac_suffix: true
+
+esp32:
+  board: esp32-solo1
+  flash_size: 16MB
+  framework:
+    type: esp-idf
+    sdkconfig_options:
+      CONFIG_FREERTOS_UNICORE: "y"
+      CONFIG_ESP_SYSTEM_SINGLE_CORE_MODE: "y"
+    advanced:
+      ignore_efuse_mac_crc: true
+      ignore_efuse_custom_mac: true
+
+wifi:
+  ap:
+    ssid: "${name} fallback"
+
+captive_portal:
+
+api:
+  # The card reads the map with get_map_config and saves edits with
+  # set_map_config (docs/dashboard.md).
+  actions:
+    - action: get_map_config
+      supports_response: only
+      then:
+        - api.respond:
+            data: !lambda |-
+              id(fp2).json_get_map_data(root);
+    - action: set_map_config
+      supports_response: only
+      variables:
+        config: string
+      then:
+        - api.respond:
+            data: !lambda |-
+              id(fp2).json_set_map_data(config, root);
+
+ota:
+  - platform: esphome
+
+logger:
+
+uart:
+  id: uart_bus
+  tx_pin: GPIO19
+  rx_pin: GPIO18
+  baud_rate: 890000
+  rx_buffer_size: 2048
+
+external_components:
+  - source: github://JameZUK/esphome_fp2_ng@v2.2.0
+    components: [aqara_fp2, aqara_fp2_accel]
+
+aqara_fp2_accel:
+  id: fp2_accel
+  light_sensor:
+    name: "Ambient Light"
+
+aqara_fp2:
+  id: fp2
+  accel: fp2_accel
+  uart_id: uart_bus
+  radar_reset_pin: GPIO13
+  mounting_position: wall          # wall | left_corner | right_corner
+
+  global_zone:
+    presence_sensitivity: medium
+    presence:
+      name: "Global Presence"
+    motion:
+      name: "Global Motion"
+
+  # Live map and modes
+  target_tracking:
+    name: "Targets"
+  location_report_switch:
+    name: "Report Targets"
+  people_count:
+    name: "Total People"
+  operating_mode:
+    name: "Operating Mode"
+  walking_distance:
+    name: "Walking Distance"
+  fall_detection:
+    name: "Fall Detected"
+
+  # Room setup (Configuration category in Home Assistant)
+  calibrate_edge:
+    name: "Calibrate Room Boundaries"
+  calibrate_interference:
+    name: "Calibrate Interference"
+  clear_edge:
+    name: "Clear Room Boundaries"
+  clear_interference:
+    name: "Clear Interference"
+  delete_false_targets:
+    name: "Delete False Targets"
+
+  # Diagnostics
+  radar_state:
+    name: "Radar State"
+  radar_software_version:
+    name: "Radar Version"
+  radar_temperature:
+    name: "Radar Temperature"
+  orientation_sensor:
+    name: "Sensor Orientation"
+  reset_radar:
+    name: "Reset Radar"
+  reboot_sensor:
+    name: "Reboot Sensor"
+
+  # Radar firmware updates: add radar_firmware_update (docs/radar-ota.md#update-entity).
+
+binary_sensor:
+  - platform: gpio
+    pin:
+      number: GPIO36
+      inverted: true
+    name: "Device Button"
+
+light:
+  - platform: status_led
+    name: "Status LED"
+    pin:
+      number: GPIO27
+      inverted: true

@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fp2-migrate"
+dynamic = ["version"]
+description = "Move a stock Aqara FP2 to ESPHome (esphome_fp2_ng) over the air"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = ["cryptography>=41"]
+
+[project.scripts]
+fp2-migrate = "fp2migrate.cli:main"
+
+[tool.setuptools]
+packages = ["fp2migrate"]
+
+[tool.setuptools.dynamic]
+version = {attr = "fp2migrate.__version__"}

@@ -1,0 +1,9 @@
+# QEMU test build: Espressif QEMU emulates OpenCores Ethernet, not Wi-Fi.
+CONFIG_CANARY_QEMU_ETH=y
+CONFIG_ETH_USE_OPENETH=y
+# QEMU runs the guest far slower than silicon while the interrupt watchdog
+# counts host time; under a full-rate TX the OpenETH RX path tripped the 300 ms
+# default. 5 s still catches a real hang.
+CONFIG_ESP_INT_WDT_TIMEOUT_MS=5000
+# The QEMU test's log receiver listens on the host (slirp's 10.0.2.2).
+CONFIG_CANARY_LOG_URL="http://10.0.2.2:18090/log"

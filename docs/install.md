@@ -7,6 +7,10 @@ over Wi-Fi. It also covers recovering a bricked unit and going back to stock.
 You need a 3.3 V USB-serial adapter (CP2102, FT232 or similar), a soldering
 iron, thin wire, `esptool` (`pip install esptool`) and ESPHome 2025.12 or newer.
 
+To avoid opening the case, a stock unit can be migrated over the air instead
+([ota-migration.md](ota-migration.md)). This page still covers recovery and
+going back to stock, which need serial.
+
 > **Read this first.**
 > - Back up the stock flash before you write anything (step 1).
 > - Never run `esptool erase_flash` (step 6 explains why).

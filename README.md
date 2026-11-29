@@ -62,6 +62,12 @@ Forked from [hansihe/esphome_fp2](https://github.com/hansihe/esphome_fp2).
 
 ## Quick start
 
+> **No soldering?** A stock FP2 can move to ESPHome over the air with
+> `fp2-migrate` (Linux, a Wi-Fi adapter with hotspot mode; **lightly
+> tested**): it backs up the whole flash, then installs ESPHome for you to
+> adopt. See [docs/ota-migration.md](docs/ota-migration.md); then continue
+> at step 4.
+
 1. **Back up the stock flash** over serial, twice, and compare the copies.
    Keep the backup private. See [docs/install.md](docs/install.md).
 2. **Flash ESPHome** over serial with the bundled 16 MB partition table.
@@ -88,6 +94,7 @@ Something wrong? See [docs/troubleshooting.md](docs/troubleshooting.md).
 | File | Contents |
 |------|----------|
 | [docs/install.md](docs/install.md) | Back up, flash, partition table, first config, card install, recovery |
+| [docs/ota-migration.md](docs/ota-migration.md) | Stock to ESPHome over the air with `fp2-migrate`, no case opening |
 | [docs/configuration.md](docs/configuration.md) | Every YAML option and entity, zones and grids, mounting, modes, sleep setup |
 | [docs/dashboard.md](docs/dashboard.md) | The Lovelace card, the map editor, an example dashboard, the map API |
 | [docs/factory-data.md](docs/factory-data.md) | The `fctry` partition: check it and restore it from your backup |
@@ -112,7 +119,8 @@ are described in [scripts/README.md](scripts/README.md).
 ## Requirements
 
 - An Aqara FP2, a 3.3 V USB-serial adapter and a soldering iron, for the
-  one-off serial flash.
+  one-off serial flash; or, for the over-the-air migration, Linux with
+  NetworkManager and a Wi-Fi adapter that can run a hotspot.
 - ESPHome 2025.12 or newer with the ESP-IDF framework (tested with 2025.12.4
   and 2026.11.1). Changing the partition table over Wi-Fi needs 2026.11 or
   newer.

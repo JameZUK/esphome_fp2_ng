@@ -1,0 +1,192 @@
+"""The tool's servers on the migration hotspot.
+
+- A fake Aqara dispatcher on TCP 5050. After pairing, a stock unit connects
+  to `country_domain`:5050 and sends one CoAP GET with an encrypted
+  Uri-Query and no payload. On this link the unit decrypts incoming payloads
+  with the firmware-wide key and routes CON requests by path alone, so a push
+  to the OTA path installs an app image. Don't answer the unit's request: a
+  reply redirects it to a broker.
+- An HTTP server on 8080 that serves the offered image (the stock updater
+  uses plain HTTP, no certificate) and takes the backup canary's log.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import secrets
+import socket
+import socketserver
+import struct
+import threading
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs
+
+from . import coap
+from .crypto import decrypt, encrypt
+from .keys import SharedKeys
+
+_LOG = logging.getLogger(__name__)
+OTA_PATH = "/v1.0/lumi/dev/ota/upgrade/firmware"
+DISPATCH_PORT = 5050
+HTTP_PORT = 8080
+MAX_APP = 0x200000
+
+
+@dataclass
+class Offer:
+    data: bytes
+    name: str
+    version: str = "9.9.9"
+    md5: str = field(init=False)
+    size: int = field(init=False)
+
+    def __post_init__(self) -> None:
+        if self.data[:1] != b"\xe9" or len(self.data) > MAX_APP:
+            raise ValueError(f"{self.name} isn't an ESP32 app image of at most 2 MB")
+        self.md5 = hashlib.md5(self.data).hexdigest()
+        self.size = len(self.data)
+
+
+def push_body(url: str, offer: Offer) -> dict:
+    return {"sDev": [{"firmware": [{
+        "firmwareType": "main", "filePath": url, "firmwareVersion": offer.version,
+        "fileSize": offer.size, "firmwareMd5": offer.md5,
+    }]}]}
+
+
+def push_frame(keys: SharedKeys, url: str, offer: Offer) -> bytes:
+    body = json.dumps(push_body(url, offer), separators=(",", ":")).encode()
+    msg = coap.Message(coap.CON, coap.POST, secrets.randbits(16), secrets.token_bytes(8),
+                       [(coap.URI_PATH, OTA_PATH.encode())], encrypt(keys, body))
+    return coap.frame(msg)
+
+
+def describe_hello(keys: SharedKeys, msg: coap.Message) -> dict:
+    out = {"path": coap.joined_path(msg)}
+    for q in msg.option(coap.URI_QUERY):
+        try:
+            fields = parse_qs(decrypt(keys, q).decode("ascii", "replace").rstrip("\0"))
+            out.update({k: v[0] for k, v in fields.items()})
+        except ValueError as err:
+            out["query_error"] = str(err)
+    return out
+
+
+def read_frame(sock: socket.socket) -> bytes:
+    def exactly(n: int) -> bytes:
+        buf = b""
+        while len(buf) < n:
+            chunk = sock.recv(n - len(buf))
+            if not chunk:
+                raise ConnectionError("closed")
+            buf += chunk
+        return buf
+    (length,) = struct.unpack(">H", exactly(2))
+    if length > coap.MAX_FRAME:
+        raise ValueError(f"frame of {length} bytes")
+    return exactly(length)
+
+
+class Servers:
+    """Dispatcher + HTTP, in background threads, for one run."""
+
+    def __init__(self, keys: SharedKeys, advertise: str, host: str = "0.0.0.0",
+                 dispatch_port: int = DISPATCH_PORT, http_port: int = HTTP_PORT, log_path: Path | None = None):
+        self.keys, self.advertise, self.log_path = keys, advertise, log_path
+        self.offer: Offer | None = None
+        self.unit_ip: str | None = None
+        self.canary_ip: str | None = None
+        self.connected = threading.Event()
+        self.downloaded = threading.Event()
+        self.log_event = threading.Event()
+        self.log_lines: list[str] = []
+        outer = self
+
+        class Dispatch(socketserver.BaseRequestHandler):
+            def handle(self) -> None:
+                sock, peer = self.request, self.client_address[0]
+                sock.settimeout(10)
+                try:
+                    hello = coap.decode(read_frame(sock))
+                    info = describe_hello(outer.keys, hello)
+                    _LOG.info("unit %s connected (mac %s)", peer, info.get("mac", "?"))
+                    outer.unit_ip = peer
+                    offer = outer.offer
+                    if offer is None:
+                        return
+                    url = f"http://{outer.advertise}:{outer.http_port}/fw/{offer.name}"
+                    sock.sendall(push_frame(outer.keys, url, offer))
+                    _LOG.info("pushed %s (%d bytes, md5 %s)", offer.name, offer.size, offer.md5)
+                    outer.connected.set()
+                    sock.settimeout(30)
+                    while True:  # the unit's ACK goes to its broker link; drain until close
+                        read_frame(sock)
+                except (ConnectionError, socket.timeout, TimeoutError, OSError):
+                    pass
+                except ValueError as err:
+                    _LOG.warning("unit %s: %s", peer, err)
+
+        class Http(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                offer = outer.offer
+                if offer is None or self.path != f"/fw/{offer.name}":
+                    self.send_error(404)
+                    return
+                _LOG.info("%s is downloading %s", self.client_address[0], offer.name)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(offer.size))
+                self.end_headers()
+                try:
+                    for i in range(0, offer.size, 16384):
+                        self.wfile.write(offer.data[i:i + 16384])
+                except OSError:
+                    _LOG.warning("%s broke off the download", self.client_address[0])
+                    return
+                _LOG.info("%s finished the download", self.client_address[0])
+                outer.downloaded.set()
+
+            def do_POST(self) -> None:  # noqa: N802
+                if self.path != "/log":
+                    self.send_error(404)
+                    return
+                n = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(min(n, 1 << 20))
+                outer.canary_ip = self.client_address[0]
+                text = body.decode("utf-8", "replace")
+                if outer.log_path:
+                    with open(outer.log_path, "a", encoding="utf-8") as f:
+                        f.write(text if text.endswith("\n") else text + "\n")
+                outer.log_lines.extend(text.splitlines())
+                outer.log_event.set()
+                self.send_response(204)
+                self.end_headers()
+
+            def log_message(self, fmt: str, *args) -> None:
+                _LOG.debug("http: " + fmt, *args)
+
+        socketserver.ThreadingTCPServer.allow_reuse_address = True
+        self._dispatch = socketserver.ThreadingTCPServer((host, dispatch_port), Dispatch)
+        self._dispatch.daemon_threads = True
+        ThreadingHTTPServer.allow_reuse_address = True
+        self._http = ThreadingHTTPServer((host, http_port), Http)
+        self._http.daemon_threads = True
+        self.dispatch_port = self._dispatch.server_address[1]
+        self.http_port = self._http.server_address[1]
+        for srv in (self._dispatch, self._http):
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    def set_offer(self, offer: Offer | None) -> None:
+        self.offer = offer
+        self.connected.clear()
+        self.downloaded.clear()
+        self.unit_ip = None
+
+    def close(self) -> None:
+        for srv in (self._dispatch, self._http):
+            srv.shutdown()
+            srv.server_close()

@@ -1,0 +1,53 @@
+# fp2-migrate's ESPHome bootstrap (docs/ota-migration.md). The stock updater
+# installs it in place of the Aqara app. It holds no secrets:
+# - a setup hotspot (fp2-migrate-setup) whose captive portal takes your Wi-Fi
+#   details; fp2-migrate fills them in for you;
+# - the native API and OTA without a password, so the ESPHome Device Builder
+#   can adopt it (examples/fp2-migrated.yaml) and install your own config,
+#   which then sets an API encryption key and your own OTA settings.
+# It keeps the stock partition table, so it builds with that table.
+
+esphome:
+  name: fp2-migrated
+  friendly_name: FP2 (migrated)
+  name_add_mac_suffix: true
+  project:
+    name: jamezuk.fp2-migrated
+    version: "2.2.0"
+
+esp32:
+  board: esp32-solo1
+  flash_size: 16MB
+  partitions: partitions_fp2_stock.csv
+  framework:
+    type: esp-idf
+    sdkconfig_options:
+      CONFIG_FREERTOS_UNICORE: "y"
+      CONFIG_ESP_SYSTEM_SINGLE_CORE_MODE: "y"
+    advanced:
+      ignore_efuse_mac_crc: true
+      ignore_efuse_custom_mac: true
+
+logger:
+
+wifi:
+  ap:
+    ssid: "fp2-migrate-setup"
+
+captive_portal:
+
+api:
+
+ota:
+  - platform: esphome
+
+dashboard_import:
+  package_import_url: github://JameZUK/esphome_fp2_ng/examples/fp2-migrated.yaml@v2.2.0
+  import_full_config: false
+
+light:
+  - platform: status_led
+    name: "Status LED"
+    pin:
+      number: GPIO27
+      inverted: true

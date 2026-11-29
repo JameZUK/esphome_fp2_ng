@@ -28,6 +28,23 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
+## Unreleased
+
+**Added**
+
+- **Over-the-air migration from stock: `fp2-migrate`** (`tools/fp2-migrate`,
+  [ota-migration.md](ota-migration.md)). **Lightly tested.** A Linux tool
+  that moves a stock FP2 to ESPHome without opening the case. It pairs the
+  unit to its own hotspot, backs up the whole flash with a canary firmware
+  that points the boot back at stock first, then installs an ESPHome
+  bootstrap and gives it your Wi-Fi. You adopt the unit in the ESPHome
+  Device Builder. Aqara's pairing key is read from a stock app image (by
+  default Aqara's public copy of 1.3.6); the tool ships only its hash. The
+  method was proven on a unit with stock app 1.3.3; the packaged tool's own
+  live run is still to come.
+- **`examples/fp2-migrated.yaml`**: the config the migrated unit is adopted
+  with (no `partitions:`; it keeps the stock table).
+
 ## 2026-11-29
 
 Releases v2.1.0, v2.1.1, v2.1.2 and v2.1.3.

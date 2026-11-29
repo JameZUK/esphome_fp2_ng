@@ -1,0 +1,15 @@
+menu "FP2 backup canary"
+
+config CANARY_LOG_URL
+    string "URL the canary posts its log to (fp2-migrate's hotspot address)"
+    default "http://10.42.0.1:8080/log"
+
+config CANARY_QEMU_ETH
+    bool "QEMU test build: OpenCores Ethernet instead of Wi-Fi"
+    default n
+
+config CANARY_AUTO_REBOOT_MIN
+    int "Reboot into stock after this many idle minutes"
+    default 30
+
+endmenu
