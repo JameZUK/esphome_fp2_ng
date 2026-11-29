@@ -769,7 +769,6 @@ void FP2Component::check_initialization_() {
                      (uint8_t)(left_right_reverse_ ? 1 : 0));
     enqueue_command_(OpCode::WRITE, AttrId::PRESENCE_DETECT_SENSITIVITY, global_presence_sensitivity_);
     enqueue_command_(OpCode::WRITE, AttrId::CLOSING_SETTING, (uint8_t) 1);
-    enqueue_command_(OpCode::WRITE, AttrId::ZONE_CLOSE_AWAY_ENABLE, (uint16_t) 0x0001);
     enqueue_command_(OpCode::WRITE, AttrId::FALL_SENSITIVITY, fall_detection_sensitivity_);
     // Report-enable BOOLs. In FW1 (write handlers FUN_0002496c/23210/23e68/
     // 190bc, per-frame loop FUN_00007f00) each one switches ON extra reports;
@@ -922,11 +921,16 @@ void FP2Component::check_initialization_() {
 
     enqueue_command_blob2_(AttrId::ZONE_ACTIVATION_LIST, activations);
 
+    // 0x0153 = 0 per zone turns off the radar's approach/away events (0x0115
+    // codes 0x10 and 0x20). FW1 FUN_0000f2c0 / FW2 FUN_00009048 send them when
+    // a target enters or leaves an area around the zone: the zone plus a
+    // margin of 2 x cfg+0xa4 cells (about 2 m by default), built by
+    // FUN_0000fefc. So they fire outside the zone and say nothing about
+    // occupancy. The handler (FW1 FUN_00022e70) stores value == 0 in
+    // cfg+0xb01+id and saves only on a change; new zones start with the
+    // events on.
     for (const auto &zone : zones_) {
-        // Close/Away Enable default?
-        // Trace: 0x0153 Zone Close Away Enable.
-        // We can enable it by default for now or add config options later.
-        enqueue_command_(OpCode::WRITE, AttrId::ZONE_CLOSE_AWAY_ENABLE, (uint16_t)((zone->id << 8) | 1));
+        enqueue_command_(OpCode::WRITE, AttrId::ZONE_CLOSE_AWAY_ENABLE, (uint16_t)(zone->id << 8));
     }
 
 
@@ -1473,21 +1477,25 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
 
             // FW1 (FUN_0000f2c0) sends these codes from a .data table at
             // 0x08028b28, decoded from the TI LZSS init image; the same on
-            // builds 99 and 100 (docs/protocol.md). Entering sends 0x01,
-            // zone presence 1, then 0x04; the last person leaving sends
-            // 0x02, zone presence 0, then 0x08. The old "even = active" rule
-            // turned motion (and presence) back on at 0x08, after the zone
-            // emptied, and off at 0x01.
+            // builds 99 and 100 (docs/protocol.md). FW2 FUN_00009048 is the
+            // same code. Entering sends 0x01, zone presence 1, then 0x04;
+            // the last person leaving sends 0x02, zone presence 0, then
+            // 0x08. 0x10 / 0x20 (approach / move away) fire for targets in a
+            // margin around the zone, outside it, so they change nothing;
+            // the component turns them off with 0x0153 = 0.
             bool known = true, active = false;
             switch (state) {
               case 0x01:  // someone entered
               case 0x04:  // zone occupied
-              case 0x10:  // a target approaching (0x0153)
-              case 0x20:  // a target moving away (0x0153)
                 active = true;
                 break;
               case 0x02:  // last person leaving
               case 0x08:  // zone empty
+                break;
+              case 0x10:  // a target came near the zone (may be outside it)
+              case 0x20:  // a target moved away from it
+                known = false;
+                ESP_LOGD(TAG, "Zone %u: approach/away event 0x%02X, ignored", zone_id, state);
                 break;
               default:
                 known = false;
@@ -2692,6 +2700,9 @@ void FP2Component::send_zone_(FP2Zone *zone) {
     enqueue_command_blob2_(AttrId::ZONE_MAP, payload);
     uint16_t sens_val = (zone->id << 8) | (zone->sensitivity & 0xFF);
     enqueue_command_(OpCode::WRITE, AttrId::ZONE_SENSITIVITY, sens_val);
+    // A zone that was empty comes back with approach/away events on
+    // (FW1 FUN_0000ca10 clears cfg+0xb01+id); turn them off again.
+    enqueue_command_(OpCode::WRITE, AttrId::ZONE_CLOSE_AWAY_ENABLE, (uint16_t)(zone->id << 8));
   }
   zone->publish_map(grid_to_hex_card_format(zone->grid));
 }
