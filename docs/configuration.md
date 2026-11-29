@@ -86,8 +86,10 @@ The full block is in [install.md](install.md#5-write-a-first-config).
 
 Options marked "not sent" are written to the radar only when set; zero counts
 as unset. `aqara_fp2_accel` takes `update_interval` (default `100ms`, the
-accelerometer sample period) and the `light_sensor` and `i2c_errors`
-entities.
+accelerometer sample period), `accel_stream_port` (default `0`, off; a
+read-only TCP port that streams raw CSV `ms,x,y,z` at 100 Hz while a client
+is connected), and the `light_sensor`, `i2c_errors`, `vibration_sensor`,
+`tilt_angle_sensor`, `accel_x`, `accel_y` and `accel_z` entities.
 
 ## Entities
 
@@ -110,7 +112,19 @@ entities can have any names.
 | `operating_mode` | select | 0x0116 | Zone Detection, Fall Detection, Sleep Monitoring, Fall + Positioning | Operating Mode |
 | `aqara_fp2_accel.light_sensor` | sensor (lx) | OPT3001 | Ambient light, read about once a second, published on a change over 5% | Ambient Light |
 | `aqara_fp2_accel.i2c_errors` | sensor (diagnostic) | I2C bus | Failed I2C transfers since boot, accelerometer and light sensor together, including ones the retry recovered. Updated at most once a minute ([troubleshooting](troubleshooting.md#i2c-bus-is-still-busy-in-the-log)) | I2C Errors |
+| `aqara_fp2_accel.vibration_sensor` | binary_sensor (vibration) | da218B | On while the accelerometer sees vibration, published on change | — |
+| `aqara_fp2_accel.tilt_angle_sensor` | sensor (°) | da218B | Mounting tilt angle (0° vertical, 90° horizontal), published on a change of 1° or more | — |
+| `aqara_fp2_accel.accel_x`, `accel_y`, `accel_z` | sensor (g) | da218B | Factory-calibrated 3-axis acceleration (~1024 LSB/g), published at most once a second or after 150 ms on a change over 0.03 g | — |
 | `orientation_sensor` | text_sensor (diagnostic) | accelerometer | `UP`, `SIDE`, `DOWN` and tilted variants, as reported to the radar (0x0143) | Sensor Orientation |
+
+`accel_stream_port` opens a read-only, non-blocking TCP server (up to two
+clients) on the given port. It has no authentication and stays closed unless a
+port is set. While no client is connected, sampling stays at `update_interval`
+with no extra load. While at least one client is connected, `accel_task_`
+samples the da218B at 100 Hz, batches five raw `ms,x,y,z` CSV lines per send,
+decimates 10:1 into the normal orientation and vibration filter, and keeps
+OPT3001 reads at about 1 s. Slow clients are dropped rather than blocking the
+task.
 
 Light uses the unit's factory calibration when `fctry` is intact
 ([factory-data.md](factory-data.md)). The status LED shares the sensor's

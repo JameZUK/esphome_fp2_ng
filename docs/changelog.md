@@ -32,6 +32,12 @@ Compared with upstream it:
 
 **Added**
 
+- **Accelerometer entities and optional 100 Hz CSV stream** on
+  `aqara_fp2_accel` ([configuration.md](configuration.md#presence-people-and-tracking)):
+  `vibration_sensor`, `tilt_angle_sensor`, calibrated `accel_x` / `accel_y` /
+  `accel_z` (in g), and an opt-in read-only `accel_stream_port` TCP server
+  that switches the accelerometer task to 100 Hz while clients are connected
+  and returns to `update_interval` when idle.
 - **Over-the-air migration from stock: `fp2-migrate`** (`tools/fp2-migrate`,
   [ota-migration.md](ota-migration.md)). **Lightly tested.** A Linux tool
   that moves a stock FP2 to ESPHome without opening the case. It pairs the

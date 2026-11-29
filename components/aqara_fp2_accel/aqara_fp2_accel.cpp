@@ -1,8 +1,14 @@
+#include <cerrno>
 #include <cinttypes>
+#include <cstdio>
+#include <cstring>
 #include "aqara_fp2_accel.h"
 #include "esphome/core/log.h"
 #include "esphome/core/hal.h"
 #include <cmath>
+#include <fcntl.h>
+#include <esp_netif.h>
+#include <lwip/sockets.h>
 #include <nvs_flash.h>
 #include <nvs.h>
 
@@ -289,12 +295,12 @@ void AqaraFP2Accel::setup() {
     return;
   }
 
-  // Create FreeRTOS task for I2C operations
+  // Create FreeRTOS task for I2C operations (priority 1, never above Wi-Fi/lwIP/OTA)
   task_running_ = true;
   BaseType_t result = xTaskCreate(
     accel_task_,           // Task function
     "accel_task",          // Task name
-    4096,                  // Stack size
+    5120,                  // Stack size
     this,                  // Parameter (this pointer)
     1,                     // Priority
     &task_handle_          // Task handle
@@ -353,6 +359,79 @@ void AqaraFP2Accel::loop() {
       light_sensor_->publish_state(lux);
     }
   }
+
+  // Publish vibration state on change
+  if (vibration_sensor_ != nullptr) {
+    bool vib = is_vibrating();
+    if (!vibration_sensor_->has_state() || vibration_sensor_->state != vib) {
+      vibration_sensor_->publish_state(vib);
+    }
+  }
+
+  // Publish tilt angle on change >= 1 degree
+  if (tilt_angle_sensor_ != nullptr) {
+    int angle = 0;
+    bool valid = false;
+    if (mutex_ != nullptr) {
+      xSemaphoreTake(mutex_, portMAX_DELAY);
+      angle = output_angle_z_;
+      valid = tilt_valid_;
+      xSemaphoreGive(mutex_);
+    }
+    if (valid) {
+      float last = tilt_angle_sensor_->get_raw_state();
+      if (std::isnan(last) || std::abs(static_cast<float>(angle) - last) >= 1.0f) {
+        tilt_angle_sensor_->publish_state(static_cast<float>(angle));
+      }
+    }
+  }
+
+  // Publish calibrated 3-axis acceleration (in g, ~1024 LSB/g) at most once per
+  // second, or sooner on >0.03 g delta (floored at 150 ms to avoid HA spam).
+  if (accel_x_sensor_ != nullptr || accel_y_sensor_ != nullptr || accel_z_sensor_ != nullptr) {
+    int16_t ax = 0, ay = 0, az = 0;
+    bool valid = false;
+    if (mutex_ != nullptr) {
+      xSemaphoreTake(mutex_, portMAX_DELAY);
+      ax = latest_acc_x_;
+      ay = latest_acc_y_;
+      az = latest_acc_z_;
+      valid = latest_acc_valid_;
+      xSemaphoreGive(mutex_);
+    }
+    if (valid) {
+      const float gx = static_cast<float>(ax) / 1024.0f;
+      const float gy = static_cast<float>(ay) / 1024.0f;
+      const float gz = static_cast<float>(az) / 1024.0f;
+      auto needs_initial = [](sensor::Sensor *s) {
+        return s != nullptr && std::isnan(s->get_raw_state());
+      };
+      auto delta_over = [](sensor::Sensor *s, float v, float thresh) {
+        if (s == nullptr) return false;
+        float last = s->get_raw_state();
+        return std::isnan(last) || std::abs(v - last) > thresh;
+      };
+      const bool initial = needs_initial(accel_x_sensor_) || needs_initial(accel_y_sensor_) ||
+                           needs_initial(accel_z_sensor_);
+      const bool big_delta = delta_over(accel_x_sensor_, gx, 0.03f) ||
+                             delta_over(accel_y_sensor_, gy, 0.03f) ||
+                             delta_over(accel_z_sensor_, gz, 0.03f);
+      const uint32_t elapsed = now - last_accel_publish_ms_;
+      if (initial || (big_delta && elapsed >= 150) || elapsed >= 1000) {
+        last_accel_publish_ms_ = now;
+        auto pub_if = [](sensor::Sensor *s, float v) {
+          if (s == nullptr) return;
+          float last = s->get_raw_state();
+          if (std::isnan(last) || std::abs(v - last) >= 0.005f) {
+            s->publish_state(v);
+          }
+        };
+        pub_if(accel_x_sensor_, gx);
+        pub_if(accel_y_sensor_, gy);
+        pub_if(accel_z_sensor_, gz);
+      }
+    }
+  }
 }
 
 void AqaraFP2Accel::accel_task_(void *param) {
@@ -360,21 +439,191 @@ void AqaraFP2Accel::accel_task_(void *param) {
   accel->task_loop_();
 }
 
+bool AqaraFP2Accel::stream_has_clients_() const {
+  for (size_t i = 0; i < ACCEL_STREAM_MAX_CLIENTS; i++) {
+    if (stream_client_fds_[i] >= 0) return true;
+  }
+  return false;
+}
+
+void AqaraFP2Accel::stream_close_client_(size_t idx) {
+  if (idx < ACCEL_STREAM_MAX_CLIENTS && stream_client_fds_[idx] >= 0) {
+    lwip_close(stream_client_fds_[idx]);
+    stream_client_fds_[idx] = -1;
+  }
+}
+
+void AqaraFP2Accel::stream_poll_() {
+  if (accel_stream_port_ == 0) return;
+  const uint32_t now = millis();
+  if (stream_last_poll_ms_ != 0 && (now - stream_last_poll_ms_) < 100) {
+    return;
+  }
+  stream_last_poll_ms_ = now == 0 ? 1 : now;
+
+  // Lazily open listen socket only after lwIP netif is initialized so we never
+  // trip lwIP's tcpip_thread mutex assertion during early BUS-priority boot.
+  if (stream_listen_fd_ < 0) {
+    if (esp_netif_next_unsafe(nullptr) == nullptr) {
+      return;
+    }
+    if (stream_netif_ready_ms_ == 0) {
+      stream_netif_ready_ms_ = now == 0 ? 1 : now;
+      return;
+    }
+    if ((now - stream_netif_ready_ms_) < 2000) {
+      return;
+    }
+    if (stream_last_bind_ms_ != 0 && (now - stream_last_bind_ms_) < 10000) {
+      return;
+    }
+    stream_last_bind_ms_ = now == 0 ? 1 : now;
+
+    int fd = lwip_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (fd < 0) {
+      ESP_LOGW(TAG, "Accel stream: socket() failed (errno=%d)", errno);
+      return;
+    }
+    int yes = 1;
+    lwip_setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    int flags = lwip_fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) {
+      lwip_fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    }
+    struct sockaddr_in addr = {};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_port = htons(accel_stream_port_);
+    if (lwip_bind(fd, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)) < 0 ||
+        lwip_listen(fd, ACCEL_STREAM_MAX_CLIENTS) < 0) {
+      ESP_LOGW(TAG, "Accel stream: bind/listen(%u) failed (errno=%d)",
+               (unsigned) accel_stream_port_, errno);
+      lwip_close(fd);
+      return;
+    }
+    stream_listen_fd_ = fd;
+    ESP_LOGI(TAG, "Accel stream: listening on TCP port %u (max %u clients)",
+             (unsigned) accel_stream_port_, (unsigned) ACCEL_STREAM_MAX_CLIENTS);
+  }
+
+  const bool had_clients = stream_has_clients_();
+
+  // Reap disconnected clients and discard any inbound bytes (read-only stream).
+  char discard[32];
+  for (size_t i = 0; i < ACCEL_STREAM_MAX_CLIENTS; i++) {
+    int cfd = stream_client_fds_[i];
+    if (cfd < 0) continue;
+    ssize_t r = lwip_recv(cfd, discard, sizeof(discard), MSG_DONTWAIT);
+    if (r == 0 || (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
+      ESP_LOGD(TAG, "Accel stream: client %u disconnected", (unsigned) i);
+      stream_close_client_(i);
+    }
+  }
+
+  // Non-blocking accept of new clients.
+  while (true) {
+    struct sockaddr_in caddr = {};
+    socklen_t clen = sizeof(caddr);
+    int cfd = lwip_accept(stream_listen_fd_, reinterpret_cast<struct sockaddr *>(&caddr), &clen);
+    if (cfd < 0) break;
+
+    int flags = lwip_fcntl(cfd, F_GETFL, 0);
+    if (flags >= 0) {
+      lwip_fcntl(cfd, F_SETFL, flags | O_NONBLOCK);
+    }
+    int nodelay = 1;
+    lwip_setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+
+    bool placed = false;
+    for (size_t i = 0; i < ACCEL_STREAM_MAX_CLIENTS; i++) {
+      if (stream_client_fds_[i] < 0) {
+        stream_client_fds_[i] = cfd;
+        placed = true;
+        ESP_LOGI(TAG, "Accel stream: client %u connected (switching to 100 Hz)", (unsigned) i);
+        break;
+      }
+    }
+    if (!placed) {
+      lwip_close(cfd);
+    }
+  }
+
+  if (had_clients && !stream_has_clients_()) {
+    stream_batch_len_ = 0;
+    stream_batch_count_ = 0;
+    stream_decimate_ = 0;
+    ESP_LOGI(TAG, "Accel stream: all clients disconnected (returning to %" PRIu32 " ms interval)",
+             update_interval_ms_);
+  }
+}
+
+void AqaraFP2Accel::stream_append_sample_(uint32_t ts_ms, int16_t x, int16_t y, int16_t z) {
+  int rem = static_cast<int>(sizeof(stream_batch_buf_) - stream_batch_len_);
+  if (rem > 1) {
+    int n = snprintf(stream_batch_buf_ + stream_batch_len_, rem, "%" PRIu32 ",%d,%d,%d\n",
+                     ts_ms, (int) x, (int) y, (int) z);
+    if (n > 0 && n < rem) {
+      stream_batch_len_ += static_cast<size_t>(n);
+    }
+  }
+  stream_batch_count_++;
+  if (stream_batch_count_ >= ACCEL_STREAM_BATCH_SIZE) {
+    stream_flush_batch_();
+  }
+}
+
+void AqaraFP2Accel::stream_flush_batch_() {
+  if (stream_batch_len_ > 0) {
+    for (size_t i = 0; i < ACCEL_STREAM_MAX_CLIENTS; i++) {
+      int cfd = stream_client_fds_[i];
+      if (cfd < 0) continue;
+      ssize_t sent = lwip_send(cfd, stream_batch_buf_, stream_batch_len_, MSG_DONTWAIT);
+      if (sent != static_cast<ssize_t>(stream_batch_len_)) {
+        // Backpressure or error: drop client immediately, never block.
+        ESP_LOGD(TAG, "Accel stream: dropping slow/closed client %u (sent=%d errno=%d)",
+                 (unsigned) i, (int) sent, errno);
+        stream_close_client_(i);
+      }
+    }
+  }
+  stream_batch_len_ = 0;
+  stream_batch_count_ = 0;
+}
+
 void AqaraFP2Accel::task_loop_() {
   ESP_LOGI(TAG, "Accelerometer task started (interval: %" PRIu32 " ms)", update_interval_ms_);
+  last_opt3001_read_ms_ = millis();
 
   while (task_running_) {
-    // Read and process accelerometer data
-    read_process_accel();
+    if (accel_stream_port_ != 0) {
+      stream_poll_();
+    }
+    const bool streaming = (accel_stream_port_ != 0) && stream_has_clients_();
 
-    // Yield between I2C devices to let the bus settle on single-core ESP32
-    vTaskDelay(pdMS_TO_TICKS(5));
+    // Read accelerometer XYZ in a single I2C transaction
+    int16_t x = 0, y = 0, z = 0;
+    if (i2c_read_accel_xyz(&x, &y, &z)) {
+      if (streaming) {
+        stream_append_sample_(millis(), x, y, z);
+        // Decimate 10:1 while streaming at 100 Hz so orientation/vibration
+        // debounce timing stays at its normal 10 Hz cadence.
+        if (++stream_decimate_ >= 10) {
+          stream_decimate_ = 0;
+          process_accel_sample_(x, y, z);
+        }
+      } else {
+        stream_decimate_ = 0;
+        process_accel_sample_(x, y, z);
+      }
+    }
 
-    // Read OPT3001 light sensor every 10th cycle (~1s at 100ms interval)
+    // Read OPT3001 light sensor at ~1 s cadence regardless of accel cadence
     if (opt3001_initialized_) {
-      opt3001_read_counter_++;
-      if (opt3001_read_counter_ >= 10) {
-        opt3001_read_counter_ = 0;
+      uint32_t now = millis();
+      if ((now - last_opt3001_read_ms_) >= 1000) {
+        last_opt3001_read_ms_ = now;
+        // Yield between I2C devices to let the bus settle on single-core ESP32
+        vTaskDelay(pdMS_TO_TICKS(5));
         float lux = 0.0f;
         if (opt3001_read_lux_(&lux)) {
           if (mutex_ != nullptr) xSemaphoreTake(mutex_, portMAX_DELAY);
@@ -384,8 +633,10 @@ void AqaraFP2Accel::task_loop_() {
       }
     }
 
-    // Delay for the configured interval
-    vTaskDelay(pdMS_TO_TICKS(update_interval_ms_));
+    // Always yield so single-core ESP32 never starves Wi-Fi/lwIP/OTA.
+    const uint32_t delay_ms = streaming ? 10 : update_interval_ms_;
+    TickType_t ticks = pdMS_TO_TICKS(delay_ms);
+    vTaskDelay(ticks > 0 ? ticks : 1);
   }
 
   ESP_LOGI(TAG, "Accelerometer task stopped");
@@ -435,6 +686,8 @@ void AqaraFP2Accel::dump_config() {
     ESP_LOGCONFIG(TAG, "    Low:  k=%.3f b=%.1f (raw <= %ld lux)", lux_low_k_, lux_low_b_, (long) lux_low_max_);
   if (lux_high_valid_)
     ESP_LOGCONFIG(TAG, "    High: k=%.3f b=%.1f (min %ld lux)", lux_high_k_, lux_high_b_, (long) lux_high_min_);
+  if (accel_stream_port_ != 0)
+    ESP_LOGCONFIG(TAG, "  Accel TCP Stream Port: %u (100 Hz while connected)", (unsigned) accel_stream_port_);
 
 }
 
@@ -588,6 +841,7 @@ void AqaraFP2Accel::acc_data_deal(int32_t acc_raw_x, int32_t acc_raw_y, int32_t 
 
     if (mutex_ != nullptr) xSemaphoreTake(mutex_, portMAX_DELAY);
     output_angle_z_ = 90 - c31;
+    tilt_valid_ = true;
     if (mutex_ != nullptr) xSemaphoreGive(mutex_);
 
     //ESP_LOGI(TAG, "Angles: %d Ax:%d Ay:%d Az:%d", output_angle_z_, i_angle_x, i_angle_y, i_angle_z);
@@ -758,19 +1012,31 @@ void AqaraFP2Accel::acc_data_deal(int32_t acc_raw_x, int32_t acc_raw_y, int32_t 
 }
 
 void AqaraFP2Accel::read_process_accel() {
+  int16_t rx = 0, ry = 0, rz = 0;
+  // Read all accelerometer axes in a single I2C transaction
+  if (!i2c_read_accel_xyz(&rx, &ry, &rz)) {
+    // Failed to read, skip this sample
+    return;
+  }
+  process_accel_sample_(rx, ry, rz);
+}
+
+void AqaraFP2Accel::process_accel_sample_(int16_t rx, int16_t ry, int16_t rz) {
   int z, y, x;
   int x2, y2, z2;
   uint8_t sampleIdx;
 
-  // Read all accelerometer axes in a single I2C transaction
-  if (!i2c_read_accel_xyz(
-      &read_acc_x_buf_[accel_samples_read_],
-      &read_acc_y_buf_[accel_samples_read_],
-      &read_acc_z_buf_[accel_samples_read_])) {
-    // Failed to read, skip this sample
-    return;
-  }
+  // Store latest factory-calibrated reading for loop() sensor publishing
+  if (mutex_ != nullptr) xSemaphoreTake(mutex_, portMAX_DELAY);
+  latest_acc_x_ = static_cast<int16_t>(rx + accel_corr_x_);
+  latest_acc_y_ = static_cast<int16_t>(ry + accel_corr_y_);
+  latest_acc_z_ = static_cast<int16_t>(rz + accel_corr_z_);
+  latest_acc_valid_ = true;
+  if (mutex_ != nullptr) xSemaphoreGive(mutex_);
 
+  read_acc_x_buf_[accel_samples_read_] = rx;
+  read_acc_y_buf_[accel_samples_read_] = ry;
+  read_acc_z_buf_[accel_samples_read_] = rz;
   accel_samples_read_++;
 
   // Once buffer is full (10 samples)

@@ -119,11 +119,16 @@ and EN. See [install.md](install.md).
 ## Accelerometer (da218B)
 
 - I2C address 0x27 at 400 kHz; interrupt on GPIO34.
+- 12-bit ±2 g output (~1024 LSB/g).
 - Stock init (`0x400e8d5c`): writes 0x0E to register 0x11 and 0x40 to
   register 0x0F.
 - Gives the orientation (0x0143) and tilt angle (0x0120) the radar asks for;
   values are in [protocol.md](protocol.md#reverse-reads). Per-unit corrections
   are in `fctry`.
+- `aqara_fp2_accel` can also publish vibration, tilt angle and calibrated
+  3-axis acceleration to Home Assistant, or stream raw 100 Hz `ms,x,y,z` CSV
+  samples over TCP when `accel_stream_port` is set
+  ([configuration.md](configuration.md#presence-people-and-tracking)).
 
 ## Light sensor (OPT3001)
 

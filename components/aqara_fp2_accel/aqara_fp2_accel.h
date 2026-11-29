@@ -1,5 +1,6 @@
 #pragma once
 
+#include "esphome/components/binary_sensor/binary_sensor.h"
 #include "esphome/components/sensor/sensor.h"
 #include "esphome/core/component.h"
 #include <cstdint>
@@ -81,6 +82,14 @@ class AqaraFP2Accel : public Component {
   void set_light_sensor(sensor::Sensor *sensor) { light_sensor_ = sensor; }
   void set_i2c_errors_sensor(sensor::Sensor *sensor) { i2c_errors_sensor_ = sensor; }
 
+  // Accelerometer telemetry sensors & live TCP stream
+  void set_vibration_sensor(binary_sensor::BinarySensor *sensor) { vibration_sensor_ = sensor; }
+  void set_tilt_angle_sensor(sensor::Sensor *sensor) { tilt_angle_sensor_ = sensor; }
+  void set_accel_x_sensor(sensor::Sensor *sensor) { accel_x_sensor_ = sensor; }
+  void set_accel_y_sensor(sensor::Sensor *sensor) { accel_y_sensor_ = sensor; }
+  void set_accel_z_sensor(sensor::Sensor *sensor) { accel_z_sensor_ = sensor; }
+  void set_accel_stream_port(uint16_t port) { accel_stream_port_ = port; }
+
   // Task configuration
   void set_update_interval(uint32_t interval_ms) { update_interval_ms_ = interval_ms; }
 
@@ -101,7 +110,17 @@ class AqaraFP2Accel : public Component {
 
   // Data processing
   void read_process_accel();
+  void process_accel_sample_(int16_t x, int16_t y, int16_t z);
   void acc_data_deal(int32_t acc_raw_x, int32_t acc_raw_y, int32_t acc_raw_z, int acc_mag_sum);
+
+  // Non-blocking high-Hz TCP CSV stream (polled inside accel_task_)
+  static constexpr size_t ACCEL_STREAM_MAX_CLIENTS = 2;
+  static constexpr uint8_t ACCEL_STREAM_BATCH_SIZE = 5;
+  void stream_poll_();
+  bool stream_has_clients_() const;
+  void stream_append_sample_(uint32_t ts_ms, int16_t x, int16_t y, int16_t z);
+  void stream_flush_batch_();
+  void stream_close_client_(size_t idx);
 
   // Sample buffers
   std::array<int16_t, ACC_SAMPLE_COUNT> read_acc_x_buf_{};
@@ -145,7 +164,6 @@ class AqaraFP2Accel : public Component {
   i2c_master_dev_handle_t opt3001_handle_{nullptr};
   bool opt3001_initialized_{false};
   float lux_value_{0.0f};
-  uint8_t opt3001_read_counter_{0};
 
   // I2C error counters, written by the accel task and reported from loop().
   // *_errors_ count failed transfers, including ones the retry recovered;
@@ -164,6 +182,32 @@ class AqaraFP2Accel : public Component {
   uint32_t i2c_last_report_ms_{0};
   sensor::Sensor *light_sensor_{nullptr};
   sensor::Sensor *i2c_errors_sensor_{nullptr};  // failed transfers since boot, both devices
+  binary_sensor::BinarySensor *vibration_sensor_{nullptr};
+  sensor::Sensor *tilt_angle_sensor_{nullptr};
+  sensor::Sensor *accel_x_sensor_{nullptr};
+  sensor::Sensor *accel_y_sensor_{nullptr};
+  sensor::Sensor *accel_z_sensor_{nullptr};
+
+  // Latest calibrated accelerometer snapshot (protected by mutex_) for loop() publishing
+  int16_t latest_acc_x_{0};
+  int16_t latest_acc_y_{0};
+  int16_t latest_acc_z_{0};
+  bool latest_acc_valid_{false};
+  bool tilt_valid_{false};
+  uint32_t last_accel_publish_ms_{0};
+
+  // High-Hz accelerometer TCP stream state (owned exclusively by accel_task_)
+  uint16_t accel_stream_port_{0};
+  int stream_listen_fd_{-1};
+  int stream_client_fds_[ACCEL_STREAM_MAX_CLIENTS]{-1, -1};
+  uint32_t stream_netif_ready_ms_{0};
+  uint32_t stream_last_bind_ms_{0};
+  uint32_t stream_last_poll_ms_{0};
+  char stream_batch_buf_[256]{};
+  size_t stream_batch_len_{0};
+  uint8_t stream_batch_count_{0};
+  uint8_t stream_decimate_{0};
+  uint32_t last_opt3001_read_ms_{0};
 
   // Factory NVS lux calibration (two-range piecewise linear), all in lux.
   // Mirrors stock fw1 FUN_400e8238: each range is usable only when its k > 0
