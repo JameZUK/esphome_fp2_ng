@@ -20,7 +20,7 @@ def test_other_card_urls() -> None:
         {"url": "/local/community/esphome_fp2_ng/card.js?v=1207719536-v2.0.1"},
         {"url": "/local/aqara-fp2-card.js?v=2"},
         {"url": "/local/fp2/card.js"},
-        {"url": f"{CARD_URL}?v=1.0.0"},  # the integration's own copy
+        {"url": f"{CARD_URL}?v=2.1.0"},  # the integration's own copy
         {"url": "/hacsfiles/mushroom/mushroom.js"},
         {"url": "/local/card.js"},  # too generic to call
         {"url": None},
