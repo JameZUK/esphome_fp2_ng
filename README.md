@@ -201,7 +201,7 @@ which has no licence yet ([hansihe/esphome_fp2#5](https://github.com/hansihe/esp
 The parts that still come from that project aren't covered by the MIT
 License and stay under their author's copyright. They are about a fifth of
 the code in the two ESPHome components, some of `example_config.yaml`, and
-four installation photos; [LICENSE](LICENSE) lists them. The Home Assistant
+four installation photos; [NOTICE](NOTICE) lists them. The Home Assistant
 integration, the card, `fp2-migrate` and the docs are all MIT. This changes
 when upstream adds a licence.
 
