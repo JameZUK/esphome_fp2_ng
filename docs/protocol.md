@@ -234,11 +234,37 @@ Live counts come from 0x0164 (total) and the 0x0117 zone byte (per zone).
 
 | SubID | Name | Type | Dir | Meaning | Notes / evidence |
 |-------|------|------|-----|---------|------------------|
-| 0x0154 | TARGET_POSTURE | UINT16 | R→E | `[track slot << 8 \| posture]` | Keyed by track slot 0–9, not zone (FW1 `0x22a78`; stock `0x400e0798`). The component maps the slot to a zone through byte 13 of the latest 0x0117 record. Names 0 none, 1 standing, 2 sitting, 3 lying are UNVERIFIED. Needs 0x0157. |
+| 0x0154 | TARGET_POSTURE | UINT16 | R→E | `[track slot << 8 \| posture]`: 2 standing, 1 sitting | Keyed by track slot 0–9, not zone (FW1 b99 `0x22a78`, b100 `0x22418`). Sent only when a track's posture changes, so a track that keeps the starting value never sends one. Stock (`0x400e0798`) forwards the raw value to the cloud. The component logs it and takes zone posture from 0x0117 byte 12 instead. Needs 0x0157. See [Posture classifier](#posture-classifier-fw1). |
 | 0x0157 | POSTURE_REPORT_ENABLE | BOOL | E→R | Enables 0x0154 and the posture classifier | See [Report enables](#report-enables). |
 | 0x0172 | DWELL_TIME_ENABLE | BOOL | E→R | Enables the dwell field of 0x0155 | FW1 cfg+0xba0. The component sends UINT8, which the radar accepts. |
 | 0x0173 | WALK_DISTANCE_ENABLE | BOOL | E→R | Enables 0x0174 | FW1 cfg+0xba1. The component sends UINT8, which the radar accepts. |
 | 0x0174 | WALK_DISTANCE_ALL | UINT32 | R→E | Walking distance in cm | FW1 `0x25828`, every 12,000 frames. Stock divides by 100.0 (`0x400d0ff4`); the component publishes metres. |
+
+#### Posture classifier (FW1)
+
+Read from FW1 builds 99 and 100 (same logic and model weights; addresses
+b99 / b100). Values: **2 standing or walking, 1 sitting**. FW1 never sends 3
+or 0.
+
+- **Start value:** every new track starts at 2 (allocation `0x4b4c` /
+  `0x4aa4`). Without 0x0157 it stays there, which is why byte 12 reads 2 for
+  every track then. A new track can instead inherit the posture saved for a
+  spot within 1 m of where an earlier track settled (about an hour).
+- **Classifier** (`0x1d7b4` / `0x1d154`, every frame per track, gated by
+  cfg+0xb70): a two-state machine (`0xc580` / `0xc4b4`; state 1 maps to 2,
+  state 2 to 1 in `0x28f28` / `0x288a8`) driven by three linear models over a
+  25-frame window (about 3.75 s). The window holds horizontal displacement,
+  the drop of the head-height estimate (mean of the three highest points)
+  and Doppler velocities. It works on height *changes*, so mounting height
+  and tilt cancel out; no setting feeds it except 0x0157.
+- **To sitting:** the head drops by roughly 0.2 m or more while the person
+  isn't walking, or about 5 minutes of stillness.
+- **To standing:** the head rises and the person moves, they walk more than
+  0.5 m, or they end up more than 0.67 m from where they sat.
+- **Output:** a 56-frame majority vote. Sitting shows about 5–8 s after
+  sitting down; standing returns within about a second.
+- **Limit:** the radar has to see the sit-down. Someone already seated when
+  first tracked reads standing until about 5 minutes of stillness.
 
 ### Fall detection
 
@@ -272,7 +298,7 @@ the GTrack allocation rules and [configuration.md](configuration.md) for setup.
 | 0x0168 | SLEEP_MOUNT_POSITION | UINT8 | E→R | 0 centred; 1/2 shift the bed region ±width/4 along X | FW3 `0x2b808`. FW3's cold init resets values above 3 (`0x39e2`). |
 | 0x0169 | SLEEP_ZONE_SIZE | UINT32 | E→R | `(width_cm << 16) \| length_cm` | Stock writes UINT32 only when both halves are non-zero (`0x400e247c`). FW3 cold init replaces 0 or −1 with 0x00C800C8 (200 × 200 cm). Sent as BLOB2, FW3's decoder (`0x1d8dc`) passes a length and pointer and the handler (`0x29ff0`) saves garbage. |
 | 0x0177 | SLEEP_BED_HEIGHT | UINT16 | E→R | Mattress height, cm | FW3 clamps values above 150 to 40. |
-| 0x0178 | OVERHEAD_HEIGHT | UINT16 | E↔R | Ceiling height, cm | FW3 clamps values outside 150–400 to 220. FW2 build 99 measures it itself (`0x2350` → `0x1c230`), reports it and saves it to flash; a written `overhead_height` overrides it. Build 100 doesn't measure it: it uses the written or saved value, else 220 cm, so set `overhead_height` for the fall modes. |
+| 0x0178 | OVERHEAD_HEIGHT | UINT16 | E↔R | Ceiling height, cm | FW3 clamps values outside 150–400 to 220. FW2 build 99 measures it itself (`0x2350` → `0x1c230`), reports it and saves it to flash; a written `overhead_height` overrides it. Build 100 doesn't measure it: it uses the written or saved value, else 220 cm, so set `overhead_height` for the fall modes. FW1 (Zone Detection) stores it, clamps it at load and never reads it (b99 `0x2669c`, b100 `0x2603c`). |
 | 0x0203 | SLEEP_STAGE | UINT8 | E→R | Sets the radar's sleep stage | See [Sleep stage](#sleep-stage-0x0203). The component doesn't send it. |
 
 The radar sends no heart-rate deviation. The component computes it as the
@@ -296,7 +322,7 @@ proximity check (`0x1c234`). FW1's frame loop (`0x7fa8`) checks the flags.
 
 | SubID | FW1 handler | Flag | TRUE makes the radar | Component sends |
 |-------|-------------|------|----------------------|-----------------|
-| 0x0157 | `0x24a14` | cfg+0xb70 | Send 0x0154 (`0x22a78`) and run the posture classifier that fills 0x0117 byte 12 (`0x29854`) | TRUE if any zone has a `posture` sensor |
+| 0x0157 | `0x24a14` | cfg+0xb70 | Send 0x0154 (`0x22a78`) and run the posture classifier (`0x1d7b4`) that fills 0x0117 byte 12 | TRUE if any zone has a `posture` sensor or the heat map is configured |
 | 0x0158 | `0x232b8` | cfg+0xb74 | Send 0x0166 (`0x25368`) and fill the 0x0155 entries field (`0x156cc`) | FALSE |
 | 0x0162 | `0x23f10` | cfg+0xb80 | Send 0x0164 (`0x253c0`), 0x0165 and 0x0175 (`0x1f408`) | TRUE if `people_count` exists |
 | 0x0163 | `0x19164` | cfg+0xb81 | Filter pets and other non-humans: classification in 0x0117 byte 11, byte 12 = 0xFF, non-human tracks dropped before the presence, zone and count logic (`0x20a98`). It also saves 0x0111, forces it to 3 and sends a READ_RESPONSE 0x0111 = 3; FALSE restores it. | FALSE |
@@ -325,11 +351,12 @@ internal 0x21-byte target record.
 | 7–8 | Speed | int16 | cm/s, √(vx² + vy²) × 100: a magnitude, not a signed velocity |
 | 9–10 | (SNR) | uint16 | t[0x19] / 196608: LIKELY the allocation SNR sum |
 | 11 | Status | uint8 | t[0x1f]. 0 normal; non-zero values feed the target filter (`0x20a98`). With 0x0163 = 1 it carries a classification. Meanings UNVERIFIED |
-| 12 | Posture | uint8 | t[0x1d], or 0xFF when byte 11 ≠ 0. Meaningful only while 0x0157 = 1; otherwise it is 2 for every track (CONFIRMED) |
+| 12 | Posture | uint8 | t[0x1d], copied from the track's posture (`0xb6e4`), or 0xFF when byte 11 ≠ 0. 2 standing, 1 sitting ([Posture classifier](#posture-classifier-fw1)). Without 0x0157 it stays at the start value, 2, for every track (CONFIRMED) |
 | 13 | Zone | uint8 | t[0x1e], the zone the radar placed the target in; 0 = none. CONFIRMED on a device |
 
-The component counts byte 13 per zone for `zone_people_count`, and uses it to
-attribute 0x0154 posture reports to zones.
+The component counts byte 13 per zone for `zone_people_count`, and with
+byte 12 sets each zone's `posture`: the first person in the zone, `none` when
+nobody in it has one.
 
 **FW3.** FW3 (`0x6d2c`) sends an ordinary one-record 0x0117 every 16 frames
 (about 1.1 s): count 1, slot, X, Y clamped to ≥ 0, then 10 zero bytes. X and Y

@@ -76,7 +76,7 @@ The full block is in [install.md](install.md#5-write-a-first-config).
 | `sleep_mount_position` | int 0–3 | not sent | 1 or 2 shifts the bed region a quarter of its width to one side (0x0168). 0 (centred) is the radar default |
 | `sleep_zone_size` | uint32 | radar: 200 × 200 cm | Bed region, `(width_cm << 16) \| length_cm` (0x0169). 160 × 200 cm is `10485960` |
 | `sleep_bed_height` | uint16 (cm) | not sent | Mattress height (0x0177). The sleep firmware uses 40 if above 150 |
-| `overhead_height` | uint16 (cm) | not sent | Ceiling height (0x0178). The sleep firmware uses 220 outside 150–400. The fall firmware measures it itself; this overrides it |
+| `overhead_height` | uint16 (cm) | not sent | Ceiling height (0x0178). The sleep firmware uses 220 outside 150–400. The fall firmware measures it itself; this overrides it. Zone Detection ignores it |
 | `dwell_time_enable` | bool | `false` | Turns on the dwell field of 0x0155, which is only logged |
 | `disable_extended_reports` | bool | `false` | Send the report-enables 0x0157/0x0158/0x0162 as FALSE whatever entities exist. See [Report enables](#report-enables) |
 | `debug_mode` | bool | `false` | Verbose protocol logging. See [Debugging](#debugging) |
@@ -147,7 +147,7 @@ aqara_fp2:
 | `presence` | binary_sensor (occupancy) | 0x0142, 0x0115 | Someone in the zone. 1 s settle filter |
 | `motion` | binary_sensor (motion) | 0x0115 | On when someone enters the zone, off when it empties ([protocol.md](protocol.md#presence-and-motion-reports)) |
 | `zone_people_count` | sensor | 0x0117 zone byte | People in the zone now |
-| `posture` | text_sensor | 0x0154 | `none`, `standing`, `sitting`, `lying`. Configuring it turns on 0x0157 |
+| `posture` | text_sensor | 0x0117 posture byte | `standing`, `sitting` or `none` (`lying` is unused in Zone Detection): the first person in the zone. Sitting shows 5–8 s after sitting down ([protocol.md](protocol.md#posture-classifier-fw1)). Configuring it turns on 0x0157 |
 | `zone_map_sensor` | text_sensor (diagnostic) | — | The zone grid as hex |
 
 ### Sleep and fall

@@ -45,6 +45,20 @@ static bool diag_init_used_ready = false;
 // flag; Home Assistant never hears about it until the API reconnects.
 static const char *const EMPTY_TARGET_FRAME = "AA==";
 
+// Radar posture value (0x0117 byte 12, 0x0154). FW1 starts every track at 2
+// and switches it to 1 once its classifier sees the person sit down, back to
+// 2 when they stand up or walk (classifier b100 0x1d154, state map 0x288a8;
+// docs/protocol.md#posture-and-activity). FW1 never sends 3. 0xFF marks a
+// non-human track.
+static const char *posture_name(uint8_t raw) {
+  switch (raw) {
+    case 1: return "sitting";
+    case 2: return "standing";
+    case 3: return "lying";
+    default: return "none";
+  }
+}
+
 // Standard base64 (RFC 4648, with padding). Kept local because ESPHome
 // 2026.x removed esphome::base64_encode() from core/helpers.h.
 static std::string base64_encode_(const std::vector<uint8_t> &in) {
@@ -1871,29 +1885,15 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
         break;
 
     case AttrId::TARGET_POSTURE:
-        // [track ID][posture] as UINT16. The first byte is the radar's TRACK
-        // ID (FW1 FUN_000229d0 keys on target[0]), not a zone ID; map it to
-        // the zone the latest 0x0117 frame placed that track in.
+        // [track ID][posture] as UINT16, keyed by the radar's track slot
+        // (FW1 FUN_000229d0 keys on target[0]). FW1 sends it only when a
+        // track's posture changes, and never for a track that keeps the
+        // starting value, so zone posture comes from byte 12 of every 0x0117
+        // frame instead (handle_location_tracking_report_). Logged only.
         if (payload.size() >= 5 && payload[2] == 0x01) {
             uint8_t track_id = payload[3];
-            uint8_t posture = payload[4];
             uint8_t zone_id = track_id < track_zone_.size() ? track_zone_[track_id] : 0;
-            if (zone_id == 0) break;  // track not currently in any zone
-            const char *posture_str;
-            switch (posture) {
-                case 0: posture_str = "none"; break;
-                case 1: posture_str = "standing"; break;
-                case 2: posture_str = "sitting"; break;
-                case 3: posture_str = "lying"; break;
-                default: posture_str = "unknown"; break;
-            }
-            ESP_LOGD(TAG, "Target Posture: track %u (zone %u) = %s", track_id, zone_id, posture_str);
-            for (auto &z : zones_) {
-                if (z->id == zone_id && z->posture_sensor != nullptr) {
-                    z->posture_sensor->publish_state(posture_str);
-                    break;
-                }
-            }
+            ESP_LOGD(TAG, "Target Posture: track %u (zone %u) = %s", track_id, zone_id, posture_name(payload[4]));
         }
         break;
 
@@ -2068,12 +2068,15 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
   }
 
   // Remember which zone the radar placed each track in (byte 13 of each
-  // 14-byte target record). 0x0154 posture reports are keyed by track ID, so
-  // this is how they get attributed to a zone. The same bytes give the live
-  // per-zone people counts (0x0175 is a 60 s peak, 0x0155 a visit count).
+  // 14-byte target record); 0x0154 log lines use it. The same bytes give the
+  // live per-zone people counts (0x0175 is a 60 s peak, 0x0155 a visit
+  // count) and, from byte 12, each zone's posture: the first person in the
+  // zone with a posture, "none" when nobody in it has one.
   {
     track_zone_.fill(0);
     std::array<uint8_t, 31> per_zone{};
+    std::array<uint8_t, 31> zone_posture{};  // 0 = no posture seen in the zone
+    const bool postures = posture_reports_wanted_();
     uint8_t n = payload.size() > 5 ? payload[5] : 0;
     for (int i = 0; i < n; i++) {
       size_t off = 6 + (size_t) i * 14;
@@ -2081,17 +2084,28 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
         break;
       uint8_t tid = payload[off];
       uint8_t zid = payload[off + 13];
+      uint8_t raw = payload[off + 12];
       if (tid < track_zone_.size())
         track_zone_[tid] = zid;
-      if (zid > 0 && zid < per_zone.size())
+      if (zid > 0 && zid < per_zone.size()) {
         per_zone[zid]++;
+        if (postures && zone_posture[zid] == 0 && raw >= 1 && raw <= 3)
+          zone_posture[zid] = raw;
+      }
     }
     for (auto *z : zones_) {
-      if (z->zone_people_count_sensor == nullptr || z->id >= per_zone.size())
+      if (z->id >= per_zone.size())
         continue;
-      float current = z->zone_people_count_sensor->get_raw_state();
-      if (std::isnan(current) || (int) current != per_zone[z->id])
-        z->zone_people_count_sensor->publish_state((float) per_zone[z->id]);
+      if (z->zone_people_count_sensor != nullptr) {
+        float current = z->zone_people_count_sensor->get_raw_state();
+        if (std::isnan(current) || (int) current != per_zone[z->id])
+          z->zone_people_count_sensor->publish_state((float) per_zone[z->id]);
+      }
+      if (postures && z->posture_sensor != nullptr) {
+        const char *p = posture_name(zone_posture[z->id]);
+        if (!z->posture_sensor->has_state() || z->posture_sensor->state != p)
+          z->posture_sensor->publish_state(p);
+      }
     }
   }
 

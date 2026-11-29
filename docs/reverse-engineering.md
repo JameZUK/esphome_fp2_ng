@@ -216,8 +216,10 @@ and add `bridge_mcp_ghidra.py` as the MCP command.
   TI LZSS: a flag byte per eight items, LSB first, 1 meaning a literal byte.
   A 0 means a big-endian 16-bit reference: a 12-bit offset (copy from
   `out - offset - 1`, with 4095 marking the end) and a 4-bit length plus 3.
-  A length nibble of 15 takes one more length byte. FW1's `.data` (handler 1)
-  decompresses to RAM from `0x0801e000`.
+  A length nibble of 15 takes one more length byte, added to the length; if
+  that byte has bit 7 set, a second byte follows and the extra length is
+  `(b & 0x7f) | (next << 7)` (decoder at b99 `0x23ea4`). FW1's `.data`
+  (handler 1) decompresses to 0xcc3a bytes of RAM from `0x0801e000`.
 
 ## UART sniffing
 

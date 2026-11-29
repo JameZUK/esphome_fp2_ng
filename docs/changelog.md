@@ -28,6 +28,30 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
+## Unreleased
+
+**Fixed**
+
+- ⚠ **Posture labels were swapped.** The radar's 2 is standing (every person
+  starts there) and 1 is sitting, set once the radar sees someone sit down.
+  The component and card showed them the other way round. Read from the FW1
+  posture classifier on builds 99 and 100
+  ([protocol.md](protocol.md#posture-classifier-fw1)). The heat-map history
+  keeps the radar's raw values, so the card now labels past data correctly
+  too.
+- **Zone posture updates every frame.** It came from 0x0154, which the radar
+  sends only when a posture changes, so a zone entered by someone standing
+  stayed at `none`. It now comes from byte 12 of each 0x0117 frame, the first
+  person in the zone, and returns to `none` when nobody in it has a posture.
+
+**Docs**
+
+- `overhead_height` has no effect in Zone Detection: FW1 stores it but never
+  reads it.
+- The TI LZSS decoder description now covers two-byte extended lengths; the
+  earlier description corrupted FW1 `.data` after offset 0xaca5 (the 0x0115
+  code table at 0xab28 was unaffected).
+
 ## 2026-11-29
 
 Releases v2.1.0, v2.1.1 and v2.1.2.

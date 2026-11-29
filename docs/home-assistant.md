@@ -88,7 +88,8 @@ The reply:
 - **Cells** are 25 cm squares: `cell = row * 32 + col`, with
   `col = (400 - x_cm) / 25` and `row = y_cm / 25`, in the radar's
   coordinates.
-- **Postures:** `0` unknown, `1` standing, `2` sitting, `3` lying.
+- **Postures:** the radar's values: `0` unknown, `1` sitting, `2` standing,
+  `3` lying.
 - **Times** are person-time in seconds.
 - **Errors:** `not_found` means no heat-map history entry exists for that
   sensor.
