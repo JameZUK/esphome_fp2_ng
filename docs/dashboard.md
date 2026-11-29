@@ -68,7 +68,8 @@ that fails and there is more than one FP2, set `service_prefix`.
 ![Live map, dark theme](../images/card-map.png)
 
 - **Header:** the title, a warning line when the radar is booting or not
-  responding, the **live tracking** button and the **pencil** (map editor).
+  responding, the **live tracking** button, the **heat map** button and the
+  **pencil** (map editor).
   Live tracking switches **Report Targets**; people appear only while it is
   on, and a banner says so when it is off and `auto_tracking` isn't set.
 - **Chips:** Occupied or Clear, people count, Motion and Fall detected (only
@@ -88,10 +89,17 @@ that fails and there is more than one FP2, set `service_prefix`.
     zone and speed.
 - **Panel:** in Sleep Monitoring, in bed, sleep stage, heart rate and
   breathing; in the other modes, the zone list.
+- **Size:** the card fills its column (12 grid columns by default, 6 at
+  least). The map keeps its shape and is at most 70% of the screen high, so
+  in a wide column it is centred. People and zone tags scale with the map.
+  Below 300 px the header, chips, legend and zone list switch to a compact
+  layout.
 
 ![Sleep Monitoring, light theme](../images/card-sleep-light.png)
 
 ## Heat map
+
+![Heat map over 24 hours: time per cell, the time-per-zone table, busiest spots and the day-by-hour chart](../images/card-heatmap.png)
 
 The **heat map** button (next to the pencil) switches the map to where people
 spent time. It needs the sensor's `occupancy_heatmap` entity
@@ -123,7 +131,7 @@ the recorder keeps (its `keep_days`), and says where the history starts.
 
 ## Map editor
 
-![Map editor](../images/card-editor.png)
+![Map editor, renaming the Desk zone](../images/card-editor.png)
 
 1. Tap the pencil. Live tracking turns on so you can see where people are.
 2. Pick a tab: **Zones**, **Excluded**, **Interference** or **Entrances**.
@@ -265,5 +273,7 @@ The response is `{"success": true, "map": {...}}`, with `map` as in
 | "Couldn't save: …" | The sensor's reason, e.g. a radar firmware update is running |
 | No posture icons | No zone has a `posture` entity, or `disable_extended_reports` is on |
 | Zones look shifted | Check `mounting_position` ([configuration.md](configuration.md#mounting)) |
+| "Configuration error" in place of the card, after a Home Assistant restart | Reload the page. The integration serves the card; a page opened while Home Assistant was still starting doesn't have it |
+| People or zone tags off the map in a wide column | Update to card 2.1.1; earlier cards misplaced them when the map was limited by screen height |
 
 For sensor problems, see [troubleshooting.md](troubleshooting.md).

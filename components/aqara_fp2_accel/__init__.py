@@ -4,13 +4,16 @@ from esphome.components import esp32, sensor
 from esphome.const import (
     CONF_ID,
     DEVICE_CLASS_ILLUMINANCE,
+    ENTITY_CATEGORY_DIAGNOSTIC,
     STATE_CLASS_MEASUREMENT,
+    STATE_CLASS_TOTAL_INCREASING,
     UNIT_LUX,
     ICON_BRIGHTNESS_5,
 )
 
 CONF_UPDATE_INTERVAL = "update_interval"
 CONF_LIGHT_SENSOR = "light_sensor"
+CONF_I2C_ERRORS = "i2c_errors"
 
 AUTO_LOAD = ["sensor"]
 
@@ -29,6 +32,14 @@ CONFIG_SCHEMA = cv.Schema(
             accuracy_decimals=1,
             device_class=DEVICE_CLASS_ILLUMINANCE,
             state_class=STATE_CLASS_MEASUREMENT,
+        ),
+        # Failed I2C transfers since boot (accelerometer and light sensor),
+        # including ones the retry recovered. Updated at most once a minute.
+        cv.Optional(CONF_I2C_ERRORS): sensor.sensor_schema(
+            icon="mdi:alert-circle-outline",
+            accuracy_decimals=0,
+            state_class=STATE_CLASS_TOTAL_INCREASING,
+            entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
         ),
     }
 ).extend(cv.COMPONENT_SCHEMA)
@@ -51,3 +62,7 @@ async def to_code(config):
     if CONF_LIGHT_SENSOR in config:
         sens = await sensor.new_sensor(config[CONF_LIGHT_SENSOR])
         cg.add(var.set_light_sensor(sens))
+
+    if CONF_I2C_ERRORS in config:
+        sens = await sensor.new_sensor(config[CONF_I2C_ERRORS])
+        cg.add(var.set_i2c_errors_sensor(sens))

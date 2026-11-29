@@ -20,6 +20,11 @@ and open issues. Every option is described in [configuration.md](configuration.m
   `Presence`. After a flash or OTA, presence reports can take 2–5 minutes;
   a power cycle can be faster.
 
+### A zone stays occupied after everyone left
+Before v2.1.1 the component read the radar's zone codes wrongly: the "zone
+empty" code (0x08) switched zone motion, and with it zone presence, back on.
+Update to v2.1.1 ([protocol.md](protocol.md#presence-and-motion-reports)).
+
 ### Presence stays on in an empty room
 - **Something moves** (fan, curtain, plant). With the room empty, press
   **Calibrate Interference**, or paint interference cells in the map editor.
@@ -121,6 +126,25 @@ Status LED off when you need clean readings.
 ### Lux uses `stock built-in defaults`, or `Calibration X/Y/Z: 0`
 The factory calibration didn't load. See [factory-data.md](factory-data.md).
 
+### `I2C bus is still busy` in the log
+`i2c.master: I2C bus is still busy but software timeout detected` means one
+read wasn't acknowledged (a NACK), almost always from the accelerometer. On
+the ESP32, ESP-IDF's I2C driver leaves the bus busy after a NACK. It waits out
+the 5 ms transfer timeout, logs this line and resets the bus.
+
+- **Retried:** the component tries the read once more, so the sample is
+  normally kept. Retried reads are a debug message, once a minute: `I2C
+  transfers retried in the last minute`.
+- **Lost:** only reads that failed twice are a warning (`I2C reads lost`). A
+  lost accelerometer sample is skipped, not averaged in as zero.
+- **Stock** uses the same bus settings and ignores read errors altogether
+  (`0x400e8558` never checks the result), so it hides the same NACKs.
+- **To watch the rate,** add the `i2c_errors` diagnostic sensor under
+  `aqara_fp2_accel` ([configuration.md](configuration.md)).
+
+A rate that keeps climbing, or lost reads every minute, points at the
+hardware: the I2C lines or the 3.3 V supply.
+
 ## Card
 
 | Symptom | Cause and fix |
@@ -146,9 +170,6 @@ Open items need a device test before the behaviour changes.
   fall modes. Found in the firmware code; not yet tested on a device.
 - **FW3's sleep in/out flag (0x0171) may be inverted (open).** It probably
   means "out" when 1. The component treats 1 as occupied.
-- **The radar OTA trigger differs from stock (open).** Stock repeats the
-  trigger, waits for its ACK, then pulses reset; the component sends it once.
-  Radar OTA is experimental, a repair tool only ([radar-ota.md](radar-ota.md)).
 - **`emulate_stock` rests on a wrong premise (open).** It skips the init burst
   in Sleep Monitoring on the premise that the stock firmware sends none. Stock
   does send one, once per ESP32 boot. Sleep Monitoring needs a re-test without

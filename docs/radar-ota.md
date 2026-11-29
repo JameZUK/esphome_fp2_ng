@@ -1,22 +1,32 @@
-# Radar firmware OTA (experimental)
+# Radar firmware OTA
 
 How to rewrite the radar's own firmware from the ESP32's `mcu_ota` partition,
-and how that works. It is a barely tested repair tool for a radar whose
-firmware is damaged. You don't need it to switch operating modes.
+and how that works: to update the radar to a newer Aqara build with the
+[update entity](#update-entity), or to repair damaged firmware. You don't need
+it to switch operating modes.
+
+It has run end to end once, on one unit: on 2026-11-29 the update entity took
+the radar from build 86 to 100 in about 90 seconds ([Tested](#tested)). Treat
+it as young: one success is not a track record.
 
 > **Warning.** Radar OTA overwrites the radar's live firmware in place. If the
 > transfer is interrupted, the radar's bootloader falls back to a factory
-> backup image. Don't run it on a healthy radar.
+> backup image. Keep the sensor powered, and don't start an ESPHome OTA, until
+> it finishes.
 
 ## When to use it
 
-- **Only to repair the radar**, after ruling out wiring, power and
-  configuration ([troubleshooting.md](troubleshooting.md)). Mode changes don't
-  need it: all three images are already on the radar.
+- **To update the radar** to a build Aqara has released, with the
+  [update entity](#update-entity).
+- **To repair the radar**, after ruling out wiring, power and configuration
+  ([troubleshooting.md](troubleshooting.md)). Mode changes don't need it: all
+  three images are already on the radar.
 - **There is no undo.** The radar's firmware can't be read back (XMODEM is
   one-way), there is no rollback beyond the bootloader's backup, and nothing
-  checks that an image suits the radar's hardware revision. The only image
-  source is a stock flash dump: Aqara ships radar firmware only via its cloud.
+  checks that an image suits the radar's hardware revision. Use Aqara's own
+  images: a stock flash dump, or the image the
+  [Aqara FP2 integration](#firmware-from-your-aqara-account) fetches from your
+  account.
 
 You need the 16 MB layout with `mcu_ota` at 0x433000
 ([hardware.md](hardware.md#esp32-flash-layout)), a verified image there and
@@ -50,8 +60,9 @@ builds the HTTP client in. The three buttons are diagnostic entities:
   file (refusing a non-200 status, unknown or oversize length, or no `MSTR`
   header) and verifies it. On failure it erases the first sector.
 - **Trigger Radar OTA** verifies the image again and streams it to the radar
-  from its own task ([Transfer](#transfer)). It is slow: about 720 ms per
-  block was measured, close to 30 minutes for 2,369 blocks.
+  from its own task ([Transfer](#transfer)). A full transfer took about 35 s
+  (about 15 ms per block) with the stock trigger. The old trigger managed
+  about 720 ms per block, close to 30 minutes.
 
 **Image check**, before staging reports success and before any transfer: the
 data must start with `MSTR` and end with `www.aqara.com` plus a 4-byte CRC32
@@ -113,6 +124,23 @@ summary and release notes link.
 The project's manifest, [`firmware/radar/manifest.json`](../firmware/radar/manifest.json),
 offers build 99: the stock image in `backup/radar_firmware.bin`. To offer a
 different image, point `manifest_url` at your own file.
+
+### Tested
+
+On 2026-11-29 the update entity updated the test unit's radar from build 86 to
+100 (Aqara 1.3.6), with the image the Aqara FP2 integration had fetched. Times
+come from the entity's progress in Home Assistant's history:
+
+| Step | Took |
+|------|------|
+| Erase `mcu_ota` (4 MB) | 27 s |
+| Download 2.4 MB from Home Assistant, check size, MD5 and CRC | 12 s |
+| Trigger: 0x0127 ACK, reset, radar's `C` | 14 s |
+| Transfer, 2,369 blocks | 35 s |
+| Radar restarts and reports build 100 | 1 s |
+
+That is about 90 s from Install to the new build. The radar reached Ready 45 s
+later, after the component's usual second init, and the ESP32 didn't reboot.
 
 ### Firmware from your Aqara account
 
@@ -221,7 +249,8 @@ and the trailer CRC32. Options: `--verify-only`, `-o PATH`,
 - After a good transfer the component lets the radar restart by itself and
   resets it only if no heartbeat arrives within 60 s, so it can't cut off the
   final flash writes. After a failed one it sends CAN three times and resets
-  the radar. Run the probe first, and a real OTA only on a radar that needs it.
+  the radar. The probe is a cheap first check that the radar answers the
+  trigger.
 
 | Scenario | Result | Risk |
 |----------|--------|------|
@@ -311,18 +340,13 @@ stock images pass, modified ones fail.
 
 ## Known issues
 
-- **The trigger now matches stock; its effect on speed is untested.** The
-  component repeats 0x0127 until the status-0 ACK, pulses NRESET for 10 ms
-  and starts on the restarted radar's `C`. In a probe on 2026-11-28 the
-  radar ACKed the first 0x0127 within about 70 ms and sent `C` about 9 s after
-  the reset, then about once a second. Whether this is faster than the
-  720 ms per block measured with the old trigger only a real transfer would
-  show.
-- **Slow and barely tested.** About 720 ms per block; stock is reported to be
-  far faster (UNVERIFIED). Earlier builds aborted at about 18–22 % when the
-  radar sent CAN. CAN is now ignored as in stock, but a full transfer hasn't
-  been re-tested. The component also resends at once on NAK, where stock
-  waits for its timeout.
+- **One full transfer so far.** With the stock trigger (0x0127 repeated until
+  the status-0 ACK, a 10 ms NRESET pulse, then the restarted radar's `C`) the
+  2026-11-29 transfer ran at about 15 ms per block, against about 720 ms with
+  the old trigger ([Tested](#tested)). Why the old trigger was so slow wasn't
+  traced. Earlier builds aborted at about 18–22 % when the radar sent CAN.
+  CAN is now ignored as in stock, and the full transfer completed. The
+  component still resends at once on NAK, where stock waits for its timeout.
 - **Unknown (OPEN):** where the radar's receiver and QSPI erase routine live;
   what boot-parameter byte 1 does; whether stock sends the whole partition or
   a sub-range (the size passed to `0x400e7440` wasn't traced).

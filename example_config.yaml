@@ -178,7 +178,7 @@ aqara_fp2:
   reboot_sensor:
     name: "Reboot Sensor"
 
-  # Radar firmware repair (experimental): docs/radar-ota.md
+  # Radar firmware updates and repair: docs/radar-ota.md
 
 binary_sensor:
   - platform: gpio

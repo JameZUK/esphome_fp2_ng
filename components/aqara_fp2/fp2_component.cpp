@@ -1471,10 +1471,31 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
             if (zone_id == 0) break;  // Zone 0 is invalid (stock rejects it)
             ESP_LOGD(TAG, "Zone Motion Report: Zone %u = %u", zone_id, state);
 
+            // FW1 (FUN_0000f2c0) sends these codes from a .data table at
+            // 0x08028b28, decoded from the TI LZSS init image; the same on
+            // builds 99 and 100 (docs/protocol.md). Entering sends 0x01,
+            // zone presence 1, then 0x04; the last person leaving sends
+            // 0x02, zone presence 0, then 0x08. The old "even = active" rule
+            // turned motion (and presence) back on at 0x08, after the zone
+            // emptied, and off at 0x01.
+            bool known = true, active = false;
+            switch (state) {
+              case 0x01:  // someone entered
+              case 0x04:  // zone occupied
+              case 0x10:  // a target approaching (0x0153)
+              case 0x20:  // a target moving away (0x0153)
+                active = true;
+                break;
+              case 0x02:  // last person leaving
+              case 0x08:  // zone empty
+                break;
+              default:
+                known = false;
+                ESP_LOGW(TAG, "Zone %u: unknown zone motion code 0x%02X, ignored", zone_id, state);
+                break;
+            }
             for (auto &z : zones_) {
-              if (z->id == zone_id) {
-                // State values: 0=motion start, even=active, odd=inactive
-                bool active = (state % 2 == 0);
+              if (known && z->id == zone_id) {
                 z->publish_motion(active);
                 // Infer presence from motion — 0x0142 may not fire on boot
                 if (active) {
@@ -2450,7 +2471,7 @@ void FP2Component::dump_config() {
     }
   }
   if (radar_ota_button_ != nullptr) {
-    ESP_LOGCONFIG(TAG, "  Radar OTA: EXPERIMENTAL (untested)");
+    ESP_LOGCONFIG(TAG, "  Radar OTA: enabled (one full transfer tested; keep the sensor powered)");
     if (!radar_firmware_url_.empty()) {
       ESP_LOGCONFIG(TAG, "  Firmware URL: %s", radar_firmware_url_.c_str());
     }

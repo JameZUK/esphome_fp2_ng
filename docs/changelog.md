@@ -30,8 +30,12 @@ Compared with upstream it:
 
 ## 2026-11-29
 
+Releases v2.1.0 and v2.1.1.
+
 **Added**
 
+- **`i2c_errors` sensor** (v2.1.1) on `aqara_fp2_accel` (diagnostic,
+  optional): failed I2C transfers since boot, updated at most once a minute.
 - **Radar firmware update entity** (`radar_firmware_update`). It shows the
   radar's build (from the 0x0102 heartbeat) against the project's manifest,
   `firmware/radar/manifest.json`. Install downloads the image, checks its
@@ -62,6 +66,33 @@ Compared with upstream it:
 
 **Changed**
 
+- ⚠ **Zone motion follows the radar's zone codes** (v2.1.1). The radar sends
+  0x01 and 0x04 when someone enters a zone and 0x02 and 0x08 when it empties
+  (decoded from FW1 on builds 99 and 100; [protocol.md](protocol.md)). The
+  old even-is-active rule turned zone motion, and with it zone presence, back
+  on at 0x08 after the zone emptied. Zone motion now turns off when the zone
+  empties, and zone presence no longer sticks on. Reported in
+  [#12](https://github.com/JameZUK/esphome_fp2_ng/issues/12).
+- **Card 2.1.1 fits its column** (v2.1.1). In a wide column, a map limited
+  by screen height left people and zone tags off the map; the map is now
+  centred at its own shape and the overlay lines up. People and zone tags
+  scale with the map, and cards narrower than 300 px get a compact header,
+  chips, legend and zone list. The stray "null" at the start of the legend is
+  gone. Reported in
+  [#13](https://github.com/JameZUK/esphome_fp2_ng/issues/13).
+- **I2C reads are retried once** (v2.1.1). The accelerometer occasionally
+  NACKs a read, which ESP-IDF's driver turns into `I2C bus is still busy but
+  software timeout detected` and a bus reset. The component now reads again
+  after the reset, so the sample is kept. The transfer timeout drops from
+  20 ms to 5 ms, which is also the CPU time each NACK costs. Retried reads log
+  at debug level; only lost reads warn
+  ([troubleshooting.md](troubleshooting.md#i2c-bus-is-still-busy-in-the-log)).
+- **Radar OTA has run end to end** (v2.1.1). On 2026-11-29 the update entity
+  updated a radar from build 86 to 100 in about 90 s. The transfer took about
+  35 s, about 15 ms per block, where the old trigger took about 720 ms per
+  block ([radar-ota.md](radar-ota.md#tested)). The docs no longer call it
+  untested, and the boot log says `Radar OTA: enabled` instead of
+  `EXPERIMENTAL (untested)`.
 - ⚠ **`hacs.json` is set up for the Integration category.** To get the
   integration, add the repository as an **Integration**. If you installed the
   card alone (Dashboard), remove that copy, because the integration ships the
