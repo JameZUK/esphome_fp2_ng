@@ -837,8 +837,8 @@ protected:
   // base64 of [version 1][seq u16][window s u8] then 3 bytes per entry:
   // cell (10 bits) << 14 | posture (2 bits) << 12 | seconds (12 bits).
   // Cell = row * 32 + col: col = (400 - x_cm) / 25 (0-31), row = y_cm / 25
-  // (0-27, the 7 m the card shows). Posture 0 unknown, 1 standing, 2 sitting,
-  // 3 lying. The sequence number keeps every summary a new state, so the
+  // (0-27, the 7 m the card shows). Posture is the radar's value: 0 unknown,
+  // 1 sitting, 2 standing, 3 lying (FW1 never sends 3). The sequence number keeps every summary a new state, so the
   // recorder never merges two identical minutes.
   struct HeatEntry {
     uint16_t cell;

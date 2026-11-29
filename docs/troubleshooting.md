@@ -193,7 +193,14 @@ Open items need a device test before the behaviour changes.
   heart-rate readings (about 60 s). It is a rough guide, not clinical HRV.
 - **Falls** trigger only on a fast fall from upright. Lying down calmly
   doesn't.
-- **Posture** shows only when a zone `posture` entity is configured. The
-  labels (standing, sitting, lying) are not yet verified against the radar
-  firmware.
+- **Posture** shows only when a zone `posture` entity or the heat map is
+  configured. It is the radar's own classifier, and in Zone Detection it is
+  unreliable for sitting: it notices you sit down (after about 5 s), but
+  often returns to standing within seconds while you stay seated, and then
+  reads standing until you move or stay still for about 5 minutes. The same
+  happens if you're already seated when it first picks you up. This is
+  fixed in the radar firmware, which stock units run too
+  ([protocol.md](protocol.md#posture-classifier-fw1)). Setting
+  `presence_sensitivity` to high made it worse in a test. Before v2.1.3 the
+  component showed standing as sitting and sitting as standing.
 - **Lux sampling** isn't paused while the status LED is on (see above).

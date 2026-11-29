@@ -23,7 +23,7 @@
  * The DOM is built with createElement/textContent only (no HTML strings).
  */
 
-const CARD_VERSION = "2.1.1";
+const CARD_VERSION = "2.1.3";
 const GRID = 14; // user grid: 14 x 14 cells of 0.5 m
 const TRAIL_MS = 12000;
 const TRAIL_POINTS = 40;
@@ -32,17 +32,18 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 const ZONE_COLORS = ["#4f8ef7", "#b46ee0", "#26a69a", "#f0a030", "#ec5f9a", "#5c6bc0", "#8bc34a", "#a1887f", "#26c6da", "#d4c22a"];
 const TARGET_COLORS = ["#ff9f1c", "#2ec4b6", "#e71d73", "#9b5de5", "#00bbf9", "#f15bb5", "#a7c957", "#fee440", "#ff595e", "#8ac926"];
 
-// 0x0117 byte 12 / 0x0154 posture values (names follow the component; still
-// unverified against the radar firmware).
+// 0x0117 byte 12 / 0x0154 posture values. FW1 starts every track at 2 and
+// switches to 1 once it sees the person sit down (docs/protocol.md); it never
+// sends 3.
 const POSTURES = {
-  1: { label: "standing", icon: "mdi:human-handsdown" },
-  2: { label: "sitting", icon: "mdi:seat-recline-normal" },
+  1: { label: "sitting", icon: "mdi:seat-recline-normal" },
+  2: { label: "standing", icon: "mdi:human-handsdown" },
   3: { label: "lying", icon: "mdi:bed" },
 };
 
 // Occupancy heat map (the sensor's occupancy_heatmap text sensor; format in
 // fp2_component.h). 25 cm cells: 32 radar half-columns by 28 rows (7 m),
-// time split by posture 0-3 (unknown, standing, sitting, lying).
+// time split by posture 0-3 (unknown, sitting, standing, lying).
 const HEAT_COLS = 32;
 const HEAT_ROWS = 28;
 const HEAT_CELLS = HEAT_COLS * HEAT_ROWS;
@@ -59,8 +60,8 @@ const HEAT_TOD = [
 ];
 const HEAT_DAYS = [["all", "Every day", null], ["weekdays", "Weekdays", [0, 1, 2, 3, 4]], ["weekends", "Weekends", [5, 6]]];
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-const HEAT_FILTERS = [["all", "All"], ["1", "Standing"], ["2", "Sitting"], ["3", "Lying"]];
-const HEAT_POSTURE_NAMES = ["posture unknown", "standing", "sitting", "lying"];
+const HEAT_FILTERS = [["all", "All"], ["2", "Standing"], ["1", "Sitting"], ["3", "Lying"]];
+const HEAT_POSTURE_NAMES = ["posture unknown", "sitting", "standing", "lying"];
 // One-hue sequential ramp (6 bins, low to high). In dark mode it runs the
 // other way so near-zero recedes into the dark floor.
 const HEAT_RAMP = {
@@ -1331,7 +1332,7 @@ class AqaraFP2Card extends HTMLElement {
       h("b", { text: total >= 1 ? `${fmtDuration(total)}${filterName}` : `No time${filterName} here` }),
       h("span", { text: `${this._heatCellPlace(cell)}${zi >= 0 ? ` · ${zones[zi].label}` : ""}` }),
     ];
-    const split = [1, 2, 3, 0].filter((p) => per[p] >= 1).map((p) => `${HEAT_POSTURE_NAMES[p]} ${fmtDuration(per[p])}`);
+    const split = [2, 1, 3, 0].filter((p) => per[p] >= 1).map((p) => `${HEAT_POSTURE_NAMES[p]} ${fmtDuration(per[p])}`);
     if (this._heat.filter === "all" && split.length) lines.push(h("span", { text: split.join(" · ") }));
     tip.replaceChildren(...lines);
     const [px, py] = this._toPct(gx + 0.25, gy);
@@ -1414,7 +1415,7 @@ class AqaraFP2Card extends HTMLElement {
       wrap.append(h("div", { class: "hint", text: d.samples ? "Nobody was tracked in this range." : `No heat-map history in the last ${this._heatRangeLabel()} yet.` }));
       return wrap;
     }
-    const cols = [1, 2, 3, 0].filter((p) => total[p] >= 1);
+    const cols = [2, 1, 3, 0].filter((p) => total[p] >= 1);
     const fmt = (v) => (v >= 1 ? fmtDuration(v) : "–");
     const sum = (r) => r.per.reduce((a, b) => a + b, 0);
     const table = h("table", { class: "heat-table" },
