@@ -32,6 +32,12 @@ Compared with upstream it:
 
 **Added**
 
+- **Full 20 × 16 (10 m × 8 m) grid support** on `aqara_fp2`
+  ([configuration.md](configuration.md#grid-format)): YAML grids now accept
+  either 14 × 14 or the radar's native 20 × 16 layout; `get_map_config` keeps
+  the 56-character hex fields for existing cards while adding `full_rows: 20`,
+  `full_cols: 16` and 80-character `*_full` hex fields; `set_map_config`
+  accepts either 56- or 80-character hex grids.
 - **Over-the-air migration from stock: `fp2-migrate`** (`tools/fp2-migrate`,
   [ota-migration.md](ota-migration.md)). **Lightly tested.** A Linux tool
   that moves a stock FP2 to ESPHome without opening the case. It pairs the

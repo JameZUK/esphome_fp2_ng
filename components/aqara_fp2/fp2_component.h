@@ -654,6 +654,7 @@ public:
 
   // Grid format conversion
   std::string grid_to_hex_card_format(const GridMap &grid);
+  std::string grid_to_hex_full_format(const GridMap &grid);
 
   // Map configuration
   void set_map_config_json(const std::string &json) { map_config_json_ = json; }

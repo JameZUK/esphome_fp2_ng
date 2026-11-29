@@ -428,10 +428,12 @@ row     = floor(y_cm / 50)
 in_cell = (((grid[2*row] << 8) | grid[2*row + 1]) >> (15 - col)) & 1
 ```
 
-### YAML grids (14 × 14)
+### YAML grids (14 × 14 and 20 × 16)
 
-YAML grids are 14 × 14. At build time `user_grid_to_radar` (`__init__.py`)
-places user column c at radar column c + offset, where the offset follows
+YAML grids may be either 14 × 14 or 20 × 16.
+
+For a **14 × 14** grid, `user_grid_to_radar` (`__init__.py`) places user
+column c at radar column c + offset, where the offset follows
 `mounting_position` (`GRID_COL_OFFSETS`). The leftmost character of a row is
 user column 0.
 
@@ -439,12 +441,20 @@ user column 0.
 |-------|--------|-----------------------------------------|
 | left corner | 0 | 0–13, the whole valid area |
 | right corner | 2 | 2–15, the whole valid area |
-| wall | 1 | 1–14, centred (±3.5 m); radar columns 0 and 15 can't be reached |
+| wall | 1 | 1–14, centred (±3.5 m); use 20 × 16 for columns 0 and 15 and rows 14–19 |
 
-Rows map 1:1: user rows 0–13 are radar rows 0–13 (0–7 m). On a wall mount
-radar rows 14–19 (7–10 m) can't be reached. The offset applies to every YAML
-grid: zones, `edge_grid`, `exit_grid`, `interference_grid` and
-`falldown_blind_zone`. The device reports it to the card as `grid_col_offset`.
+Rows map 1:1: user rows 0–13 are radar rows 0–13 (0–7 m).
+
+For a **20 × 16** grid, `user_grid_to_radar` packs all 20 rows × 16 columns
+directly into the 40-byte bitmap with no offset shift (leftmost character =
+radar column 0 = bit 15, row 0 nearest the sensor), covering the full
+8 m × 10 m wall-mount field.
+
+The grid parser applies to every YAML grid: zones, `edge_grid`, `exit_grid`,
+`interference_grid` and `falldown_blind_zone`. The device reports the 14 × 14
+offset to the card as `grid_col_offset`, exposes both 56-character (14-row)
+and 80-character (`*_full`, 20-row) hex strings in `get_map_config`, and
+accepts either length in `set_map_config`.
 
 ### Edge grid (0x0107)
 

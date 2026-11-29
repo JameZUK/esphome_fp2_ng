@@ -2475,6 +2475,17 @@ std::string FP2Component::grid_to_hex_card_format(const GridMap &grid) {
   return result;
 }
 
+std::string FP2Component::grid_to_hex_full_format(const GridMap &grid) {
+  std::string result;
+  result.reserve(80);  // 20 rows * 2 bytes * 2 hex chars (full 10 m x 8 m radar grid)
+  for (int i = 0; i < 40; i++) {
+    char hex[3];
+    snprintf(hex, sizeof(hex), "%02x", grid[i]);
+    result += hex;
+  }
+  return result;
+}
+
 void FP2Component::dump_config() {
   ESP_LOGCONFIG(TAG, "Aqara FP2 (built " __DATE__ " " __TIME__ "):");
   ESP_LOGCONFIG(TAG, "  Debug Mode: %s", debug_mode_ ? "ON" : "OFF");
@@ -2559,15 +2570,25 @@ void FP2Component::json_get_map_data(JsonObject root) {
   root["heatmap"] = heatmap_sensor_ != nullptr;
 
   // Live grids (an unset grid is reported as empty).
+  // Keep 56-char (14-row) fields for existing Lovelace cards, plus 80-char
+  // (full 20x16 = 10 m x 8 m) *_full fields for full-grid consumers.
+  root["full_rows"] = 20;
+  root["full_cols"] = 16;
   static const char *const KEYS[3] = {"edge_grid", "exit_grid", "interference_grid"};
+  static const char *const FULL_KEYS[3] = {"edge_grid_full", "exit_grid_full", "interference_grid_full"};
   static const char *const NAMES[3] = {"edge", "exit", "interference"};
   JsonObject overrides = root["overrides"].to<JsonObject>();
   for (int i = 0; i < 3; i++) {
     auto layer = static_cast<MapLayer>(i);
-    root[KEYS[i]] = grid_to_hex_card_format(layer_has_(layer) ? layer_grid_(layer) : GridMap{});
+    const GridMap &g = layer_has_(layer) ? layer_grid_(layer) : GridMap{};
+    root[KEYS[i]] = grid_to_hex_card_format(g);
+    root[FULL_KEYS[i]] = grid_to_hex_full_format(g);
     overrides[NAMES[i]] = layer_state_[i].overridden;
   }
-  if (has_learned_exit_grid_) root["learned_exit_grid"] = grid_to_hex_card_format(learned_exit_grid_);
+  if (has_learned_exit_grid_) {
+    root["learned_exit_grid"] = grid_to_hex_card_format(learned_exit_grid_);
+    root["learned_exit_grid_full"] = grid_to_hex_full_format(learned_exit_grid_);
+  }
 
   JsonArray zones_array = root["zones"].to<JsonArray>();
   for (size_t i = 0; i < zones_.size(); i++) {
@@ -2580,6 +2601,7 @@ void FP2Component::json_get_map_data(JsonObject root) {
     zone_obj["label_overridden"] = zone->label_overridden;
     zone_obj["sensitivity"] = zone->sensitivity;
     zone_obj["grid"] = grid_to_hex_card_format(zone->grid);
+    zone_obj["grid_full"] = grid_to_hex_full_format(zone->grid);
     zone_obj["overridden"] = zone->overridden;
     // Friendly names of the zone's entities. "name" (the presence entity)
     // is kept for cards older than v2.
@@ -2748,9 +2770,12 @@ void FP2Component::reset_map_to_yaml_() {
   global_preferences->sync();
 }
 
-// 56 hex chars (card format, rows 0-13) -> 40-byte radar grid.
-static bool parse_card_hex_grid(const char *hex, GridMap &out) {
-  if (hex == nullptr || strlen(hex) != 56) return false;
+// 56 hex chars (card format, rows 0-13) OR 80 hex chars (full 20x16 radar grid) -> 40-byte radar grid.
+static bool parse_card_hex_grid(const char *hex, GridMap &out, bool *is_full_20 = nullptr) {
+  if (hex == nullptr) return false;
+  const size_t len = strlen(hex);
+  if (len != 56 && len != 80) return false;
+  const int nbytes = static_cast<int>(len / 2);
   auto nibble = [](char c) -> int {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'a' && c <= 'f') return c - 'a' + 10;
@@ -2758,18 +2783,20 @@ static bool parse_card_hex_grid(const char *hex, GridMap &out) {
     return -1;
   };
   out.fill(0);
-  for (int i = 0; i < 28; i++) {
+  for (int i = 0; i < nbytes; i++) {
     int hi = nibble(hex[2 * i]), lo = nibble(hex[2 * i + 1]);
     if (hi < 0 || lo < 0) return false;
     out[i] = (uint8_t) ((hi << 4) | lo);
   }
+  if (is_full_20 != nullptr) *is_full_20 = (len == 80);
   return true;
 }
 
 // set_map_config: {"edge_grid": hex, "exit_grid": hex, "interference_grid": hex,
 //   "zones": [{"index": 0, "grid": hex, "sensitivity": 1-3, "label": "Desk"}]}
-// or {"reset": true}. Every zone field is optional; an empty label goes back
-// to the YAML name.
+// or {"reset": true}. Grids may be 56 hex chars (14 rows) or 80 hex chars
+// (full 20x16 radar grid). Every zone field is optional; an empty label goes
+// back to the YAML name.
 // Everything is validated before anything changes. Responds with
 // {"success": bool, "error": "...", "map": <json_get_map_data>}.
 void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
@@ -2794,18 +2821,20 @@ void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
 
   static const char *const KEYS[3] = {"edge_grid", "exit_grid", "interference_grid"};
   bool layer_set[3] = {false, false, false};
+  bool layer_full[3] = {false, false, false};
   GridMap layer_new[3]{};
   for (int i = 0; i < 3; i++) {
     JsonVariantConst v = in[KEYS[i]];
     if (v.isNull()) continue;
-    if (!v.is<const char *>() || !parse_card_hex_grid(v.as<const char *>(), layer_new[i]))
-      return fail("grids must be 56-character hex strings");
+    if (!v.is<const char *>() || !parse_card_hex_grid(v.as<const char *>(), layer_new[i], &layer_full[i]))
+      return fail("grids must be 56- or 80-character hex strings");
     layer_set[i] = true;
   }
 
   struct ZoneChange {
     FP2Zone *zone;
     bool set_grid;
+    bool full_grid;
     GridMap grid;
     uint8_t sensitivity;
     bool set_sensitivity;
@@ -2819,11 +2848,11 @@ void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
     for (JsonVariantConst z : zones_v.as<JsonArrayConst>()) {
       int idx = z["index"] | -1;
       if (idx < 0 || idx >= (int) zones_.size()) return fail("zone index out of range");
-      ZoneChange c{zones_[idx], false, {}, zones_[idx]->sensitivity, false, false, {}};
+      ZoneChange c{zones_[idx], false, false, {}, zones_[idx]->sensitivity, false, false, {}};
       JsonVariantConst g = z["grid"];
       if (!g.isNull()) {
-        if (!g.is<const char *>() || !parse_card_hex_grid(g.as<const char *>(), c.grid))
-          return fail("zone grids must be 56-character hex strings");
+        if (!g.is<const char *>() || !parse_card_hex_grid(g.as<const char *>(), c.grid, &c.full_grid))
+          return fail("zone grids must be 56- or 80-character hex strings");
         c.set_grid = true;
       }
       JsonVariantConst s = z["sensitivity"];
@@ -2851,13 +2880,13 @@ void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
   if (!layer_set[0] && !layer_set[1] && !layer_set[2] && zone_changes.empty())
     return fail("nothing to change");
 
-  // Apply, save, send. The card format covers rows 0-13 (0-7 m); keep rows
-  // 14-19 of the current grid (e.g. what auto-calibration marked further out).
+  // Apply, save, send. The 56-char card format covers rows 0-13 (0-7 m); keep
+  // rows 14-19 of the current grid unless a full 80-char (20x16) grid was sent.
   auto keep_far_rows = [](GridMap &dst, const GridMap &cur) { std::copy(cur.begin() + 28, cur.end(), dst.begin() + 28); };
   for (int i = 0; i < 3; i++) {
     if (!layer_set[i]) continue;
     auto layer = static_cast<MapLayer>(i);
-    if (layer_has_(layer)) keep_far_rows(layer_new[i], layer_grid_(layer));
+    if (!layer_full[i] && layer_has_(layer)) keep_far_rows(layer_new[i], layer_grid_(layer));
     layer_grid_(layer) = layer_new[i];
     layer_has_(layer) = true;
     persist_layer_(layer);
@@ -2878,7 +2907,7 @@ void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
     if (!c.set_grid && !c.set_sensitivity)
       continue;  // a rename only: the radar's map is unchanged
     if (c.set_grid) {
-      keep_far_rows(c.grid, c.zone->grid);
+      if (!c.full_grid) keep_far_rows(c.grid, c.zone->grid);
       c.zone->grid = c.grid;
     }
     c.zone->sensitivity = c.sensitivity;
