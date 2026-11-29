@@ -554,12 +554,17 @@ async def to_code(config):
 
     if CONF_RADAR_FIRMWARE_URL in config or CONF_RADAR_FIRMWARE_UPDATE in config:
         cg.add_define("USE_RADAR_FW_HTTP")
-        # ESPHome 2026.x excludes esp_http_client unless requested; older
-        # releases have no helper and always build it.
-        if hasattr(esp32, "include_builtin_idf_component"):
+        # ESPHome 2026.x leaves out esp_http_client, TLS and the certificate
+        # bundle unless a component asks; older releases always build them.
+        if hasattr(esp32, "request_http_client"):
+            esp32.request_http_client()
+        elif hasattr(esp32, "include_builtin_idf_component"):
             esp32.include_builtin_idf_component("esp_http_client")
-        # HTTPS via GitHub raw — needs mbedTLS certificate bundle
-        esp32.add_idf_sdkconfig_option("CONFIG_MBEDTLS_CERTIFICATE_BUNDLE", True)
+        # HTTPS (e.g. GitHub raw) verifies the server with the mbedTLS bundle.
+        if hasattr(esp32, "require_certificate_bundle"):
+            esp32.require_certificate_bundle()
+        else:
+            esp32.add_idf_sdkconfig_option("CONFIG_MBEDTLS_CERTIFICATE_BUNDLE", True)
     if CONF_RADAR_FIRMWARE_URL in config:
         cg.add(var.set_radar_firmware_url(config[CONF_RADAR_FIRMWARE_URL]))
     if update_conf := config.get(CONF_RADAR_FIRMWARE_UPDATE):
