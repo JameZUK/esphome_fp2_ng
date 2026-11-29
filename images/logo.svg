@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-labelledby="title">
+  <title id="title">esphome_fp2_ng</title>
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#12425f"/>
+      <stop offset="1" stop-color="#0b2233"/>
+    </linearGradient>
+    <radialGradient id="field" cx="128" cy="60" r="150" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#4fc3f7" stop-opacity="0.42"/>
+      <stop offset="1" stop-color="#4fc3f7" stop-opacity="0.06"/>
+    </radialGradient>
+    <clipPath id="fan">
+      <path d="M128 60 L31.8 156.2 A136 136 0 0 0 224.2 156.2 Z"/>
+    </clipPath>
+  </defs>
+
+  <!-- tile -->
+  <rect x="8" y="8" width="240" height="240" rx="54" fill="url(#tile)"/>
+  <rect x="9.5" y="9.5" width="237" height="237" rx="52.5" fill="none" stroke="#4fc3f7" stroke-opacity="0.28" stroke-width="3"/>
+
+  <!-- radar field: the sensor's view, as on the card's map -->
+  <path d="M128 60 L31.8 156.2 A136 136 0 0 0 224.2 156.2 Z" fill="url(#field)"/>
+  <g clip-path="url(#fan)" fill="none" stroke="#81d4fa" stroke-linecap="round">
+    <circle cx="128" cy="60" r="56" stroke-width="5" stroke-opacity="0.75"/>
+    <circle cx="128" cy="60" r="96" stroke-width="5" stroke-opacity="0.5"/>
+    <circle cx="128" cy="60" r="134" stroke-width="5" stroke-opacity="0.3"/>
+  </g>
+
+  <!-- a person walking in, with a trail -->
+  <path d="M40 214 C 62 198, 70 176, 88 160" fill="none" stroke="#ff9800" stroke-width="7"
+        stroke-linecap="round" stroke-opacity="0.55"/>
+  <circle cx="91" cy="156" r="27" fill="#ff9800" fill-opacity="0.22"/>
+  <circle cx="91" cy="156" r="17" fill="#ff9800"/>
+
+  <!-- a person sitting still -->
+  <circle cx="172" cy="182" r="27" fill="#ba68c8" fill-opacity="0.22"/>
+  <circle cx="172" cy="182" r="17" fill="#ba68c8"/>
+
+  <!-- the FP2 -->
+  <rect x="94" y="42" width="68" height="34" rx="17" fill="#03a9f4"/>
+  <circle cx="128" cy="59" r="7" fill="#ffffff"/>
+</svg>

@@ -99,7 +99,7 @@ that fails and there is more than one FP2, set `service_prefix`.
 
 ## Heat map
 
-![Heat map over 24 hours: time per cell, the time-per-zone table, busiest spots and the day-by-hour chart](../images/card-heatmap.png)
+![Heat map over the last 7 days: time per cell, the time-per-zone table, busiest spots and the day-by-hour chart](../images/card-heatmap.png)
 
 The **heat map** button (next to the pencil) switches the map to where people
 spent time. It needs the sensor's `occupancy_heatmap` entity
