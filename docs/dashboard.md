@@ -42,6 +42,20 @@ editor. The YAML options are:
 
 The card needs one of `device`, `entity_prefix` or `entities.targets`.
 
+**Width in a sections dashboard.** The card asks for the full section width
+(12 columns). If it comes out narrower, for example because the dashboard
+saved a smaller size earlier, set the width in the card's **Layout** tab, or
+in its YAML:
+
+```yaml
+type: custom:aqara-fp2-card
+device: <device id>
+grid_options:
+  columns: 12   # full width; 6 (half) is the narrowest the card allows
+```
+
+Tip from [#13](https://github.com/JameZUK/esphome_fp2_ng/issues/13).
+
 ### Entity discovery
 
 The card finds the device's entities by these entity ID endings, which come
