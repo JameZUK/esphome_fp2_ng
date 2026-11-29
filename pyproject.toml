@@ -10,7 +10,7 @@ dependencies = [
 ]
 
 [tool.pytest.ini_options]
-# Tests for custom_components/aqara_fp2_firmware; they need
+# Tests for custom_components/aqara_fp2; they need
 # pytest-homeassistant-custom-component (not installed by default).
 testpaths = ["tests"]
 asyncio_mode = "auto"

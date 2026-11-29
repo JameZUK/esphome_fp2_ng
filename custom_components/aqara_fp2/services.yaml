@@ -17,4 +17,4 @@ import_radar_image:
       required: false
       selector:
         config_entry:
-          integration: aqara_fp2_firmware
+          integration: aqara_fp2

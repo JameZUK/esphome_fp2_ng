@@ -41,6 +41,7 @@
       <button data-mode="Sleep Monitoring">Sleep mode</button>
       <button id="pause">Pause people</button>
       <button id="nosave">Toggle set_map_config</button>
+      <button id="archive">Toggle heat-map archive</button>
     </div>
     <div id="host"></div>
     <div id="log"></div>
@@ -176,6 +177,7 @@
         "sensor.fp2_bedroom_bed_people_count": "Bed People Count", "sensor.fp2_bedroom_bed_posture": "Bed Posture",
         "binary_sensor.fp2_bedroom_desk_presence": "Desk Presence",
         "sensor.fp2_bedroom_occupancy_heatmap": "Occupancy Heatmap",
+        "update.fp2_bedroom_radar_firmware": "Radar Firmware",
       };
       const states = {};
       const set = (id, state, attrs = {}) => (states[id] = { entity_id: id, state: String(state), attributes: { friendly_name: `FP2 Bedroom ${ents[id] || id}`, ...attrs }, last_changed: new Date().toISOString() });
@@ -199,6 +201,7 @@
       set("sensor.fp2_bedroom_bed_posture", "none");
       set("binary_sensor.fp2_bedroom_desk_presence", "off");
       set("sensor.fp2_bedroom_occupancy_heatmap", "AQAAPA==");
+      set("update.fp2_bedroom_radar_firmware", "on", { installed_version: "86", latest_version: "100", in_progress: false, title: "Aqara FP2 radar firmware" });
 
       // ---- heat-map history: minute summaries in the device's format ----
       // A desk (sitting, long), a bed (lying, nights), a path from the door
@@ -230,6 +233,7 @@
       }
 
       let saveEnabled = true;
+      let archiveEnabled = true;
       const services = () => ({ esphome: { fp2_bedroom_get_map_config: {}, ...(saveEnabled ? { fp2_bedroom_set_map_config: {} } : {}) } });
 
       function makeHass() {
@@ -239,10 +243,36 @@
           devices: { [DEV]: { id: DEV, name: "FP2 Bedroom", name_by_user: null } },
           services: services(),
           themes: { darkMode: document.body.classList.contains("dark") },
+          config: { time_zone: "Europe/London" },
           callWS: async (msg) => {
-            log(`callWS ${msg.type} ${msg.start_time} → ${msg.end_time}`);
+            log(`callWS ${msg.type} ${msg.start_time || msg.start || "(all)"} → ${msg.end_time || msg.end}${msg.hours ? " hours " + msg.hours : ""}${msg.weekdays ? " days " + msg.weekdays : ""}${msg.cells ? ` cells ${msg.cells.length}` : ""}`);
             await new Promise((r) => setTimeout(r, 300));
-            if (msg.type !== "history/history_during_period") throw new Error("unknown command");
+            if (msg.type === "aqara_fp2/heatmap") {
+              // Mirrors the Aqara FP2 integration's archive (400 days kept).
+              if (!archiveEnabled) throw { code: "unknown_command", message: "Unknown command." };
+              const end = Date.parse(msg.end), start = msg.start ? Date.parse(msg.start) : end - 400 * 86400e3;
+              const cells = new Map(), profile = new Map();
+              const zone = msg.cells ? new Set(msg.cells) : null;
+              let first = null;
+              for (const row of heatHistory(Math.max(start, end - 400 * 86400e3), end)) {
+                const t = row.lu * 1000, dt = new Date(t);
+                const wd = (dt.getDay() + 6) % 7, hr = dt.getHours();
+                if ((msg.hours && !msg.hours.includes(hr)) || (msg.weekdays && !msg.weekdays.includes(wd))) continue;
+                if (first === null) first = t;
+                const b = Uint8Array.from(atob(row.s), (c) => c.charCodeAt(0));
+                for (let o = 4; o + 3 <= b.length; o += 3) {
+                  const w = (b[o] << 16) | (b[o + 1] << 8) | b[o + 2], cell = w >>> 14, p = (w >> 12) & 3, secs = w & 0xfff;
+                  cells.set(`${cell},${p}`, (cells.get(`${cell},${p}`) || 0) + secs);
+                  if (!zone || zone.has(cell)) profile.set(`${wd},${hr},${p}`, (profile.get(`${wd},${hr},${p}`) || 0) + secs);
+                }
+              }
+              return {
+                entity_id: msg.entity_id, keep_days: 0, backfilled: true, first: first && new Date(first).toISOString(), last: new Date(end).toISOString(),
+                cells: [...cells].map(([k, v]) => [...k.split(",").map(Number), v]),
+                profile: [...profile].map(([k, v]) => [...k.split(",").map(Number), v]),
+              };
+            }
+            if (msg.type !== "history/history_during_period") throw { code: "unknown_command", message: "Unknown command." };
             const start = Math.max(Date.parse(msg.start_time), Date.now() - 12 * 86400e3); // pretend the recorder keeps 12 days
             return { [msg.entity_ids[0]]: heatHistory(start, Date.parse(msg.end_time)) };
           },
@@ -293,6 +323,7 @@
       document.getElementById("theme").onclick = () => { document.body.classList.toggle("dark"); document.body.classList.toggle("light"); };
       document.getElementById("width").onclick = () => document.getElementById("host").classList.toggle("narrow");
       document.getElementById("pause").onclick = () => (paused = !paused);
+      document.getElementById("archive").onclick = () => { archiveEnabled = !archiveEnabled; log(`heat-map archive ${archiveEnabled ? "on" : "off"}`); push(); };
       document.getElementById("nosave").onclick = () => { saveEnabled = !saveEnabled; log(`set_map_config ${saveEnabled ? "on" : "off"}`); push(); };
       document.querySelectorAll("[data-mode]").forEach((b) => (b.onclick = () => { set("select.fp2_bedroom_operating_mode", b.dataset.mode); push(); }));
       window.__fp2 = { fw, setMap, mapJson, push, states };

@@ -70,8 +70,8 @@ class Fp2FirmwareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     When it offers a radar image newer than the one already kept, the image is
     downloaded, checked (size, MD5, MSTR header, trailer CRC32) and saved with a
-    manifest under <config>/aqara_fp2_firmware, which Home Assistant serves at
-    /aqara_fp2_firmware/. The cloud only offers firmware to a device whose stored
+    manifest under <config>/aqara_fp2, which Home Assistant serves at
+    /aqara_fp2/. The cloud only offers firmware to a device whose stored
     version is older, so the newest image is kept after the offer disappears.
 
     The cloud offers the radar file only to an FP2 already on the newest ESP32

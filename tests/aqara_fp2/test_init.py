@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
-from custom_components.aqara_fp2_firmware.const import (
+from custom_components.aqara_fp2.const import (
     CONF_DIDS,
     CONF_REPORT_DIDS,
     REPORT_VERSION_PATH,
@@ -94,13 +94,13 @@ async def test_keeps_offered_radar_image(hass: HomeAssistant, aioclient_mock, ra
     manifest = json.loads((files / MANIFEST_FILE).read_text())
     radar = manifest["radar"]
     assert radar["version"] == 100
-    assert radar["url"] == f"http://192.168.4.2:8123/aqara_fp2_firmware/{kept.name}"
+    assert radar["url"] == f"http://192.168.4.2:8123/aqara_fp2/firmware/{kept.name}"
     assert radar["md5"] == hashlib.md5(radar_image).hexdigest()
     assert radar["size"] == len(radar_image)
 
     state = sensor_state(hass)
     assert state.state == "100"
-    assert state.attributes["manifest_url"] == "http://192.168.4.2:8123/aqara_fp2_firmware/radar_manifest.json"
+    assert state.attributes["manifest_url"] == "http://192.168.4.2:8123/aqara_fp2/firmware/radar_manifest.json"
     offered = state.attributes["devices"]["lumi1.bbbb"]["offered"]
     assert set(offered) == {"zigbee"} and offered["zigbee"]["version"] == "1.3.6_0003.0100"
     assert state.attributes["verified_by"] == "MD5 from Aqara"
@@ -157,7 +157,7 @@ async def test_known_radar_file_next_to_the_app(hass: HomeAssistant, aioclient_m
     name = f"20250923130946_lumi.motion.agl001_radar_V0100_20250920_{md5[-6:].upper()}.bin"
     aioclient_mock.get(HOST + FIRMWARE_PATH, json=main_only_reply())
     aioclient_mock.get(f"{FOLDER}/{name}", content=radar_image)
-    with patch("custom_components.aqara_fp2_firmware.coordinator.KNOWN_RADAR_FILES", {100: name}):
+    with patch("custom_components.aqara_fp2.coordinator.KNOWN_RADAR_FILES", {100: name}):
         await setup(hass, make_entry(), tmp_path)
     state = sensor_state(hass)
     assert state.state == "100"
@@ -171,7 +171,7 @@ async def test_known_radar_file_wrong_md5_suffix(hass: HomeAssistant, aioclient_
     name = "20250923130946_lumi.motion.agl001_radar_V0100_20250920_445ED8.bin"
     aioclient_mock.get(HOST + FIRMWARE_PATH, json=main_only_reply())
     aioclient_mock.get(f"{FOLDER}/{name}", content=radar_image)
-    with patch("custom_components.aqara_fp2_firmware.coordinator.KNOWN_RADAR_FILES", {100: name}):
+    with patch("custom_components.aqara_fp2.coordinator.KNOWN_RADAR_FILES", {100: name}):
         await setup(hass, make_entry(), tmp_path)
     state = sensor_state(hass)
     assert state.state == "unknown" and "445ed8" in state.attributes["last_error"]
@@ -188,7 +188,7 @@ async def test_report_one_build_behind(hass: HomeAssistant, aioclient_mock, rada
     aioclient_mock.get(HOST + FIRMWARE_PATH, side_effect=firmware)
     aioclient_mock.post(HOST + REPORT_VERSION_PATH, json={"code": 0, "result": ""})
     aioclient_mock.get(CDN, content=radar_image)
-    with patch("custom_components.aqara_fp2_firmware.coordinator.KNOWN_RADAR_FILES", {}):
+    with patch("custom_components.aqara_fp2.coordinator.KNOWN_RADAR_FILES", {}):
         await setup(hass, make_entry(**{CONF_REPORT_DIDS: ["lumi1.bbbb"]}), tmp_path)
     reports = [c for c in aioclient_mock.mock_calls if c[1].path == REPORT_VERSION_PATH]
     assert len(reports) == 1
@@ -199,7 +199,7 @@ async def test_report_one_build_behind(hass: HomeAssistant, aioclient_mock, rada
 
 async def test_no_report_without_opt_in(hass: HomeAssistant, aioclient_mock, tmp_path: Path) -> None:
     aioclient_mock.get(HOST + FIRMWARE_PATH, json=main_only_reply())
-    with patch("custom_components.aqara_fp2_firmware.coordinator.KNOWN_RADAR_FILES", {}):
+    with patch("custom_components.aqara_fp2.coordinator.KNOWN_RADAR_FILES", {}):
         await setup(hass, make_entry(), tmp_path)
     assert not any(c[1].path == REPORT_VERSION_PATH for c in aioclient_mock.mock_calls)
 

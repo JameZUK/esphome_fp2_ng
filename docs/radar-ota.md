@@ -116,8 +116,8 @@ different image, point `manifest_url` at your own file.
 
 ### Firmware from your Aqara account
 
-The **Aqara FP2 Firmware** integration (`custom_components/aqara_fp2_firmware`)
-gets Aqara's current radar image for you, using your own Aqara account:
+The **Aqara FP2** integration's **Aqara account** entry
+([home-assistant.md](home-assistant.md)) gets Aqara's current radar image for you, using your own Aqara account:
 
 1. You log in under **Settings → Devices & services → Add integration → Aqara
    FP2 Firmware** (region, email or phone, password), then pick your FP2s.
@@ -126,8 +126,8 @@ gets Aqara's current radar image for you, using your own Aqara account:
 3. When the cloud offers a radar image (`zigbee` type) newer than the one it
    has, it downloads the file from `cdn.aqara.com`. It keeps it only if the
    size, MD5 and [image check](#configuration) all pass.
-4. It saves the file and a manifest in `<config>/aqara_fp2_firmware/`. Home
-   Assistant serves them on your LAN at `/aqara_fp2_firmware/`.
+4. It saves the file and a manifest in `<config>/aqara_fp2/`. Home
+   Assistant serves them on your LAN at `/aqara_fp2/firmware/`.
 
 Point the update entity at that manifest. The **Latest FP2 radar firmware**
 sensor shows the exact URL in its `manifest_url` attribute:
@@ -136,7 +136,7 @@ sensor shows the exact URL in its `manifest_url` attribute:
 aqara_fp2:
   radar_firmware_update:
     name: "Radar Firmware"
-    manifest_url: http://192.168.1.10:8123/aqara_fp2_firmware/radar_manifest.json
+    manifest_url: http://192.168.1.10:8123/aqara_fp2/firmware/radar_manifest.json
 ```
 
 The FP2 then downloads only from Home Assistant, so it needs no internet
@@ -160,7 +160,7 @@ access.
     error shows in the device's `report_error`.
   - It changes only what Aqara has stored for that device. Online FP2s are
     never reported.
-- **Import radar image:** the `aqara_fp2_firmware.import_radar_image` action
+- **Import radar image:** the `aqara_fp2.import_radar_image` action
   keeps a radar file from any Aqara URL, after the same checks.
   - The build comes from the file name (`…_radar_V0100_…` is 100) or the
     `build` field.
@@ -174,7 +174,7 @@ access.
   They sit in Home Assistant's config entry. If the login expires, the
   integration logs in again; if that fails, Home Assistant asks for the
   password.
-- **What's public on your network:** the files under `/aqara_fp2_firmware/`
+- **What's public on your network:** the files under `/aqara_fp2/firmware/`
   need no login, because the FP2 can't log in. They are Aqara's firmware
   files and a manifest with their checksums.
 - **Terms:** the integration signs its requests with the Aqara Home app's

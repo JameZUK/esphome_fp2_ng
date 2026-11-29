@@ -46,7 +46,19 @@ const POSTURES = {
 const HEAT_COLS = 32;
 const HEAT_ROWS = 28;
 const HEAT_CELLS = HEAT_COLS * HEAT_ROWS;
-const HEAT_RANGES = [["1h", "1 h", 3600], ["24h", "24 h", 86400], ["7d", "7 days", 7 * 86400], ["30d", "30 days", 30 * 86400]];
+// [key, label, seconds back]; "all" = everything kept (the Aqara FP2
+// integration's archive; the recorder only keeps its keep_days).
+const HEAT_RANGES = [
+  ["1h", "Last hour", 3600], ["24h", "Last 24 hours", 86400], ["7d", "Last 7 days", 7 * 86400], ["30d", "Last 30 days", 30 * 86400],
+  ["90d", "Last 90 days", 90 * 86400], ["1y", "Last year", 365 * 86400], ["all", "All history", null],
+];
+// Time of day and days of the week, in Home Assistant's time zone.
+const HEAT_TOD = [
+  ["all", "All day", null], ["morning", "Mornings (6–12)", [6, 7, 8, 9, 10, 11]], ["afternoon", "Afternoons (12–18)", [12, 13, 14, 15, 16, 17]],
+  ["evening", "Evenings (18–23)", [18, 19, 20, 21, 22]], ["night", "Nights (23–6)", [23, 0, 1, 2, 3, 4, 5]],
+];
+const HEAT_DAYS = [["all", "Every day", null], ["weekdays", "Weekdays", [0, 1, 2, 3, 4]], ["weekends", "Weekends", [5, 6]]];
+const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const HEAT_FILTERS = [["all", "All"], ["1", "Standing"], ["2", "Sitting"], ["3", "Lying"]];
 const HEAT_POSTURE_NAMES = ["posture unknown", "standing", "sitting", "lying"];
 // One-hue sequential ramp (6 bins, low to high). In dark mode it runs the
@@ -81,6 +93,7 @@ const ROLES = {
   sleep_presence: ["binary_sensor", ["sleep_presence"]],
   fall: ["binary_sensor", ["fall_detected"]],
   heatmap: ["sensor", ["occupancy_heatmap"]],
+  radar_update: ["update", ["radar_firmware"]],
   calibrate_edge: ["button", ["calibrate_room_boundaries"]],
   calibrate_interference: ["button", ["calibrate_interference"]],
   clear_edge: ["button", ["clear_room_boundaries"]],
@@ -276,7 +289,8 @@ class AqaraFP2Card extends HTMLElement {
     this._lastUpdate = 0;
     this._pending = null;
     this._view = "live";
-    this._heat = { range: "24h", filter: "all", loading: false, error: null, data: null, key: null, fetchedAt: 0, lastSeen: null, hover: null };
+    this._heat = { range: "24h", filter: "all", tod: "all", days: "all", zone: "room", loading: false, error: null, data: null, key: null,
+      fetchedAt: 0, lastSeen: null, hover: null, source: null, rows: null, rowsKey: null };
   }
 
   setConfig(config) {
@@ -614,14 +628,25 @@ class AqaraFP2Card extends HTMLElement {
     });
     els.editor.addEventListener("click", (ev) => this._onEditorClick(ev));
     els.heatBar.addEventListener("click", (ev) => {
-      const b = ev.target.closest("button");
+      const b = ev.target.closest("button[data-filter]");
       if (!b) return;
-      if (b.dataset.range) this._heat.range = b.dataset.range;
-      else if (b.dataset.filter) this._heat.filter = b.dataset.filter;
-      else return;
+      this._heat.filter = b.dataset.filter;  // posture: filtered in the card, no refetch
       this._heat.hover = null;
-      this._fetchHeat();
       this._renderHeat();
+    });
+    els.heatBar.addEventListener("change", (ev) => {
+      const sel = ev.target.closest("select[data-heat]");
+      if (!sel) return;
+      this._heat[sel.dataset.heat] = sel.value;
+      this._heat.hover = null;
+      this._fetchHeat(true);
+      this._renderHeat();
+    });
+    els.panel.addEventListener("change", (ev) => {
+      const sel = ev.target.closest("select[data-heat]");
+      if (!sel) return;
+      this._heat[sel.dataset.heat] = sel.value;
+      this._fetchHeat(true);
     });
     this._bindPainting();
     this._bindHeatHover();
@@ -659,7 +684,7 @@ class AqaraFP2Card extends HTMLElement {
       this._mapConfig, this._layers, this._config.display_mode, this._config.show_grid, this._config.show_zone_labels,
       editing && [this._edit.rev, this._edit.layer, this._edit.zone],
       zones.map((z) => [z.occupied, z.people, z.label]),
-      heat && [this._heat.key, this._heat.version, this._heat.filter, this._dark(), this._heat.loading],
+      heat && [this._heat.key, this._heat.version, this._heat.filter, this._dark(), this._heat.loading, this._heat.zone],
     ]);
     if (!force && sig === this._staticSig) return;
     this._staticSig = sig;
@@ -881,6 +906,7 @@ class AqaraFP2Card extends HTMLElement {
     const sig = JSON.stringify([
       this._config.title, r.device?.name, r.device?.name_by_user, mode, radar, this._mapError, !!this._mapConfig, !!this._edit,
       ...["report", "presence", "people", "motion", "fall", "light", "mode", "heart_rate", "respiration", "sleep_state", "sleep_presence"].map((k) => st(k)?.state),
+      st("radar_update") && [st("radar_update").state, st("radar_update").attributes.installed_version, st("radar_update").attributes.latest_version, st("radar_update").attributes.in_progress, st("radar_update").attributes.update_percentage],
       zones.map((z) => [z.label, z.occupied, z.people, z.posture, z.motion]),
       this._view, this._view === "heat" && [this._heat.key, this._heat.version, this._heat.filter, this._heat.loading, this._heat.error],
     ]);
@@ -927,6 +953,17 @@ class AqaraFP2Card extends HTMLElement {
     if (light && !isNaN(parseFloat(light.state))) chips.push(this._chip(light, "mdi:brightness-5", `${Math.round(parseFloat(light.state))} lx`));
     const modeEnt = st("mode");
     if (modeEnt) chips.push(this._chip(modeEnt, "mdi:radar", modeEnt.state));
+    // The radar firmware is older than the newest image the sensor knows of
+    // (its Radar Firmware update entity). Tapping opens HA's update dialog.
+    const upd = st("radar_update");
+    if (upd?.state === "on" || upd?.attributes?.in_progress) {
+      const a = upd.attributes;
+      const pct = typeof a.update_percentage === "number" ? ` ${Math.round(a.update_percentage)}%` : "";
+      const text = a.in_progress ? `Updating radar${pct}` : `Radar ${a.installed_version ?? "?"} → ${a.latest_version ?? "?"}`;
+      const chip = this._chip(upd, a.in_progress ? "mdi:progress-download" : "mdi:update", text, "warn");
+      chip.title = a.in_progress ? "The radar firmware is being updated" : "A newer radar firmware is available. Tap for details.";
+      chips.push(chip);
+    }
     this._els.chips.replaceChildren(...chips);
 
     // banner
@@ -988,13 +1025,14 @@ class AqaraFP2Card extends HTMLElement {
   }
 
   _heatRangeLabel() {
-    return (HEAT_RANGES.find(([k]) => k === this._heat.range) || HEAT_RANGES[1])[1];
+    return (HEAT_RANGES.find(([k]) => k === this._heat.range) || HEAT_RANGES[1])[1].toLowerCase();
   }
 
   _setView(view) {
     if (view === this._view) return;
     this._view = view;
     this._heat.hover = null;
+    this._heat.source = null; // look for the archive again
     if (view === "heat") this._fetchHeat();
     this._renderHeat();
   }
@@ -1015,13 +1053,19 @@ class AqaraFP2Card extends HTMLElement {
     const show = this._view === "heat" && !this._edit;
     bar.hidden = !show;
     if (!show) return;
-    const seg = (data, k, label, active) =>
-      h("button", { class: `seg${active ? " active" : ""}`, dataset: { [data]: k }, "aria-pressed": String(active) }, label);
+    const select = (key, label, options) => {
+      const el = h("select", { class: "sel", dataset: { heat: key }, "aria-label": label },
+        ...options.map(([k, text]) => h("option", { value: k, text })));
+      el.value = this._heat[key];
+      return el;
+    };
     bar.replaceChildren(
-      h("div", { class: "segs small", role: "group", "aria-label": "Time range" },
-        ...HEAT_RANGES.map(([k, label]) => seg("range", k, label, this._heat.range === k))),
+      select("range", "Time range", HEAT_RANGES),
+      select("tod", "Time of day", HEAT_TOD),
+      select("days", "Days", HEAT_DAYS),
       h("div", { class: "segs small", role: "group", "aria-label": "Posture" },
-        ...HEAT_FILTERS.map(([k, label]) => seg("filter", k, label, this._heat.filter === k))),
+        ...HEAT_FILTERS.map(([k, label]) =>
+          h("button", { class: `seg${this._heat.filter === k ? " active" : ""}`, dataset: { filter: k }, "aria-pressed": String(this._heat.filter === k) }, label))),
     );
   }
 
@@ -1033,40 +1077,55 @@ class AqaraFP2Card extends HTMLElement {
     if (ent.last_updated !== this._heat.lastSeen && Date.now() - this._heat.fetchedAt > 60000) this._fetchHeat(true);
   }
 
+  // Heat cells of the zone the "when" chart shows, or null for the whole room.
+  _heatZoneCells(zones) {
+    const zi = this._heat.zone === "room" ? -1 : Number(this._heat.zone);
+    if (!(zi >= 0) || !zones[zi]) return null;
+    const out = [];
+    for (let i = 0; i < HEAT_CELLS; i++) if (this._zoneOfHeatCell(i, zones) === zi) out.push(i);
+    return out;
+  }
+
+  // Asks the Aqara FP2 integration's archive (any range, filtered on the
+  // server); without it, reads the recorder and filters here.
   async _fetchHeat(force) {
     const id = this._resolve().roles.heatmap;
     const ent = this._state(id);
     if (!ent || !this._hass.callWS) return;
     const range = HEAT_RANGES.find(([k]) => k === this._heat.range) || HEAT_RANGES[1];
-    const key = `${id}|${range[0]}`;
+    const tod = (HEAT_TOD.find(([k]) => k === this._heat.tod) || HEAT_TOD[0])[2];
+    const days = (HEAT_DAYS.find(([k]) => k === this._heat.days) || HEAT_DAYS[0])[2];
+    const zoneCells = this._heatZoneCells(this._zoneModels());
+    const key = JSON.stringify([id, range[0], this._heat.tod, this._heat.days, zoneCells]);
     if (!force && this._heat.key === key && Date.now() - this._heat.fetchedAt < 60000) return;
     if (this._heat.loading && this._heat.loadingKey === key) return;
     const token = (this._heat.token || 0) + 1;
     Object.assign(this._heat, { token, loading: true, loadingKey: key, error: null });
     this._renderHeat();
     const end = new Date();
-    const start = new Date(end.getTime() - range[2] * 1000);
+    const start = range[2] ? new Date(end.getTime() - range[2] * 1000) : null;
     try {
-      const res = await this._hass.callWS({
-        type: "history/history_during_period",
-        start_time: start.toISOString(),
-        end_time: end.toISOString(),
-        entity_ids: [id],
-        minimal_response: true,
-        no_attributes: true,
-        significant_changes_only: false,
-        include_start_time_state: false,
-      });
-      if (token !== this._heat.token) return;
-      const data = { cells: Array.from({ length: 4 }, () => new Float64Array(HEAT_CELLS)), samples: 0, first: null, start: start.getTime() };
-      for (const row of res?.[id] || []) {
-        const entries = decodeHeat(row.s ?? row.state);
-        if (!entries) continue;
-        const t = row.lu ? row.lu * 1000 : Date.parse(row.last_updated || row.last_changed || "");
-        if (!isNaN(t) && (data.first === null || t < data.first)) data.first = t;
-        data.samples++;
-        for (const e of entries) data.cells[e.posture][e.cell] += e.secs;
+      let data = null;
+      if (this._heat.source !== "recorder") {
+        try {
+          const res = await this._hass.callWS({
+            type: "aqara_fp2/heatmap",
+            entity_id: id,
+            end: end.toISOString(),
+            ...(start ? { start: start.toISOString() } : {}),
+            ...(tod ? { hours: tod } : {}),
+            ...(days ? { weekdays: days } : {}),
+            ...(zoneCells ? { cells: zoneCells } : {}),
+          });
+          data = this._heatFromArchive(res, start);
+          this._heat.source = "archive";
+        } catch (err) {
+          if (!["unknown_command", "not_found"].includes(err?.code)) throw err;
+          this._heat.source = "recorder";
+        }
       }
+      if (!data) data = await this._heatFromRecorder(id, range[0], start, end, tod, days, zoneCells);
+      if (token !== this._heat.token) return;
       Object.assign(this._heat, { data, key, fetchedAt: Date.now(), lastSeen: ent.last_updated, version: (this._heat.version || 0) + 1 });
     } catch (err) {
       if (token === this._heat.token) this._heat.error = err?.message || String(err);
@@ -1076,6 +1135,79 @@ class AqaraFP2Card extends HTMLElement {
         this._renderHeat();
       }
     }
+  }
+
+  _emptyHeat(start, source) {
+    return {
+      cells: Array.from({ length: 4 }, () => new Float64Array(HEAT_CELLS)),
+      profile: new Float64Array(7 * 24 * 4), // [(weekday * 24 + hour) * 4 + posture]
+      samples: 0, first: null, start: start ? start.getTime() : null, source,
+    };
+  }
+
+  _heatFromArchive(res, start) {
+    const d = this._emptyHeat(start, "archive");
+    d.first = res?.first ? Date.parse(res.first) : null;
+    d.keepDays = res?.keep_days;
+    d.backfilled = res?.backfilled;
+    for (const [cell, p, secs] of res?.cells || [])
+      if (cell >= 0 && cell < HEAT_CELLS && p >= 0 && p < 4) { d.cells[p][cell] += secs; d.samples++; }
+    for (const [wd, hr, p, secs] of res?.profile || [])
+      if (wd >= 0 && wd < 7 && hr >= 0 && hr < 24 && p >= 0 && p < 4) d.profile[(wd * 24 + hr) * 4 + p] += secs;
+    return d;
+  }
+
+  // Weekday (Mon = 0) and hour in Home Assistant's time zone, cached per hour.
+  _localSlot(t) {
+    const hourKey = Math.floor(t / 3600000);
+    this._slotCache ||= new Map();
+    let slot = this._slotCache.get(hourKey);
+    if (!slot) {
+      this._slotFmt ||= new Intl.DateTimeFormat("en-GB", {
+        timeZone: this._hass.config?.time_zone || undefined, weekday: "short", hour: "numeric", hourCycle: "h23",
+      });
+      const parts = Object.fromEntries(this._slotFmt.formatToParts(new Date(hourKey * 3600000)).map((p) => [p.type, p.value]));
+      slot = [Math.max(0, WEEKDAYS.indexOf(parts.weekday)), Number(parts.hour) % 24];
+      if (this._slotCache.size > 20000) this._slotCache.clear();
+      this._slotCache.set(hourKey, slot);
+    }
+    return slot;
+  }
+
+  async _heatFromRecorder(id, rangeKey, start, end, tod, days, zoneCells) {
+    const rowsKey = `${id}|${rangeKey}`;
+    if (this._heat.rowsKey !== rowsKey || Date.now() - (this._heat.rowsAt || 0) > 60000) {
+      const res = await this._hass.callWS({
+        type: "history/history_during_period",
+        start_time: (start || new Date(end.getTime() - 3650 * 86400 * 1000)).toISOString(),
+        end_time: end.toISOString(),
+        entity_ids: [id],
+        minimal_response: true,
+        no_attributes: true,
+        significant_changes_only: false,
+        include_start_time_state: false,
+      });
+      const rows = [];
+      for (const row of res?.[id] || []) {
+        const entries = decodeHeat(row.s ?? row.state);
+        const t = row.lu ? row.lu * 1000 : Date.parse(row.last_updated || row.last_changed || "");
+        if (entries && !isNaN(t)) rows.push({ t, entries });
+      }
+      Object.assign(this._heat, { rows, rowsKey, rowsAt: Date.now() });
+    }
+    const d = this._emptyHeat(start, "recorder");
+    const zoneSet = zoneCells ? new Set(zoneCells) : null;
+    for (const { t, entries } of this._heat.rows) {
+      const [wd, hr] = this._localSlot(t);
+      if ((tod && !tod.includes(hr)) || (days && !days.includes(wd))) continue;
+      if (d.first === null || t < d.first) d.first = t;
+      d.samples++;
+      for (const e of entries) {
+        d.cells[e.posture][e.cell] += e.secs;
+        if (!zoneSet || zoneSet.has(e.cell)) d.profile[(wd * 24 + hr) * 4 + e.posture] += e.secs;
+      }
+    }
+    return d;
   }
 
   // Seconds per heat cell for the posture filter.
@@ -1202,6 +1334,56 @@ class AqaraFP2Card extends HTMLElement {
     tip.hidden = false;
   }
 
+  // Day-of-week by hour-of-day grid of time spent, for the room or one zone.
+  _whenChart(zones) {
+    const d = this._heat.data;
+    const f = this._heat.filter;
+    const v = new Float64Array(7 * 24);
+    for (let slot = 0; slot < 7 * 24; slot++)
+      for (let p = 0; p < 4; p++) if (f === "all" || Number(f) === p) v[slot] += d.profile[slot * 4 + p];
+    let min = Infinity, max = 0, best = -1;
+    v.forEach((x, i) => {
+      if (x >= 1) { min = Math.min(min, x); if (x > max) { max = x; best = i; } }
+    });
+    const ramp = HEAT_RAMP[this._dark() ? "dark" : "light"];
+    const bin = (x) => (max <= min ? ramp.length - 1 : Math.min(ramp.length - 1, Math.floor((Math.log(x / min) / Math.log(max / min)) * ramp.length)));
+    const slotText = (i) => `${WEEKDAYS[Math.floor(i / 24)]} ${String(i % 24).padStart(2, "0")}:00–${String((i % 24) + 1).padStart(2, "0")}:00`;
+
+    const LW = 2.2, TH = 1.1; // label column width, hour-label row height
+    const svg = sv("svg", { class: "when-svg", viewBox: `0 0 ${LW + 24} ${TH + 7}`, role: "img",
+      "aria-label": max ? `When: busiest ${slotText(best)}` : "When: no time recorded" });
+    for (const hr of [0, 6, 12, 18]) svg.append(sv("text", { class: "when-label", x: LW + hr + 0.05, y: 0.75, text: `${String(hr).padStart(2, "0")}:00` }));
+    WEEKDAYS.forEach((day, wd) => svg.append(sv("text", { class: "when-label", x: 0, y: TH + wd + 0.68, text: day })));
+    for (let i = 0; i < 7 * 24; i++) {
+      const x = LW + (i % 24), y = TH + Math.floor(i / 24);
+      svg.append(sv("rect", { class: `when-cell${v[i] >= 1 ? "" : " empty"}`, x: x + 0.05, y: y + 0.05, width: 0.9, height: 0.9, rx: 0.15,
+        fill: v[i] >= 1 ? ramp[bin(v[i])] : null, dataset: undefined, "data-slot": i }));
+    }
+    const tip = h("div", { class: "when-tip", hidden: true, role: "status" });
+    const show = (ev) => {
+      const r = ev.target.closest?.("rect[data-slot]");
+      if (!r) { tip.hidden = true; return; }
+      const i = Number(r.getAttribute("data-slot"));
+      tip.replaceChildren(h("b", { text: v[i] >= 1 ? fmtDuration(v[i]) : "No time" }), h("span", { text: slotText(i) }));
+      const box = r.getBoundingClientRect(), host = chart.getBoundingClientRect();
+      tip.style.left = `${box.left - host.left + box.width / 2}px`;
+      tip.style.top = `${box.top - host.top}px`;
+      tip.hidden = false;
+    };
+    svg.addEventListener("pointermove", show);
+    svg.addEventListener("pointerdown", show);
+    svg.addEventListener("pointerleave", () => (tip.hidden = true));
+
+    const zoneSel = h("select", { class: "sel", dataset: { heat: "zone" }, "aria-label": "Area" },
+      h("option", { value: "room", text: "Whole room" }), ...zones.map((z, i) => h("option", { value: String(i), text: z.label })));
+    zoneSel.value = this._heat.zone;
+    const chart = h("div", { class: "when-chart" }, svg, tip);
+    return h("div", { class: "when" },
+      h("div", { class: "row" }, h("span", { class: "row-label", text: "When" }), zoneSel,
+        h("span", { class: "when-best", text: max ? `Busiest: ${slotText(best)} (${fmtDuration(max)})` : "No time recorded" })),
+      chart);
+  }
+
   // Person-time per zone and posture for the range, plus the busiest spots.
   _heatPanel(zones) {
     const wrap = h("div", { class: "heat-summary" });
@@ -1250,9 +1432,12 @@ class AqaraFP2Card extends HTMLElement {
           return h("li", {}, h("b", { text: fmtDuration(values[i]) }), ` ${this._heatCellPlace(i)}${zi >= 0 ? `, ${zones[zi].label}` : ""}`);
         }))));
     }
+    wrap.append(this._whenChart(zones));
     const notes = ["Times are person-time: two people for an hour count as 2 h."];
-    if (d.first && d.first - d.start > 3600 * 1000)
-      notes.push(`History starts ${new Date(d.first).toLocaleString()}; how far back it goes depends on the recorder's keep_days.`);
+    if (d.first && (d.start === null || d.first - d.start > 3600 * 1000))
+      notes.push(d.source === "archive"
+        ? `History starts ${new Date(d.first).toLocaleString()}.`
+        : `History starts ${new Date(d.first).toLocaleString()}: the recorder only keeps its keep_days. The Aqara FP2 integration's heat-map history keeps it longer.`);
     if (!this._mapConfig?.posture_reports) notes.push("Posture reports are off on the sensor, so posture shows as unknown.");
     wrap.append(h("div", { class: "hint small", text: notes.join(" ") }));
     return wrap;
@@ -1584,6 +1769,7 @@ const STYLES = `
     background: transparent; cursor: pointer; font-size: 0.85rem; color: var(--primary-text-color); --mdc-icon-size: 16px; }
   .chip.good { border-color: transparent; background: rgba(76,175,80,0.18); color: var(--success-color, #43a047); }
   .chip.accent { border-color: transparent; background: rgba(var(--rgb-primary-color, 3,169,244), 0.16); color: var(--primary-color); }
+  .chip.warn { border-color: transparent; background: rgba(255,152,0,0.18); color: var(--warning-color, #ef6c00); }
   .chip.bad { border-color: transparent; background: rgba(244,67,54,0.2); color: var(--error-color, #e53935); }
   .banner { margin: 0 4px 10px; padding: 8px 12px; border-radius: 10px; background: rgba(var(--rgb-primary-color, 3,169,244), 0.1); font-size: 0.85rem;
     color: var(--primary-text-color); --mdc-icon-size: 16px; }
@@ -1699,7 +1885,7 @@ const STYLES = `
   .legend.heat .l-zones .swatch { background: none; border: 1.5px dashed var(--primary-text-color); opacity: 0.7; }
   .legend.heat .l-interference .swatch { background: none; border: 1.5px solid rgba(239,83,80,0.75); }
   .legend.heat .l-exit .swatch { background: none; border: 1.5px solid rgba(76,175,80,0.8); }
-  .heat-bar { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; padding: 0 4px 10px; }
+  .heat-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 4px 10px; }
   .map-wrap.heat .target, .map-wrap.heat .zone-tag { pointer-events: none; }
   .map-wrap.heat .target { display: none; }
   .map-wrap.heat .zone-tag { opacity: 0.85; }
@@ -1726,6 +1912,18 @@ const STYLES = `
   .heat-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .heat-table th:not(:first-child) { text-align: right; }
   .heat-table .strong { font-weight: 600; }
+  .sel { font: inherit; font-size: 0.85rem; padding: 5px 8px; border-radius: 8px; border: 1px solid var(--divider-color);
+    background: var(--card-background-color); color: var(--primary-text-color); }
+  .when { display: flex; flex-direction: column; gap: 6px; }
+  .when-best { font-size: 0.8rem; color: var(--fp2-text2); }
+  .when-chart { position: relative; }
+  .when-svg { display: block; width: 100%; height: auto; }
+  .when-label { font-size: 0.55px; fill: var(--fp2-text2); }
+  .when-cell.empty { fill: var(--fp2-floor); }
+  .when-tip { position: absolute; transform: translate(-50%, calc(-100% - 4px)); display: flex; flex-direction: column; white-space: nowrap; pointer-events: none;
+    background: var(--card-background-color, #222); color: var(--primary-text-color); border: 1px solid var(--divider-color); border-radius: 8px;
+    padding: 5px 8px; font-size: 0.8rem; box-shadow: 0 4px 12px rgba(0,0,0,.25); z-index: 2; }
+  .when-tip span { color: var(--fp2-text2); }
   .heat-top { font-size: 0.85rem; }
   .heat-top ol { margin: 4px 0 0; padding-left: 20px; }
   .heat-top li { margin: 2px 0; color: var(--fp2-text2); }

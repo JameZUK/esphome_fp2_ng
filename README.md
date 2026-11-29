@@ -30,8 +30,16 @@ Forked from [hansihe/esphome_fp2](https://github.com/hansihe/esphome_fp2).
 - A Lovelace card with a live map: people with trails, zones that fill when
   occupied, the sensor's field of view and 1 m distance rings.
 - Status chips and a panel that follows the mode (zone list or sleep vitals).
-- A map editor that paints zones and grids and saves them to the sensor. No
-  reflash and no YAML edit needed.
+- A map editor that paints and names zones and grids and saves them to the
+  sensor. No reflash and no YAML edit needed.
+
+**History and patterns**
+- An occupancy heat map: where people spent time, standing, sitting or
+  lying, over any range from the last hour to years.
+- Time-of-day and weekday filters, time per zone and a day-by-hour "when"
+  chart, so desks, doorways, seating and bed times stand out.
+- The Aqara FP2 Home Assistant integration keeps that history as long as you
+  choose and installs the card for you.
 
 **Sleep and fall**
 - Heart rate, breathing rate, sleep state and in-bed presence (Sleep
@@ -64,10 +72,12 @@ Forked from [hansihe/esphome_fp2](https://github.com/hansihe/esphome_fp2).
    Every option is in [docs/configuration.md](docs/configuration.md).
 4. **Add the device** in Home Assistant through the ESPHome integration.
    Later updates go over Wi-Fi.
-5. **Install the card** from Settings → Marketplace (HACS before Home
-   Assistant 2026.11) and add it to a dashboard. It needs the
-   `get_map_config` and `set_map_config` API actions from the minimal config.
-   See [docs/dashboard.md](docs/dashboard.md).
+5. **Install the Aqara FP2 integration** from Settings → Marketplace (HACS
+   before Home Assistant 2026.11), category **Integration**. It includes the
+   card. Add the card to a dashboard; it needs the `get_map_config` and
+   `set_map_config` API actions from the minimal config. See
+   [docs/home-assistant.md](docs/home-assistant.md) and
+   [docs/dashboard.md](docs/dashboard.md).
 6. **Draw your zones** in the card's map editor and press Save.
 
 Something wrong? See [docs/troubleshooting.md](docs/troubleshooting.md).
@@ -80,7 +90,9 @@ Something wrong? See [docs/troubleshooting.md](docs/troubleshooting.md).
 | [docs/configuration.md](docs/configuration.md) | Every YAML option and entity, zones and grids, mounting, modes, sleep setup |
 | [docs/dashboard.md](docs/dashboard.md) | The Lovelace card, the map editor, an example dashboard, the map API |
 | [docs/factory-data.md](docs/factory-data.md) | The `fctry` partition: check it and restore it from your backup |
-| [docs/radar-ota.md](docs/radar-ota.md) | Radar firmware repair tool: staging, probe, OTA and its risks |
+| [docs/home-assistant.md](docs/home-assistant.md) | The Aqara FP2 integration: install, heat-map history, Aqara account |
+| [docs/radar-ota.md](docs/radar-ota.md) | Radar firmware updates: the update entity, staging, probe, OTA and its risks |
+| [docs/radar-firmware-versions.md](docs/radar-firmware-versions.md) | Aqara versions, radar builds and their release notes |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Symptom, cause and fix; known limitations and open issues |
 | [docs/hardware.md](docs/hardware.md) | ESP32, radar, accelerometer, light sensor, GPIO map |
 | [docs/protocol.md](docs/protocol.md) | The ESP32 ↔ radar UART protocol and its SubIDs |
@@ -103,8 +115,9 @@ are described in [scripts/README.md](scripts/README.md).
 - ESPHome 2025.12 or newer with the ESP-IDF framework (tested with 2025.12.4
   and 2026.11.1). Changing the partition table over Wi-Fi needs 2026.11 or
   newer.
-- Home Assistant with the ESPHome integration. The card installs from
-  Settings → Marketplace, or from HACS before Home Assistant 2026.11.
+- Home Assistant 2025.3 or newer with the ESPHome integration. The Aqara FP2
+  integration (with the card) installs from Settings → Marketplace, or from
+  HACS before Home Assistant 2026.11.
 
 ## Credits
 

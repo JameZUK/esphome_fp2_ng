@@ -4,7 +4,7 @@ import hashlib
 
 import pytest
 
-from custom_components.aqara_fp2_firmware.api import (
+from custom_components.aqara_fp2.api import (
     AqaraApiError,
     AqaraAppApi,
     AqaraAuthError,
@@ -13,7 +13,7 @@ from custom_components.aqara_fp2_firmware.api import (
     password_md5,
     sign,
 )
-from custom_components.aqara_fp2_firmware.const import APP_KEYS, FIRMWARE_PATH, LOGIN_PATH
+from custom_components.aqara_fp2.const import APP_KEYS, FIRMWARE_PATH, LOGIN_PATH
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 

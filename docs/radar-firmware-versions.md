@@ -32,7 +32,7 @@ Seen directly by this project (CONFIRMED):
 | 86 | — | First value in the April 2026 stock dump's `mcu_ver` history. The project's test unit (ESPHome) reports it |
 | 98 | — | Second value in that history |
 | 99 | `1.3.3_0002.0099` | The April 2026 stock dump: app 1.3.3, `mcu_ver` 99. `backup/radar_firmware.bin` is this image |
-| 100 | `1.3.6_0003.0100` | The Aqara app, November 2026, on two stock units; the image fetched by the Aqara FP2 Firmware integration (below) |
+| 100 | `1.3.6_0003.0100` | The Aqara app, November 2026, on two stock units; the image fetched by the Aqara FP2 integration (below) |
 
 **A unit reporting an old build (OPEN).** Build 86 matches release 1.2.8
 (October 2024, below). The radar also keeps factory backup images at QSPI
@@ -50,7 +50,7 @@ Aqara doesn't publish firmware files. The routes, best first:
    - `GET /app/v1.0/lumi/ota/query/firmware?did=<DID>` returns each offered
      file's `downloadUrl` (on `cdn.aqara.com`), `firmwareMD5`, `fileSize` and
      release notes. The FP2's radar image is a separate `zigbee` entry.
-   - This project's **Aqara FP2 Firmware** integration uses it from Home
+   - This project's **Aqara FP2** integration uses it from Home
      Assistant ([radar-ota.md](radar-ota.md#firmware-from-your-aqara-account)).
      [Aqara-Firmware-Query](https://github.com/absent42/Aqara-Firmware-Query)
      is a command-line tool for it.
@@ -126,5 +126,20 @@ next to the ESP32 app 1.3.6 (`…/prd/lumi.motion.agl001/`).
 - **FW3 (Sleep Monitoring):** 28 bytes differ: the build number and
   checksums. The sleep code is unchanged.
 
-Whether build 100 changes the UART protocol hasn't been checked; do that
-before installing it with the component.
+**Protocol (CONFIRMED, static comparison):** build 100 speaks the same UART
+protocol as 99 for everything the component uses.
+
+- **Unchanged:** the frame format, ACKs, CRC, 921600 baud, the write and read
+  handlers (case values and type checks), every report SubID, the report
+  cadence and the 0x0117 record layout.
+- **Byte-identical:** the BSS and all three DSS images.
+
+What does change:
+
+| Change | Effect |
+|--------|--------|
+| FW1 no longer learns entrances (the learner `0xce58` and its 0x0109 report `0x17a2c` are gone) | The card's dashed "learned" entrances never appear. A grid learned under an older build stays in the radar's flash; an all-zero write doesn't clear it, a non-zero write then zeros does |
+| FW1 tracking: the edge-dependent smoothing factor is fixed at 0.1, and dying tracks need an extra flag to be reported | Probably fewer stale targets; presence may clear sooner (LIKELY, untested) |
+| FW2 no longer measures the ceiling height or reports 0x0178 | Set `overhead_height` for the fall modes; otherwise 220 cm. Heights over 4 m stop counting |
+| FW2 bed-height floor is 31 cm (was 55) | The default 40 is unaffected |
+| FW2 fall scoring retuned, plus one extra 0x0201 debug string per fall | Fall accuracy needs a device test |

@@ -1,8 +1,20 @@
-"""Constants for the Aqara FP2 Firmware integration."""
+"""Constants for the Aqara FP2 integration."""
 
 from datetime import timedelta
 
-DOMAIN = "aqara_fp2_firmware"
+DOMAIN = "aqara_fp2"
+# The integration's first name; its Aqara account entries are imported.
+OLD_DOMAIN = "aqara_fp2_firmware"
+
+# Two kinds of config entry: an Aqara account (radar firmware from the
+# Aqara cloud) and, per FP2, the heat-map history archive. Entries made
+# before the archive existed have no kind and are accounts.
+CONF_KIND = "kind"
+KIND_ACCOUNT = "account"
+KIND_HEATMAP = "heatmap"
+CONF_KEEP_DAYS = "keep_days"  # heat-map history; 0 keeps everything
+CONF_ENTITY_UUID = "entity_uuid"  # entity registry id of the heat-map sensor (survives renames)
+DEFAULT_KEEP_DAYS = 0
 
 # Aqara Home app API servers, by account region.
 REGIONS = {
@@ -76,10 +88,15 @@ CONF_REPORT_DIDS = "report_dids"
 SCAN_INTERVAL = timedelta(hours=6)
 
 # Downloaded images and the manifest the ESPHome update entity reads are kept
-# in <config>/aqara_fp2_firmware and served, without login, at this path.
-FILES_DIR = "aqara_fp2_firmware"
-URL_PATH = "/aqara_fp2_firmware"
+# in <config>/aqara_fp2 and served, without login, under this path.
+FILES_DIR = "aqara_fp2"
+URL_PATH = "/aqara_fp2/firmware"
 MANIFEST_FILE = "radar_manifest.json"
+
+# The Lovelace card ships with the integration and is registered with the
+# frontend, so installing the integration from HACS also installs the card.
+CARD_URL = "/aqara_fp2/card/aqara-fp2-card.js"
+CARD_FILE = "frontend/aqara-fp2-card.js"
 MAX_IMAGE_SIZE = 8 * 1024 * 1024
 RELEASE_NOTES_URL = (
     "https://github.com/JameZUK/esphome_fp2_ng/blob/main/docs/radar-firmware-versions.md"

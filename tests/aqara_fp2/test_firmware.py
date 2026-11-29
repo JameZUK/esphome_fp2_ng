@@ -2,7 +2,7 @@
 
 import zlib
 
-from custom_components.aqara_fp2_firmware.firmware import (
+from custom_components.aqara_fp2.firmware import (
     build_manifest,
     check_radar_image,
     md5_hint_from_name,
@@ -47,10 +47,10 @@ def test_build_manifest() -> None:
         "released": 1758604186000,
         "update_log": "Fix   known\nissues",
     }
-    manifest = build_manifest(offer, "http://ha:8123/aqara_fp2_firmware/x.bin")
+    manifest = build_manifest(offer, "http://ha:8123/aqara_fp2/x.bin")
     radar = manifest["radar"]
     assert radar["version"] == 100
-    assert radar["url"] == "http://ha:8123/aqara_fp2_firmware/x.bin"
+    assert radar["url"] == "http://ha:8123/aqara_fp2/x.bin"
     assert radar["size"] == 2424849 and radar["md5"] == "0" * 32
     assert "released 2025-09-23" in radar["summary"]
     assert radar["summary"].endswith("Fix known issues")
