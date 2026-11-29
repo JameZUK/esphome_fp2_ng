@@ -12,7 +12,7 @@ then **Configuration** and **Dashboard**. The rest is reference.
 | [dashboard.md](dashboard.md) | Use the Lovelace card and its map editor, build a dashboard, call the map API |
 | [factory-data.md](factory-data.md) | Check or restore the per-unit calibration (`fctry` partition) |
 | [home-assistant.md](home-assistant.md) | Install the Aqara FP2 integration (it includes the card), keep long heat-map history, fetch radar firmware from your Aqara account |
-| [radar-ota.md](radar-ota.md) | Update or repair the radar's own firmware (experimental) |
+| [radar-ota.md](radar-ota.md) | Update or repair the radar's own firmware |
 | [troubleshooting.md](troubleshooting.md) | Fix a symptom, or check the known limitations |
 
 ## How it works

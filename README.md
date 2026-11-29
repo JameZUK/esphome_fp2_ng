@@ -56,8 +56,8 @@ Forked from [hansihe/esphome_fp2](https://github.com/hansihe/esphome_fp2).
 
 **Local only**
 - ESPHome native API and OTA updates over Wi-Fi after the first serial flash.
-- An experimental [radar firmware repair tool](docs/radar-ota.md) for a radar
-  whose own firmware is damaged.
+- [Radar firmware updates](docs/radar-ota.md) from Home Assistant, with an
+  update entity, and a repair tool for a radar whose firmware is damaged.
 
 ## Quick start
 

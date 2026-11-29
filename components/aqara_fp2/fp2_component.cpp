@@ -2450,7 +2450,7 @@ void FP2Component::dump_config() {
     }
   }
   if (radar_ota_button_ != nullptr) {
-    ESP_LOGCONFIG(TAG, "  Radar OTA: EXPERIMENTAL (untested)");
+    ESP_LOGCONFIG(TAG, "  Radar OTA: enabled (one full transfer tested; keep the sensor powered)");
     if (!radar_firmware_url_.empty()) {
       ESP_LOGCONFIG(TAG, "  Firmware URL: %s", radar_firmware_url_.c_str());
     }

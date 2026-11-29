@@ -29,10 +29,10 @@ Seen directly by this project (CONFIRMED):
 
 | Radar build | Aqara version | Where it was seen |
 |-------------|---------------|-------------------|
-| 86 | — | First value in the April 2026 stock dump's `mcu_ver` history. The project's test unit (ESPHome) reports it |
+| 86 | — | First value in the April 2026 stock dump's `mcu_ver` history. The project's test unit (ESPHome) reported it until its update to 100 |
 | 98 | — | Second value in that history |
 | 99 | `1.3.3_0002.0099` | The April 2026 stock dump: app 1.3.3, `mcu_ver` 99. `backup/radar_firmware.bin` is this image |
-| 100 | `1.3.6_0003.0100` | The Aqara app, November 2026, on two stock units; the image fetched by the Aqara FP2 integration (below) |
+| 100 | `1.3.6_0003.0100` | The Aqara app, November 2026, on two stock units; the image fetched by the Aqara FP2 integration (below). The test unit runs it since 2026-11-29 |
 
 **A unit reporting an old build (OPEN).** Build 86 matches release 1.2.8
 (October 2024, below). The radar also keeps factory backup images at QSPI
@@ -40,7 +40,9 @@ Seen directly by this project (CONFIRMED):
 their CRC checks ([radar-ota.md](radar-ota.md#radar-flash-layout)). The test
 unit reports 86, while the stock dump's radar had reached 99. So either the
 dump came from another unit, or this radar runs a backup or never got past
-1.2.8. That isn't settled.
+1.2.8. That isn't settled. On 2026-11-29 the unit was updated to build 100
+with the update entity ([radar-ota.md](radar-ota.md#tested)) and has
+reported 100 since.
 
 ## Getting official images
 

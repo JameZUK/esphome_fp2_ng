@@ -28,6 +28,17 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
+## Unreleased
+
+**Changed**
+
+- **Radar OTA has run end to end.** On 2026-11-29 the update entity updated
+  a radar from build 86 to 100 in about 90 s. The transfer took about 35 s,
+  about 15 ms per block, where the old trigger took about 720 ms per block
+  ([radar-ota.md](radar-ota.md#tested)). The docs no longer call it
+  untested, and the boot log says `Radar OTA: enabled` instead of
+  `EXPERIMENTAL (untested)`.
+
 ## 2026-11-29
 
 **Added**

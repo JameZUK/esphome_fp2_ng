@@ -146,9 +146,6 @@ Open items need a device test before the behaviour changes.
   fall modes. Found in the firmware code; not yet tested on a device.
 - **FW3's sleep in/out flag (0x0171) may be inverted (open).** It probably
   means "out" when 1. The component treats 1 as occupied.
-- **The radar OTA trigger differs from stock (open).** Stock repeats the
-  trigger, waits for its ACK, then pulses reset; the component sends it once.
-  Radar OTA is experimental, a repair tool only ([radar-ota.md](radar-ota.md)).
 - **`emulate_stock` rests on a wrong premise (open).** It skips the init burst
   in Sleep Monitoring on the premise that the stock firmware sends none. Stock
   does send one, once per ESP32 boot. Sleep Monitoring needs a re-test without
