@@ -13,7 +13,7 @@ esphome_fp2_ng/
 │   │   ├── __init__.py          # YAML schema and code generation
 │   │   ├── fp2_component.h      # AttrId / OpCode enums, FP2Component class
 │   │   ├── fp2_component.cpp    # UART protocol, init, report handlers, map API,
-│   │   │                        # radar OTA, telnet bridge
+│   │   │                        # radar OTA, telnet bridge, NDJSON stream
 │   │   └── partitions_fp2.csv   # 16 MB partition table (keeps mcu_ota and fctry)
 │   └── aqara_fp2_accel/
 │       ├── __init__.py          # accelerometer and light sensor schema
@@ -159,6 +159,11 @@ Then document the SubID in [protocol.md](protocol.md) and the change in
 
 - **Clearing a sensor:** publish an explicit value (`"none"`, an empty target
   frame). `set_has_state(false)` never reaches Home Assistant.
+- **Live radar telemetry stream:** set `radar_stream_port` to tee decoded
+  0x0117 targets (unthrottled) and key radar events (`presence`, `motion`,
+  `zone_presence`, `zone_motion`, `people`, `posture`, `vitals`, `temp`,
+  `debug`) as NDJSON over a non-blocking, read-only TCP socket without
+  interfering with Home Assistant entities or the watchdog.
 - **Threads:** publish only from the ESPHome main loop. The accelerometer
   task, the radar OTA transfer and staging run as FreeRTOS tasks and hand
   data over under a mutex.

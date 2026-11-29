@@ -5,6 +5,10 @@ import esphome.config_validation as cv
 from esphome import pins
 from esphome.components import binary_sensor, button, esp32, select, sensor, switch, uart, update
 from esphome.components import text_sensor as text_sensor_
+try:
+    from esphome.components import socket as esphome_socket
+except ImportError:
+    esphome_socket = None
 from esphome.const import (
     CONF_DEVICE_CLASS,
     DEVICE_CLASS_FIRMWARE,
@@ -127,6 +131,7 @@ CONF_HEART_RATE = "heart_rate"
 CONF_RESPIRATION_RATE = "respiration_rate"
 CONF_HEART_RATE_DEV = "heart_rate_deviation"
 CONF_WALKING_DISTANCE = "walking_distance"
+CONF_RADAR_STREAM_PORT = "radar_stream_port"
 
 MOUNTING_POSITIONS = {
     "wall": 0x01,
@@ -271,7 +276,32 @@ ZONE_SCHEMA = (
     ).extend(ZONE_BASE_SCHEMA)
 )
 
-CONFIG_SCHEMA = (
+def _consume_fp2_sockets(config):
+    if esphome_socket is not None and hasattr(esphome_socket, "consume_sockets"):
+        if config.get(CONF_RADAR_STREAM_PORT):
+            if hasattr(esphome_socket, "SocketType"):
+                esphome_socket.consume_sockets(
+                    1, "aqara_fp2_stream", esphome_socket.SocketType.TCP_LISTEN
+                )(config)
+                esphome_socket.consume_sockets(
+                    2, "aqara_fp2_stream", esphome_socket.SocketType.TCP
+                )(config)
+            else:
+                esphome_socket.consume_sockets(3, "aqara_fp2_stream")(config)
+        if config.get(CONF_TELNET_PORT):
+            if hasattr(esphome_socket, "SocketType"):
+                esphome_socket.consume_sockets(
+                    1, "aqara_fp2_telnet", esphome_socket.SocketType.TCP_LISTEN
+                )(config)
+                esphome_socket.consume_sockets(
+                    1, "aqara_fp2_telnet", esphome_socket.SocketType.TCP
+                )(config)
+            else:
+                esphome_socket.consume_sockets(2, "aqara_fp2_telnet")(config)
+    return config
+
+
+CONFIG_SCHEMA = cv.All(
     cv.Schema(
         {
             cv.GenerateID(): cv.declare_id(FP2Component),
@@ -403,6 +433,8 @@ CONFIG_SCHEMA = (
             # Debug-only raw UART bridge. Off unless a port is given: it has no
             # authentication and lets anyone on the network inject radar frames.
             cv.Optional(CONF_TELNET_PORT): cv.port,
+            # Read-only unthrottled NDJSON radar telemetry stream (0 = disabled).
+            cv.Optional(CONF_RADAR_STREAM_PORT, default=0): cv.Any(0, cv.port),
 
             cv.Optional("edge_label_grid_sensor"): text_sensor_.text_sensor_schema(entity_category=ENTITY_CATEGORY_DIAGNOSTIC),
             cv.Optional("entry_exit_grid_sensor"): text_sensor_.text_sensor_schema(entity_category=ENTITY_CATEGORY_DIAGNOSTIC),
@@ -471,7 +503,8 @@ CONFIG_SCHEMA = (
         }
     )
     .extend(uart.UART_DEVICE_SCHEMA)
-    .extend(cv.COMPONENT_SCHEMA)
+    .extend(cv.COMPONENT_SCHEMA),
+    _consume_fp2_sockets,
 )
 
 SENSOR_MAP = {
@@ -564,6 +597,8 @@ async def to_code(config):
         cg.add(var.set_fall_detection_sensitivity(config[CONF_FALL_DETECTION_SENSITIVITY]))
     if CONF_TELNET_PORT in config:
         cg.add(var.set_telnet_port(config[CONF_TELNET_PORT]))
+    if config[CONF_RADAR_STREAM_PORT]:
+        cg.add(var.set_radar_stream_port(config[CONF_RADAR_STREAM_PORT]))
 
     if CONF_RADAR_FIRMWARE_URL in config or CONF_RADAR_FIRMWARE_UPDATE in config:
         cg.add_define("USE_RADAR_FW_HTTP")

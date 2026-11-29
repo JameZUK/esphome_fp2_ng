@@ -10,6 +10,7 @@
 #include <cerrno>
 #include <cmath>
 #include <cstdint>
+#include <fcntl.h>
 #include <vector>
 #include <esp_flash.h>
 #include <esp_partition.h>
@@ -56,6 +57,18 @@ static const char *posture_name(uint8_t raw) {
     case 2: return "standing";
     case 3: return "lying";
     default: return "none";
+  }
+}
+
+static std::string proximity_event_name(uint8_t state) {
+  switch (state) {
+    case 0: return "present";
+    case 1: return "none";
+    case 2:
+    case 4: return "motion";
+    case 6: return "receding";
+    case 7: return "approaching";
+    default: return "code_" + std::to_string(state);
   }
 }
 
@@ -572,6 +585,11 @@ void FP2CalibrateInterferenceButton::press_action() {
 void FP2Component::loop() {
   // Run any commands the telnet debug bridge received (main thread only).
   telnet_drain_commands_();
+
+  // Poll non-blocking read-only NDJSON telemetry TCP server (no-op when port == 0).
+  if (radar_stream_port_ != 0) {
+    radar_stream_poll_();
+  }
 
   // Publish restored operating mode once HA API client is connected
   if (!operating_mode_published_ && operating_mode_select_ != nullptr) {
@@ -1463,13 +1481,22 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
         break;
 
     case AttrId::DEBUG_LOG:
-        // 0x0201 — Debug log string from radar MCU (only when debug_mode enabled)
-        if (debug_mode_ && payload.size() >= 5 && payload[2] == 0x05) {
+        // 0x0201 — Debug log string from radar MCU
+        if ((debug_mode_ || radar_stream_has_clients_()) &&
+            payload.size() >= 5 && payload[2] == 0x05) {
             // STRING type: [SubID 2B] [Type 0x05] [Len_HI] [Len_LO] [chars...]
             uint16_t str_len = (payload[3] << 8) | payload[4];
             if (payload.size() >= 5 + str_len) {
                 std::string msg(payload.begin() + 5, payload.begin() + 5 + str_len);
-                ESP_LOGW(TAG, "[RADAR] %s", msg.c_str());
+                while (!msg.empty() && msg.back() == '\0') {
+                    msg.pop_back();
+                }
+                if (debug_mode_) {
+                    ESP_LOGW(TAG, "[RADAR] %s", msg.c_str());
+                }
+                if (radar_stream_has_clients_()) {
+                    radar_stream_emit_debug_(msg);
+                }
             }
         }
         break;
@@ -1497,6 +1524,13 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
             // 0x08. 0x10 / 0x20 (approach / move away) fire for targets in a
             // margin around the zone, outside it, so they change nothing;
             // the component turns them off with 0x0153 = 0.
+            if (radar_stream_has_clients_()) {
+                char buf[96];
+                int n = snprintf(buf, sizeof(buf),
+                                 "{\"t\":%" PRIu32 ",\"type\":\"zone_motion\",\"zone\":%u,\"code\":%u}\n",
+                                 millis(), (unsigned) zone_id, (unsigned) state);
+                if (n > 0) radar_stream_broadcast_(buf, std::min<size_t>(n, sizeof(buf) - 1));
+            }
             bool known = true, active = false;
             switch (state) {
               case 0x01:  // someone entered
@@ -1540,6 +1574,14 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
             if (global_motion_sensor_ != nullptr) {
                 global_motion_sensor_->publish_state(active);
             }
+            if (radar_stream_has_clients_()) {
+                std::string ev = proximity_event_name(state);
+                char buf[96];
+                int n = snprintf(buf, sizeof(buf),
+                                 "{\"t\":%" PRIu32 ",\"type\":\"motion\",\"code\":%u,\"event\":\"%s\"}\n",
+                                 millis(), (unsigned) state, ev.c_str());
+                if (n > 0) radar_stream_broadcast_(buf, std::min<size_t>(n, sizeof(buf) - 1));
+            }
             ESP_LOGD(TAG, "Global motion report: state=%u active=%s", state, active ? "yes" : "no");
         }
         break;
@@ -1548,6 +1590,14 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
         if (payload.size() == 4 && payload[2]  == 0x00) {
             uint8_t state = payload[3];
             bool present = (state != 0);
+
+            if (radar_stream_has_clients_()) {
+                char buf[96];
+                int n = snprintf(buf, sizeof(buf),
+                                 "{\"t\":%" PRIu32 ",\"type\":\"presence\",\"state\":%u,\"present\":%s}\n",
+                                 millis(), (unsigned) state, present ? "true" : "false");
+                if (n > 0) radar_stream_broadcast_(buf, std::min<size_t>(n, sizeof(buf) - 1));
+            }
 
             // Sleep-mode guard: FW3 emits 0x0104=0 for a stationary sleeper
             // even while GTrack has an active track and 0x0159 vitals are
@@ -1641,6 +1691,13 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
             // frames while 0x0112 is on). The only source for people_count.
             if (people_count_sensor_ != nullptr) {
                 people_count_sensor_->publish_state((float) count);
+            }
+            if (radar_stream_has_clients_()) {
+                char buf[80];
+                int n = snprintf(buf, sizeof(buf),
+                                 "{\"t\":%" PRIu32 ",\"type\":\"people\",\"count\":%" PRIu32 "}\n",
+                                 millis(), count);
+                if (n > 0) radar_stream_broadcast_(buf, std::min<size_t>(n, sizeof(buf) - 1));
             }
         }
         break;
@@ -1829,6 +1886,17 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
                          "Vitals 0x0159: tid=%u HR=%u bpm (conf=%u) BR=%u br/min (conf=%u) "
                          "state=%u stage=%u evt=%u",
                          tid, hr_bpm, hr_cnf, br_bpm, br_cnf, sstate, sstage, evt);
+                if (radar_stream_has_clients_()) {
+                    char buf[192];
+                    int n = snprintf(buf, sizeof(buf),
+                                     "{\"t\":%" PRIu32 ",\"type\":\"vitals\",\"tid\":%u,"
+                                     "\"hr\":%u,\"hr_conf\":%u,\"br\":%u,\"br_conf\":%u,"
+                                     "\"state\":%u,\"stage\":%u,\"evt\":%u}\n",
+                                     millis(), (unsigned) tid, (unsigned) hr_bpm, (unsigned) hr_cnf,
+                                     (unsigned) br_bpm, (unsigned) br_cnf, (unsigned) sstate,
+                                     (unsigned) sstage, (unsigned) evt);
+                    if (n > 0) radar_stream_broadcast_(buf, std::min<size_t>(n, sizeof(buf) - 1));
+                }
                 if (heart_rate_sensor_ != nullptr) {
                     heart_rate_sensor_->publish_state(hr_bpm > 0 ? (float) hr_bpm : NAN);
                 }
@@ -1892,8 +1960,19 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
         // frame instead (handle_location_tracking_report_). Logged only.
         if (payload.size() >= 5 && payload[2] == 0x01) {
             uint8_t track_id = payload[3];
+            uint8_t pos_raw = payload[4];
             uint8_t zone_id = track_id < track_zone_.size() ? track_zone_[track_id] : 0;
-            ESP_LOGD(TAG, "Target Posture: track %u (zone %u) = %s", track_id, zone_id, posture_name(payload[4]));
+            const char *pname = posture_name(pos_raw);
+            ESP_LOGD(TAG, "Target Posture: track %u (zone %u) = %s", track_id, zone_id, pname);
+            if (radar_stream_has_clients_()) {
+                char buf[128];
+                int n = snprintf(buf, sizeof(buf),
+                                 "{\"t\":%" PRIu32 ",\"type\":\"posture\",\"slot\":%u,"
+                                 "\"zone\":%u,\"pos\":%u,\"name\":\"%s\"}\n",
+                                 millis(), (unsigned) track_id, (unsigned) zone_id,
+                                 (unsigned) pos_raw, pname);
+                if (n > 0) radar_stream_broadcast_(buf, std::min<size_t>(n, sizeof(buf) - 1));
+            }
         }
         break;
 
@@ -1920,6 +1999,13 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
             uint8_t state = payload[4];
             if (zone_id == 0) break;  // Zone 0 is invalid (stock rejects it)
             ESP_LOGI(TAG, "Zone Presence Report: Zone %d = %s (raw=%u)", zone_id, state ? "ON" : "OFF", state);
+            if (radar_stream_has_clients_()) {
+                char buf[96];
+                int n = snprintf(buf, sizeof(buf),
+                                 "{\"t\":%" PRIu32 ",\"type\":\"zone_presence\",\"zone\":%u,\"present\":%s}\n",
+                                 millis(), (unsigned) zone_id, state ? "true" : "false");
+                if (n > 0) radar_stream_broadcast_(buf, std::min<size_t>(n, sizeof(buf) - 1));
+            }
 
             for (auto &z : zones_) {
                 if (z->id == zone_id) {
@@ -2038,6 +2124,11 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
   //
   // When sleep_mode_active_ we route to the vitals decode; otherwise to the
   // tracking decode.
+  // Unthrottled live NDJSON radar stream (zero-cost when no clients connected).
+  if (radar_stream_has_clients_()) {
+    radar_stream_emit_targets_(payload);
+  }
+
   if (this->sleep_mode_active_) {
     // 2026-04-22: FW3 canonical vitals channel is SubID 0x0159 (handled in
     // AttrId::SLEEP_DATA) — ungated, fires every ~6s whenever a track is
@@ -2230,6 +2321,13 @@ void FP2Component::handle_temperature_report_(const std::vector<uint8_t> &payloa
         uint16_t temp = payload[3] << 8 | payload[4];
         if (radar_temperature_sensor_ != nullptr) {
             radar_temperature_sensor_->publish_state(temp);
+        }
+        if (radar_stream_has_clients_()) {
+            char buf[64];
+            int n = snprintf(buf, sizeof(buf),
+                             "{\"t\":%" PRIu32 ",\"type\":\"temp\",\"c\":%u}\n",
+                             millis(), (unsigned) temp);
+            if (n > 0) radar_stream_broadcast_(buf, std::min<size_t>(n, sizeof(buf) - 1));
         }
         ESP_LOGV(TAG, "Radar temperature report: %d", temp);
     } else {
@@ -2481,6 +2579,9 @@ void FP2Component::dump_config() {
   ESP_LOGCONFIG(TAG, "  Emulate Stock (skip init burst): %s", emulate_stock_ ? "ON" : "OFF");
   ESP_LOGCONFIG(TAG, "  Mounting Position: %d", mounting_position_);
   ESP_LOGCONFIG(TAG, "  Zones: %d", zones_.size());
+  if (radar_stream_port_ != 0) {
+    ESP_LOGCONFIG(TAG, "  Radar NDJSON TCP Stream Port: %u (read-only, unthrottled)", (unsigned) radar_stream_port_);
+  }
   if (reset_pin_ != nullptr) {
     LOG_PIN("  Reset Pin: ", reset_pin_);
   }
@@ -4558,6 +4659,228 @@ void FP2Component::ota_loop_() {
 
     default:
       break;
+  }
+}
+
+// --- Read-only unthrottled NDJSON radar telemetry TCP stream ---
+
+bool FP2Component::radar_stream_has_clients_() const {
+  for (size_t i = 0; i < RADAR_STREAM_MAX_CLIENTS; i++) {
+    if (radar_stream_fds_[i] >= 0) return true;
+  }
+  return false;
+}
+
+void FP2Component::radar_stream_close_client_(size_t idx) {
+  if (idx < RADAR_STREAM_MAX_CLIENTS && radar_stream_fds_[idx] >= 0) {
+    lwip_close(radar_stream_fds_[idx]);
+    radar_stream_fds_[idx] = -1;
+  }
+}
+
+void FP2Component::radar_stream_poll_() {
+  if (radar_stream_port_ == 0) return;
+  const uint32_t now = millis();
+  if (radar_stream_last_poll_ms_ != 0 && (now - radar_stream_last_poll_ms_) < 50) {
+    return;
+  }
+  radar_stream_last_poll_ms_ = now == 0 ? 1 : now;
+
+  // Lazily open listen socket only after lwIP netif is initialized so we never
+  // trip lwIP's tcpip_thread mutex assertion during early boot.
+  if (radar_stream_listen_fd_ < 0) {
+    if (esp_netif_next_unsafe(nullptr) == nullptr) {
+      return;
+    }
+    if (radar_stream_netif_ready_ms_ == 0) {
+      radar_stream_netif_ready_ms_ = now == 0 ? 1 : now;
+      return;
+    }
+    if ((now - radar_stream_netif_ready_ms_) < 2000) {
+      return;
+    }
+    if (radar_stream_last_bind_ms_ != 0 && (now - radar_stream_last_bind_ms_) < 10000) {
+      return;
+    }
+    radar_stream_last_bind_ms_ = now == 0 ? 1 : now;
+
+    int fd = lwip_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (fd < 0) {
+      ESP_LOGW(TAG, "Radar stream: socket() failed (errno=%d)", errno);
+      return;
+    }
+    int yes = 1;
+    lwip_setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    int flags = lwip_fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) {
+      lwip_fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    }
+    struct sockaddr_in addr = {};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_port = htons(radar_stream_port_);
+    if (lwip_bind(fd, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)) < 0 ||
+        lwip_listen(fd, RADAR_STREAM_MAX_CLIENTS) < 0) {
+      ESP_LOGW(TAG, "Radar stream: bind/listen(%u) failed (errno=%d)",
+               (unsigned) radar_stream_port_, errno);
+      lwip_close(fd);
+      return;
+    }
+    radar_stream_listen_fd_ = fd;
+    ESP_LOGI(TAG, "Radar stream: listening on TCP port %u (max %u clients, read-only NDJSON)",
+             (unsigned) radar_stream_port_, (unsigned) RADAR_STREAM_MAX_CLIENTS);
+  }
+
+  // Reap closed clients and drain/discard any inbound bytes (strictly read-only).
+  char discard[32];
+  for (size_t i = 0; i < RADAR_STREAM_MAX_CLIENTS; i++) {
+    int cfd = radar_stream_fds_[i];
+    if (cfd < 0) continue;
+    ssize_t r = lwip_recv(cfd, discard, sizeof(discard), MSG_DONTWAIT);
+    if (r == 0 || (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
+      ESP_LOGD(TAG, "Radar stream: client %u disconnected", (unsigned) i);
+      radar_stream_close_client_(i);
+    }
+  }
+
+  // Non-blocking accept.
+  while (true) {
+    struct sockaddr_in caddr = {};
+    socklen_t clen = sizeof(caddr);
+    int cfd = lwip_accept(radar_stream_listen_fd_, reinterpret_cast<struct sockaddr *>(&caddr), &clen);
+    if (cfd < 0) break;
+
+    int flags = lwip_fcntl(cfd, F_GETFL, 0);
+    if (flags >= 0) {
+      lwip_fcntl(cfd, F_SETFL, flags | O_NONBLOCK);
+    }
+    int nodelay = 1;
+    lwip_setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+
+    bool placed = false;
+    for (size_t i = 0; i < RADAR_STREAM_MAX_CLIENTS; i++) {
+      if (radar_stream_fds_[i] < 0) {
+        radar_stream_fds_[i] = cfd;
+        placed = true;
+        ESP_LOGI(TAG, "Radar stream: client %u connected", (unsigned) i);
+        break;
+      }
+    }
+    if (!placed) {
+      lwip_close(cfd);
+    }
+  }
+}
+
+void FP2Component::radar_stream_broadcast_(const char *data, size_t len) {
+  if (len == 0) return;
+  for (size_t i = 0; i < RADAR_STREAM_MAX_CLIENTS; i++) {
+    int cfd = radar_stream_fds_[i];
+    if (cfd < 0) continue;
+    ssize_t sent = lwip_send(cfd, data, len, MSG_DONTWAIT);
+    if (sent != static_cast<ssize_t>(len)) {
+      // Backpressure or write error: drop client immediately so loop() never stalls.
+      ESP_LOGD(TAG, "Radar stream: dropping slow/closed client %u (sent=%d errno=%d)",
+               (unsigned) i, (int) sent, errno);
+      radar_stream_close_client_(i);
+    }
+  }
+}
+
+void FP2Component::radar_stream_emit_targets_(const std::vector<uint8_t> &payload) {
+  if (payload.size() < 6) return;
+  char buf[1024];
+  size_t pos = 0;
+  auto append = [&](int n) {
+    if (n > 0) {
+      size_t u = static_cast<size_t>(n);
+      if (pos + u >= sizeof(buf)) {
+        pos = sizeof(buf) - 1;
+      } else {
+        pos += u;
+      }
+    }
+  };
+
+  uint8_t count = payload[5];
+  if (sleep_mode_active_) {
+    if (payload.size() >= 6 + 14) {
+      const size_t off = 6;
+      uint8_t slot = payload[off];
+      int16_t x = static_cast<int16_t>((static_cast<uint16_t>(payload[off + 1]) << 8) | payload[off + 2]);
+      int16_t y = static_cast<int16_t>((static_cast<uint16_t>(payload[off + 3]) << 8) | payload[off + 4]);
+      append(snprintf(buf, sizeof(buf),
+                      "{\"t\":%" PRIu32 ",\"type\":\"targets\",\"mode\":\"sleep\",\"targets\":["
+                      "{\"slot\":%u,\"x\":%d,\"y\":%d}]}\n",
+                      millis(), (unsigned) slot, (int) x, (int) y));
+    } else {
+      append(snprintf(buf, sizeof(buf),
+                      "{\"t\":%" PRIu32 ",\"type\":\"targets\",\"mode\":\"sleep\",\"targets\":[]}\n",
+                      millis()));
+    }
+    radar_stream_broadcast_(buf, pos);
+    return;
+  }
+
+  append(snprintf(buf, sizeof(buf), "{\"t\":%" PRIu32 ",\"type\":\"targets\",\"targets\":[", millis()));
+  bool first = true;
+  for (int i = 0; i < count; i++) {
+    size_t off = 6 + static_cast<size_t>(i) * 14;
+    if (off + 14 > payload.size()) break;
+    uint8_t slot = payload[off];
+    int16_t x = static_cast<int16_t>((static_cast<uint16_t>(payload[off + 1]) << 8) | payload[off + 2]);
+    int16_t y = static_cast<int16_t>((static_cast<uint16_t>(payload[off + 3]) << 8) | payload[off + 4]);
+    int16_t z = static_cast<int16_t>((static_cast<uint16_t>(payload[off + 5]) << 8) | payload[off + 6]);
+    int16_t spd = static_cast<int16_t>((static_cast<uint16_t>(payload[off + 7]) << 8) | payload[off + 8]);
+    uint16_t snr = (static_cast<uint16_t>(payload[off + 9]) << 8) | payload[off + 10];
+    uint8_t st = payload[off + 11];
+    uint8_t posture = payload[off + 12];
+    uint8_t z_id = payload[off + 13];
+    if (sizeof(buf) - pos < 110) break;
+    append(snprintf(buf + pos, sizeof(buf) - pos,
+                    "%s{\"slot\":%u,\"x\":%d,\"y\":%d,\"z\":%d,\"spd\":%d,\"snr\":%u,\"st\":%u,\"pos\":%u,\"z_id\":%u}",
+                    first ? "" : ",",
+                    (unsigned) slot, (int) x, (int) y, (int) z, (int) spd,
+                    (unsigned) snr, (unsigned) st, (unsigned) posture, (unsigned) z_id));
+    first = false;
+  }
+  if (sizeof(buf) - pos >= 4) {
+    append(snprintf(buf + pos, sizeof(buf) - pos, "]}\n"));
+    radar_stream_broadcast_(buf, pos);
+  }
+}
+
+void FP2Component::radar_stream_emit_debug_(const std::string &msg) {
+  char buf[384];
+  int n = snprintf(buf, sizeof(buf), "{\"t\":%" PRIu32 ",\"type\":\"debug\",\"msg\":\"", millis());
+  if (n <= 0) return;
+  size_t pos = static_cast<size_t>(n);
+  for (unsigned char c : msg) {
+    if (pos + 8 >= sizeof(buf)) break;
+    if (c == '"' || c == '\\') {
+      buf[pos++] = '\\';
+      buf[pos++] = static_cast<char>(c);
+    } else if (c == '\n') {
+      buf[pos++] = '\\';
+      buf[pos++] = 'n';
+    } else if (c == '\r') {
+      buf[pos++] = '\\';
+      buf[pos++] = 'r';
+    } else if (c == '\t') {
+      buf[pos++] = '\\';
+      buf[pos++] = 't';
+    } else if (c < 0x20 || c >= 0x7f) {
+      int k = snprintf(buf + pos, sizeof(buf) - pos, "\\u%04x", (unsigned) c);
+      if (k > 0) pos += static_cast<size_t>(k);
+    } else {
+      buf[pos++] = static_cast<char>(c);
+    }
+  }
+  if (pos + 3 < sizeof(buf)) {
+    buf[pos++] = '"';
+    buf[pos++] = '}';
+    buf[pos++] = '\n';
+    radar_stream_broadcast_(buf, pos);
   }
 }
 

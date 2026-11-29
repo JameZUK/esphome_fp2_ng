@@ -32,6 +32,11 @@ Compared with upstream it:
 
 **Added**
 
+- **Live NDJSON radar stream (`radar_stream_port`)** on `aqara_fp2`
+  ([configuration.md](configuration.md#debugging)): an opt-in, read-only,
+  non-blocking TCP server (up to two clients) that streams unthrottled 0x0117
+  target frames and key radar events without hijacking the UART or pausing
+  the watchdog. Off by default (`0`).
 - **Over-the-air migration from stock: `fp2-migrate`** (`tools/fp2-migrate`,
   [ota-migration.md](ota-migration.md)). **Lightly tested.** A Linux tool
   that moves a stock FP2 to ESPHome without opening the case. It pairs the
