@@ -26,6 +26,13 @@ nothing else to install. If you installed the card on its own before
 (category **Dashboard**), remove that download from the Marketplace: with
 both, the first copy the browser loads wins.
 
+- **Repair:** while a dashboard resource still loads a separate copy (for
+  example `/local/community/esphome_fp2_ng/card.js`), Home Assistant shows
+  **The FP2 card is installed twice**, naming it. It clears once the
+  resource is gone.
+- **Console:** if an older copy loaded first, the card logs a warning in the
+  browser console saying which version is in use.
+
 Requires Home Assistant 2025.3 or newer.
 
 ## Heat-map history

@@ -65,7 +65,9 @@ Compared with upstream it:
 - ⚠ **`hacs.json` is set up for the Integration category.** To get the
   integration, add the repository as an **Integration**. If you installed the
   card alone (Dashboard), remove that copy, because the integration ships the
-  card. The card-only install still works.
+  card. The card-only install still works. While both are installed, Home
+  Assistant shows a repair naming the extra copy, and the browser console
+  warns if an older copy loaded first.
 - **Radar build 100** (Aqara 1.3.6) is protocol-compatible with the component.
   It no longer learns entrances or measures the ceiling height in Fall
   Detection

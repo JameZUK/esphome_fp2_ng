@@ -1998,7 +1998,21 @@ class AqaraFP2CardEditor extends HTMLElement {
   }
 }
 
-if (!customElements.get("aqara-fp2-card")) {
+// Lets a second copy of the card tell which version is already loaded.
+AqaraFP2Card.version = CARD_VERSION;
+
+const loadedCard = customElements.get("aqara-fp2-card");
+if (loadedCard) {
+  // Another copy (an older separate download, or the integration's bundled
+  // copy) registered first. The browser keeps that one.
+  if (loadedCard.version !== CARD_VERSION) {
+    console.warn(
+      `AQARA-FP2-CARD: card ${loadedCard.version || "2.0 or older"} is already loaded from another copy, so this ${CARD_VERSION} copy is not used. ` +
+        "Remove the separate card download (Marketplace, category Dashboard) or its dashboard resource, then reload: " +
+        "https://github.com/JameZUK/esphome_fp2_ng/blob/main/docs/home-assistant.md#install"
+    );
+  }
+} else {
   customElements.define("aqara-fp2-card", AqaraFP2Card);
   customElements.define("aqara-fp2-card-editor", AqaraFP2CardEditor);
   window.customCards = window.customCards || [];

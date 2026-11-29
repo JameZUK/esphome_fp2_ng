@@ -98,6 +98,10 @@
     "remove_old_integration": {
       "title": "Remove the old Aqara FP2 Firmware integration",
       "description": "The integration is now called Aqara FP2, and your Aqara account was imported into it. Delete the old \"Aqara FP2 Firmware\" entry under Settings > Devices & services, then remove the folder /config/custom_components/aqara_fp2_firmware and restart Home Assistant."
+    },
+    "card_installed_twice": {
+      "title": "The FP2 card is installed twice",
+      "description": "The Aqara FP2 integration includes the card, but a dashboard resource also loads a separate copy: {urls}. With both, the browser uses whichever loads first, which may be an older card without the heat map. Remove the separate download in the Marketplace (esphome_fp2_ng, category Dashboard), or delete the resource under Settings > Dashboards > Resources. Then reload the page in your browser."
     }
   },
   "services": {

@@ -14,13 +14,15 @@ It also serves the Lovelace card and registers it with the frontend.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
+from typing import Any
 
 import voluptuous as vol
 
 from homeassistant.config_entries import SOURCE_IMPORT, ConfigEntry, ConfigEntryState
 from homeassistant.const import CONF_USERNAME, Platform
-from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
+from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv, issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -48,6 +50,12 @@ PLATFORMS = [Platform.SENSOR]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 _STATIC_REGISTERED = f"{DOMAIN}_static_paths"
 
+CARD_ISSUE = "card_installed_twice"
+# A separate copy of the card: the Marketplace (HACS) Dashboard download
+# (/local/community/esphome_fp2_ng/card.js, or /hacsfiles/... on older HACS) or a
+# copy of its own under /local/.
+_OTHER_CARD = re.compile(r"esphome_fp2|aqara[-_]fp2[-_]card|/fp2[^/]*/card\.js$")
+
 SERVICE_IMPORT = "import_radar_image"
 IMPORT_SCHEMA = vol.Schema(
     {
@@ -70,6 +78,7 @@ def account_title(region: str) -> str:
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Register the card, the import action and the heat-map API; import old entries."""
     await _register_card(hass)
+    hass.async_create_task(_watch_card_resources(hass))
     heatmap.async_register_websocket(hass)
 
     async def import_radar_image(call: ServiceCall) -> ServiceResponse:
@@ -136,6 +145,57 @@ async def _register_card(hass: HomeAssistant) -> None:
     # The version busts the browser cache when the integration is updated.
     add_extra_js_url(hass, f"{CARD_URL}?v={manifest.get('version', '0')}")
     hass.data[f"{DOMAIN}_card"] = True
+
+
+def other_card_urls(resources: list[dict[str, Any]]) -> list[str]:
+    """Dashboard resources that load a separate copy of the card."""
+    urls = []
+    for item in resources:
+        url = str(item.get("url") or "")
+        path = url.split("?", 1)[0].split("#", 1)[0].lower()
+        if path != CARD_URL and _OTHER_CARD.search(path):
+            urls.append(url)
+    return urls
+
+
+async def _watch_card_resources(hass: HomeAssistant) -> None:
+    """Raise a repair while a dashboard resource also loads the card.
+
+    Both copies register the same element and the browser keeps whichever
+    loads first, which can be an older card without the newer views.
+    """
+    data = hass.data.get("lovelace")
+    resources = getattr(data, "resources", None)
+    if resources is None and isinstance(data, dict):  # before Home Assistant 2025.1
+        resources = data.get("resources")
+    if resources is None or not hasattr(resources, "async_items"):
+        return
+    if not getattr(resources, "loaded", True):
+        await resources.async_get_info()  # loads the stored resources
+
+    @callback
+    def check() -> None:
+        urls = other_card_urls(resources.async_items() or [])
+        if urls:
+            ir.async_create_issue(
+                hass,
+                DOMAIN,
+                CARD_ISSUE,
+                is_fixable=False,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key=CARD_ISSUE,
+                translation_placeholders={"urls": ", ".join(urls)},
+            )
+        else:
+            ir.async_delete_issue(hass, DOMAIN, CARD_ISSUE)
+
+    check()
+    if hasattr(resources, "async_add_listener"):  # storage mode: follow edits and removals
+
+        async def _changed(*_args: Any) -> None:
+            check()
+
+        resources.async_add_listener(_changed)
 
 
 async def _register_firmware_path(hass: HomeAssistant, directory: str) -> None:
