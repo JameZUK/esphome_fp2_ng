@@ -46,22 +46,6 @@ enum class Orientation : uint8_t {
   INVALID = 8
 };
 
-// String mapping for logging
-static const char *orientation_to_string(Orientation orient) {
-  switch (orient) {
-    case Orientation::UP: return "UP";
-    case Orientation::UP_TILT: return "UP_TILT";
-    case Orientation::UP_TILT_REV: return "UP_TILT_REV";
-    case Orientation::SIDE: return "SIDE";
-    case Orientation::SIDE_REV: return "SIDE_REV";
-    case Orientation::DOWN: return "DOWN";
-    case Orientation::DOWN_TILT: return "DOWN_TILT";
-    case Orientation::DOWN_TILT_REV: return "DOWN_TILT_REV";
-    case Orientation::INVALID: return "INVALID";
-    default: return "UNKNOWN";
-  }
-}
-
 // Accelerometer state tracking
 struct AccelState {
   uint8_t deb_invalid{0};
@@ -85,6 +69,9 @@ class AqaraFP2Accel : public Component {
   int get_output_angle_z() const;
   Orientation get_orientation() const;
   bool is_vibrating() const;
+
+  // String mapping for logging
+  static const char *orientation_to_string(Orientation orient);
 
   // Calibration
   bool calculate_calibration();
