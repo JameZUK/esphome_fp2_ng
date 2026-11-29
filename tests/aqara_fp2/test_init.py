@@ -227,3 +227,28 @@ async def test_title_without_account_name(hass: HomeAssistant, aioclient_mock, t
     entry = make_entry(title="Aqara me@example.com (EU)")
     await setup(hass, entry, tmp_path)
     assert entry.title == "Aqara account (EU)"
+
+
+async def test_network_error_retries_soon(hass: HomeAssistant, aioclient_mock, radar_image: bytes, tmp_path: Path) -> None:
+    """A download that fails on the network is retried in 10 minutes, not given up on."""
+    import aiohttp
+
+    from custom_components.aqara_fp2.coordinator import RETRY_INTERVAL
+    from custom_components.aqara_fp2.const import SCAN_INTERVAL
+
+    aioclient_mock.get(HOST + FIRMWARE_PATH, json=firmware_reply(radar_image))
+    aioclient_mock.get(CDN, exc=aiohttp.ClientConnectionError("DNS server returned answer with no data"))
+    entry = make_entry()
+    await setup(hass, entry, tmp_path)
+    coordinator = entry.runtime_data
+    assert sensor_state(hass).state == "unknown"
+    assert coordinator.update_interval == RETRY_INTERVAL
+    assert "retrying" in coordinator.last_error
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(HOST + FIRMWARE_PATH, json=firmware_reply(radar_image))
+    aioclient_mock.get(CDN, content=radar_image)
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert sensor_state(hass).state == "100"
+    assert coordinator.update_interval == SCAN_INTERVAL

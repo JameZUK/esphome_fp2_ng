@@ -43,6 +43,7 @@ class HeatmapHistorySensor(SensorEntity):
         self._archive = entry.runtime_data
         self._attr_unique_id = f"{entry.entry_id}_heatmap_history"
         # Shown on the FP2's own (ESPHome) device page.
+        self.device_entry = self._archive.device_entry
         self._attr_device_info = self._archive.device_info
 
     async def async_added_to_hass(self) -> None:

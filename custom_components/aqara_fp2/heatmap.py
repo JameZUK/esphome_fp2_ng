@@ -29,7 +29,7 @@ from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import CONF_ENTITY_ID, EVENT_HOMEASSISTANT_STOP, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import Event, EventStateChangedData, HomeAssistant, State, callback
 from homeassistant.helpers import config_validation as cv, entity_registry as er
-from homeassistant.helpers.device import async_device_info_to_link_from_entity
+from homeassistant.helpers import device as device_helper
 from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
@@ -121,7 +121,15 @@ class HeatmapArchive:
         self._listeners: list[Callable[[], None]] = []
         self._unsubs: list[Callable[[], None]] = []
         self._last_handled: tuple[int, str] | None = None
-        self.device_info = async_device_info_to_link_from_entity(hass, self.entity_id) if self.entity_id else None
+        # The history sensor goes on the FP2's own device. Newer Home Assistant
+        # links through device_entry; older versions through device_info.
+        self.device_entry = None
+        self.device_info = None
+        if self.entity_id:
+            if hasattr(device_helper, "async_entity_id_to_device"):
+                self.device_entry = device_helper.async_entity_id_to_device(hass, self.entity_id)
+            else:
+                self.device_info = device_helper.async_device_info_to_link_from_entity(hass, self.entity_id)
 
     # ----- identity -----
 

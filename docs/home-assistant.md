@@ -97,9 +97,11 @@ and its manifest are served on your LAN at `/aqara_fp2/firmware/`.
 ## Coming from the older integrations
 
 - **Aqara FP2 Firmware (`aqara_fp2_firmware`)** was this integration's first
-  name. Its Aqara account is imported automatically: no new login. Home
-  Assistant then raises a repair saying to delete the old entry and the
-  `custom_components/aqara_fp2_firmware` folder.
+  name. Its Aqara account is imported, with no new login, as soon as Aqara FP2
+  loads: when you add its first entry (for example the heat-map history), or
+  at the next restart once it has one. Home Assistant then raises a repair
+  saying to delete the old entry and the `custom_components/aqara_fp2_firmware`
+  folder.
   - The firmware manifest moved from `/aqara_fp2_firmware/radar_manifest.json`
     to `/aqara_fp2/firmware/radar_manifest.json`. Update `manifest_url` in the
     FP2's YAML.

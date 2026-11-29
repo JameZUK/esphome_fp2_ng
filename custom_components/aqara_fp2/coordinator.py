@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -50,6 +51,11 @@ from .firmware import (
 
 _LOGGER = logging.getLogger(__name__)
 STORAGE_VERSION = 1
+RETRY_INTERVAL = timedelta(minutes=10)  # after a network error, instead of SCAN_INTERVAL
+
+
+class ImageCheckError(AqaraApiError):
+    """A downloaded file failed its checks; it isn't downloaded again until restart."""
 
 type Fp2FirmwareConfigEntry = ConfigEntry[Fp2FirmwareCoordinator]
 
@@ -168,7 +174,9 @@ class Fp2FirmwareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             raise UpdateFailed(f"Aqara cloud: {err}") from err
 
         self.last_error = None
-        await self._keep_newest_radar(devices)
+        transient = await self._keep_newest_radar(devices)
+        # A download that failed on the network is tried again soon.
+        self.update_interval = RETRY_INTERVAL if transient else SCAN_INTERVAL
         return {"devices": devices, "checked": dt_util.utcnow().isoformat()}
 
     async def _report_behind(self, did: str, device: dict[str, Any]) -> bool:
@@ -193,7 +201,9 @@ class Fp2FirmwareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         _LOGGER.info("Reported offline FP2 %s as %s to be offered its radar image", did, target)
         return True
 
-    async def _keep_newest_radar(self, devices: dict[str, Any]) -> None:
+    async def _keep_newest_radar(self, devices: dict[str, Any]) -> bool:
+        """Keep the newest radar image offered. Returns True if a download
+        failed on the network (worth retrying soon)."""
         radar: list[dict[str, Any]] = []
         mains: list[dict[str, Any]] = []
         for device in devices.values():
@@ -217,16 +227,22 @@ class Fp2FirmwareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     (build, {"version": offer.get("version"), "url": f"{folder}/{name}", "released": released_from_name(name)})
                 )
 
+        transient = False
         for build, offer in sorted(candidates, key=lambda c: c[0], reverse=True):
             if not await self._wants(build) or offer["url"] in self._failed_urls:
                 continue
             try:
                 await self._fetch(offer, build)
-                return
-            except AqaraApiError as err:
+                return False
+            except ImageCheckError as err:
                 self._failed_urls.add(offer["url"])
                 self.last_error = f"radar build {build}: {err}"
                 _LOGGER.warning("Radar build %s not kept: %s", build, err)
+            except AqaraApiError as err:
+                transient = True
+                self.last_error = f"radar build {build}: {err} (retrying in 10 minutes)"
+                _LOGGER.warning("Radar build %s not downloaded, retrying in 10 minutes: %s", build, err)
+        return transient
 
     async def _wants(self, build: int) -> bool:
         kept = self.latest
@@ -253,25 +269,25 @@ class Fp2FirmwareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         url = str(offer["url"])
         name = os.path.basename(urlparse(url).path)
         if (named := radar_build_from_name(name)) is not None and named != build:
-            raise AqaraApiError(f"file name says build {named}, expected {build}")
+            raise ImageCheckError(f"file name says build {named}, expected {build}")
         data = await self.api.download(url, MAX_IMAGE_SIZE)
         expected_size = int(offer.get("size") or 0)
         if expected_size and len(data) != expected_size:
-            raise AqaraApiError(f"size {len(data)}, Aqara says {expected_size}")
+            raise ImageCheckError(f"size {len(data)}, Aqara says {expected_size}")
         md5 = hashlib.md5(data).hexdigest()
         expected_md5 = str(offer.get("md5") or "").lower()
         if expected_md5:
             if md5 != expected_md5:
-                raise AqaraApiError(f"MD5 {md5}, Aqara says {expected_md5}")
+                raise ImageCheckError(f"MD5 {md5}, Aqara says {expected_md5}")
             verified = "MD5 from Aqara"
         elif hint := md5_hint_from_name(name):
             if not md5.endswith(hint):
-                raise AqaraApiError(f"MD5 {md5} doesn't end with the file name's {hint}")
+                raise ImageCheckError(f"MD5 {md5} doesn't end with the file name's {hint}")
             verified = "MD5 suffix in the file name"
         else:
             verified = "image CRC only"
         if problem := check_radar_image(data):
-            raise AqaraApiError(f"not a complete FP2 radar image: {problem}")
+            raise ImageCheckError(f"not a complete FP2 radar image: {problem}")
 
         if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", name):
             name = f"fp2_radar_{build:04d}.bin"
