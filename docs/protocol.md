@@ -283,7 +283,8 @@ or 0.
   0.75 to 22 s while the person stayed seated. The thresholds and models
   are constants in the image; no host-writable setting reaches them, so
   stock behaves the same. 0x0111 changes the point density and so the odds;
-  interference cells near a seat remove points.
+  interference cells near a seat remove points. At 0x0111 = 3 (high) the one
+  sit-down tried was never reported, and the seat read 0.6 m further out.
 
 ### Fall detection
 

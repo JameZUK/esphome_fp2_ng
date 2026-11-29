@@ -28,40 +28,9 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
-## Unreleased
-
-**Fixed**
-
-- ⚠ **Posture labels were swapped.** The radar's 2 is standing (every person
-  starts there) and 1 is sitting, set once the radar sees someone sit down.
-  The component and card showed them the other way round. Read from the FW1
-  posture classifier on builds 99 and 100
-  ([protocol.md](protocol.md#posture-classifier-fw1)). The heat-map history
-  keeps the radar's raw values, so the card now labels past data correctly
-  too.
-- **Zone posture updates every frame.** It came from 0x0154, which the radar
-  sends only when a posture changes, so a zone entered by someone standing
-  stayed at `none`. It now comes from byte 12 of each 0x0117 frame, the first
-  person in the zone, and returns to `none` when nobody in it has a posture.
-
-**Docs**
-
-- **Posture in Zone Detection is unreliable for sitting, by radar design.**
-  FW1 detects a sit-down, but its stand-up test runs on the raw point
-  centroid, which jumps for a seated person, so it often returns to standing
-  within seconds and stays there until the person moves or about 5 minutes
-  pass ([protocol.md](protocol.md#posture-classifier-fw1)). The thresholds
-  are fixed in the radar image; stock behaves the same.
-
-- `overhead_height` has no effect in Zone Detection: FW1 stores it but never
-  reads it.
-- The TI LZSS decoder description now covers two-byte extended lengths; the
-  earlier description corrupted FW1 `.data` after offset 0xaca5 (the 0x0115
-  code table at 0xab28 was unaffected).
-
 ## 2026-11-29
 
-Releases v2.1.0, v2.1.1 and v2.1.2.
+Releases v2.1.0, v2.1.1, v2.1.2 and v2.1.3.
 
 **Added**
 
@@ -97,6 +66,18 @@ Releases v2.1.0, v2.1.1 and v2.1.2.
 
 **Fixed**
 
+- ⚠ **Posture labels were swapped** (v2.1.3). The radar's 2 is standing
+  (every person starts there) and 1 is sitting, set once the radar sees
+  someone sit down. The component and card showed them the other way round.
+  Read from the FW1 posture classifier on builds 99 and 100
+  ([protocol.md](protocol.md#posture-classifier-fw1)). The heat-map history
+  keeps the radar's raw values, so the card now labels past data correctly
+  too.
+- **Zone posture updates every frame** (v2.1.3). It came from 0x0154, which
+  the radar sends only when a posture changes, so a zone entered by someone
+  standing stayed at `none`. It now comes from byte 12 of each 0x0117 frame,
+  the first person in the zone, and returns to `none` when nobody in it has
+  a posture.
 - ⚠ **A zone no longer turns occupied before anyone is in it** (v2.1.2)
   ([#12](https://github.com/JameZUK/esphome_fp2_ng/issues/12)). v2.1.1 also
   read the radar's 0x0115 codes 0x10 and 0x20 as zone motion. They are
@@ -157,6 +138,21 @@ Releases v2.1.0, v2.1.1 and v2.1.2.
 - **I2C (light sensor and accelerometer):** 20 ms transfer timeout instead
   of 1 s, glitch filter 7 as in stock, and a once-a-minute warning with
   read-error counts when there were any.
+
+**Docs**
+
+- **Posture in Zone Detection is unreliable for sitting, by radar design**
+  (v2.1.3). FW1 detects a sit-down, but its stand-up test runs on the raw
+  point centroid, which jumps for a seated person, so it often returns to
+  standing within seconds and stays there until the person moves or about 5
+  minutes pass ([protocol.md](protocol.md#posture-classifier-fw1)). The
+  thresholds are fixed in the radar image; stock behaves the same. Raising
+  `presence_sensitivity` to high made it worse in a test.
+- `overhead_height` has no effect in Zone Detection (v2.1.3): FW1 stores it
+  but never reads it.
+- The TI LZSS decoder description now covers two-byte extended lengths; the
+  earlier description corrupted FW1 `.data` after offset 0xaca5 (the 0x0115
+  code table at 0xab28 was unaffected).
 
 ## 2026-11-28
 

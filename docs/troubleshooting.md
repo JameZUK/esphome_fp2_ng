@@ -200,6 +200,7 @@ Open items need a device test before the behaviour changes.
   reads standing until you move or stay still for about 5 minutes. The same
   happens if you're already seated when it first picks you up. This is
   fixed in the radar firmware, which stock units run too
-  ([protocol.md](protocol.md#posture-classifier-fw1)). Before v2.1.3 the
+  ([protocol.md](protocol.md#posture-classifier-fw1)). Setting
+  `presence_sensitivity` to high made it worse in a test. Before v2.1.3 the
   component showed standing as sitting and sitting as standing.
 - **Lux sampling** isn't paused while the status LED is on (see above).
