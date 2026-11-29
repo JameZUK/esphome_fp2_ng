@@ -201,11 +201,14 @@
       set("sensor.fp2_bedroom_bed_posture", "none");
       set("binary_sensor.fp2_bedroom_desk_presence", "off");
       set("sensor.fp2_bedroom_occupancy_heatmap", "AQAAPA==");
-      set("update.fp2_bedroom_radar_firmware", "on", { installed_version: "86", latest_version: "100", in_progress: false, title: "Aqara FP2 radar firmware" });
+      set("update.fp2_bedroom_radar_firmware", "off", { installed_version: "100", latest_version: "100", in_progress: false, title: "Aqara FP2 radar firmware" });
 
       // ---- heat-map history: minute summaries in the device's format ----
-      // A desk (sitting, long), a bed (lying, nights), a path from the door
-      // (standing, short) and a chair. Encoded like FP2Component::heatmap_flush_.
+      // A week in a bedroom-office, encoded like FP2Component::heatmap_flush_:
+      // two people sleep in the bed (later on Friday and Saturday nights), one
+      // works at the desk on weekdays, evenings are spent in the armchair,
+      // dressing happens by the wardrobe, and people walk between the door, the
+      // desk, the bed and the chair along slightly different lines each time.
       function heatSummary(seq, entries) {
         const b = [1, (seq >> 8) & 255, seq & 255, 60];
         for (const [cell, posture, secs] of entries) {
@@ -215,18 +218,62 @@
         return btoa(String.fromCharCode(...b));
       }
       const hc = (xcm, ycm) => Math.floor(ycm / 25) * 32 + Math.floor((400 - xcm) / 25);
+      const SIT = 1, STAND = 2, LIE = 3;
+      const SPOTS = {
+        bedA: [130, 115, 26, 26], bedB: [55, 135, 24, 26], bedSit: [95, 175, 40, 12],
+        desk: [-240, 355, 18, 16], deskStand: [-205, 300, 30, 18],
+        chair: [270, 410, 18, 16], wardrobe: [-60, 80, 10, 8],
+      };
+      const DOOR = [330, 500];
+      const PATHS = [
+        [DOOR, [170, 470], [-60, 410], [-215, 360]],   // door to desk
+        [DOOR, [220, 340], [150, 225]],                // door to bed
+        [DOOR, [295, 445], [270, 410]],                // door to chair
+        [[20, 150], [-60, 85]],                        // bed to wardrobe
+      ];
       function heatHistory(startMs, endMs) {
         const rows = [];
-        let seq = 0;
-        let rnd = 12345;
+        let seq = 0, rnd = 12345;
         const rand = () => ((rnd = (rnd * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+        const g = (mu, sd) => mu + sd * (rand() + rand() + rand() - 1.5) * 1.4;
+        const add = (e, x, y, posture, secs) => { if (y >= 0 && y < 600 && x > -400 && x < 400) e.push([hc(x, y), posture, secs]); };
+        const at = (e, [x, y, sx, sy], posture, secs) => add(e, g(x, sx), g(y, sy), posture, secs);
+        const walk = (e, path) => {
+          const jx = g(0, 4), jy = g(0, 4);
+          for (let i = 0; i + 1 < path.length; i++) {
+            const [x0, y0] = path[i], [x1, y1] = path[i + 1], n = Math.ceil(Math.hypot(x1 - x0, y1 - y0) / 22);
+            for (let k = 0; k < n; k++) add(e, x0 + (x1 - x0) * k / n + jx + g(0, 3), y0 + (y1 - y0) * k / n + jy + g(0, 3), STAND, 1);
+          }
+        };
         for (let t = startMs; t < endMs; t += 60000) {
-          const hour = new Date(t).getHours();
+          const d = new Date(t), h = d.getHours() + d.getMinutes() / 60, wd = (d.getDay() + 6) % 7;
+          const lieIn = wd >= 5, lateNight = wd === 4 || wd === 5;
+          const wake = lieIn ? 8.5 : 7, bed = lateNight ? 24 : 23.25;
+          const asleep = h < wake || h >= bed;  // Friday and Saturday: bed at midnight
           const e = [];
-          if (hour >= 9 && hour < 17 && rand() < 0.8) e.push([hc(-250 + rand() * 40, 340 + rand() * 40), 2, 50 + Math.floor(rand() * 10)]);
-          if ((hour >= 23 || hour < 7) && rand() < 0.9) e.push([hc(150 + rand() * 80, 100 + rand() * 60), 3, 55 + Math.floor(rand() * 5)]);
-          if (rand() < 0.15) for (let k = 0; k < 6; k++) e.push([hc(330 - k * 60, 470 - k * 25), 1, 2 + Math.floor(rand() * 4)]);
-          if (hour >= 19 && hour < 22 && rand() < 0.5) e.push([hc(20 + rand() * 30, 250 + rand() * 30), 2, 40]);
+          if (asleep) {
+            at(e, SPOTS.bedA, LIE, 52 + Math.floor(rand() * 8));
+            if (rand() < 0.9) at(e, SPOTS.bedB, LIE, 50 + Math.floor(rand() * 10));
+            if (rand() < 0.001) walk(e, PATHS[1].slice().reverse());
+          } else if (h < wake + 0.6 || (h >= bed - 0.6 && h < bed)) {
+            if (rand() < 0.35) at(e, SPOTS.wardrobe, STAND, 15 + Math.floor(rand() * 20));
+            if (rand() < 0.4) at(e, SPOTS.bedSit, SIT, 30 + Math.floor(rand() * 20));
+            if (rand() < 0.02) walk(e, PATHS[3]);
+          } else if (wd < 5 && ((h >= 9 && h < 12.5) || (h >= 13.5 && h < 17.75))) {
+            if (rand() < 0.92) at(e, SPOTS.desk, SIT, 48 + Math.floor(rand() * 12));
+            if (rand() < 0.06) at(e, SPOTS.deskStand, STAND, 20 + Math.floor(rand() * 20));
+            if (rand() < 0.004) walk(e, PATHS[0]);
+          } else if (h >= 19 && h < bed - 0.6) {
+            if (rand() < 0.75) at(e, SPOTS.chair, SIT, 45 + Math.floor(rand() * 15));
+            if (h >= 21 && rand() < 0.45) at(e, SPOTS.bedSit, SIT, 40 + Math.floor(rand() * 20));
+            if (rand() < 0.006) walk(e, PATHS[[1, 2][Math.floor(rand() * 2)]]);
+          } else if (wd >= 5 && h >= 10 && h < 18) {
+            if (rand() < 0.35) at(e, SPOTS.chair, SIT, 40 + Math.floor(rand() * 20));
+            if (rand() < 0.2) at(e, SPOTS.desk, SIT, 40 + Math.floor(rand() * 20));
+            if (rand() < 0.006) walk(e, PATHS[Math.floor(rand() * 3)]);
+          } else if (rand() < 0.002) {
+            walk(e, PATHS[Math.floor(rand() * 3)]);
+          }
           if (e.length) rows.push({ s: heatSummary(seq++, e), lu: t / 1000 + 60 });
         }
         return rows;
@@ -294,10 +341,19 @@
       let t0 = Date.now(), paused = false;
       function targetsB64() {
         const t = (Date.now() - t0) / 1000;
-        const people = [
-          { id: 0, x: 150 + 120 * Math.sin(t / 4), y: 150 + 40 * Math.cos(t / 3), speed: 40, posture: 2, zone: 1 },
-          { id: 3, x: -150 + 60 * Math.cos(t / 5), y: 330 + 80 * Math.sin(t / 6), speed: 80, posture: 1, zone: 2 },
-        ];
+        const sleep = states["select.fp2_bedroom_operating_mode"].state === "Sleep Monitoring";
+        // Someone sitting on the bed, reading; someone walking from the door
+        // to the desk and back. In Sleep Monitoring, one person lying in bed.
+        const u = (t % 24) / 12, leg = u < 1 ? u : 2 - u;  // 0 → 1 → 0
+        const path = [[330, 500], [170, 470], [-60, 410], [-215, 360]];
+        const seg = Math.min(path.length - 2, Math.floor(leg * (path.length - 1))), f = leg * (path.length - 1) - seg;
+        const wx = path[seg][0] + (path[seg + 1][0] - path[seg][0]) * f, wy = path[seg][1] + (path[seg + 1][1] - path[seg][1]) * f;
+        const people = sleep
+          ? [{ id: 0, x: 135 + 4 * Math.sin(t / 7), y: 168 + 3 * Math.cos(t / 9), speed: 0, posture: 3, zone: 1 }]
+          : [
+              { id: 0, x: 140 + 10 * Math.sin(t / 5), y: 170 + 6 * Math.cos(t / 4), speed: 10, posture: 1, zone: 1 },
+              { id: 3, x: wx, y: wy, speed: 70, posture: 2, zone: wx < -150 ? 2 : 0 },
+            ];
         const bytes = [people.length];
         const i16 = (v) => { v = Math.round(v) & 0xffff; bytes.push(v >> 8, v & 0xff); };
         for (const p of people) {
@@ -311,11 +367,13 @@
         if (!paused) {
           const { b64, people } = targetsB64();
           set("sensor.fp2_bedroom_targets", b64);
-          const inBed = people.some((p) => p.zone === 1 && p.x > 100);
-          set("binary_sensor.fp2_bedroom_bed_presence", inBed ? "on" : "off");
-          set("sensor.fp2_bedroom_bed_people_count", inBed ? 1 : 0);
-          set("sensor.fp2_bedroom_bed_posture", inBed ? "sitting" : "none");
-          set("binary_sensor.fp2_bedroom_desk_presence", "on");
+          const inBed = people.filter((p) => p.zone === 1), atDesk = people.some((p) => p.zone === 2);
+          set("sensor.fp2_bedroom_total_people", people.length);
+          set("binary_sensor.fp2_bedroom_global_motion", people.some((p) => p.speed > 20) ? "on" : "off");
+          set("binary_sensor.fp2_bedroom_bed_presence", inBed.length ? "on" : "off");
+          set("sensor.fp2_bedroom_bed_people_count", inBed.length);
+          set("sensor.fp2_bedroom_bed_posture", inBed.length ? { 1: "sitting", 2: "standing", 3: "lying" }[inBed[0].posture] : "none");
+          set("binary_sensor.fp2_bedroom_desk_presence", atDesk ? "on" : "off");
         }
         if (card) card.hass = makeHass();
       }

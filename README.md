@@ -1,18 +1,57 @@
-# esphome_fp2_ng
+<p align="center">
+  <img src="images/logo.svg" width="128" alt="">
+</p>
 
-ESPHome firmware and a Lovelace card for the Aqara FP2 mmWave presence sensor.
-It replaces the stock ESP32 firmware and talks to the FP2's own TI IWR6843AOP
-radar, so you get per-zone presence, people counting, sleep vitals, fall
-detection and a live map in Home Assistant. Everything stays on your network:
-no Aqara cloud, no HomeKit.
+<h1 align="center">esphome_fp2_ng</h1>
+
+<p align="center">
+  <strong>Your Aqara FP2, unlocked.</strong><br>
+  Local mmWave presence in ESPHome: live maps, zones, people counting,<br>
+  heat-map history and sleep tracking. No cloud, no app.
+</p>
+
+<p align="center">
+  <a href="#quick-start"><strong>Quick start</strong></a> ·
+  <a href="docs/ota-migration.md#quick-start"><strong>Migrate without opening it</strong></a> ·
+  <a href="docs/README.md">Docs</a> ·
+  <a href="docs/changelog.md">Changelog</a>
+</p>
+
+> [!TIP]
+> **No screwdriver. No soldering.** A stock FP2 can now move to ESPHome over
+> Wi-Fi. [`fp2-migrate`](docs/ota-migration.md) backs up the unit's whole
+> flash, installs ESPHome, and hands it to the ESPHome Device Builder to
+> adopt. The case stays shut and the factory calibration stays intact.
+> *New and lightly tested; it runs on Linux.*
+> [Quick start →](docs/ota-migration.md#quick-start)
+
+esphome_fp2_ng replaces the FP2's stock ESP32 firmware with ESPHome and talks
+straight to the sensor's TI IWR6843AOP radar. In Home Assistant you get
+presence for the room and for up to 30 zones you draw yourself, live people
+counts, posture, sleep vitals, fall detection, and a card with a live map and
+an occupancy heat map. Everything stays on your network: no Aqara cloud, no
+HomeKit, no app.
 
 Forked from [hansihe/esphome_fp2](https://github.com/hansihe/esphome_fp2).
 
-![The card's live map: two people with trails, a Bed and a Desk zone, an interference cell, an entrance and an excluded strip](images/card-map.png)
-
-| Heat map | Map editor | Sleep Monitoring (light theme) |
-|---|---|---|
-| ![The heat map: where people spent time over 24 hours, with a time-per-zone table, the busiest spots and a day-by-hour chart](images/card-heatmap.png) | ![The map editor: renaming the Desk zone to Main desk, with sensitivity buttons and Save 1 change](images/card-editor.png) | ![The card in Sleep Monitoring mode showing in bed, light sleep, heart rate and breathing](images/card-sleep-light.png) |
+<table>
+  <tr>
+    <th width="50%">Live map</th>
+    <th width="50%">Sleep Monitoring (light theme)</th>
+  </tr>
+  <tr>
+    <td valign="top"><img src="images/card-map.png" alt="The card's live map: one person sitting in the Bed zone, another walking in from the entrance with a trail, a Desk zone, an interference cell and an excluded strip"></td>
+    <td valign="top"><img src="images/card-sleep-light.png" alt="The card in Sleep Monitoring mode: one person lying in bed, light sleep, heart rate and breathing"></td>
+  </tr>
+  <tr>
+    <th>Heat map (last 7 days)</th>
+    <th>Map editor</th>
+  </tr>
+  <tr>
+    <td valign="top"><img src="images/card-heatmap.png" alt="The heat map over a week: the bed and the desk glow brightest, an armchair by the door, walking routes between them, time per zone, the busiest spots and a day-by-hour chart"></td>
+    <td valign="top"><img src="images/card-editor.png" alt="The map editor: renaming the Desk zone to Main desk, with sensitivity buttons and Save 1 change"></td>
+  </tr>
+</table>
 
 ## Features
 
@@ -56,36 +95,49 @@ Forked from [hansihe/esphome_fp2](https://github.com/hansihe/esphome_fp2).
 - The device button and the status LED.
 
 **Local only**
-- ESPHome native API and OTA updates over Wi-Fi after the first serial flash.
+- ESPHome native API and OTA updates over Wi-Fi after the first install,
+  whether that was over the air or over serial.
 - [Radar firmware updates](docs/radar-ota.md) from Home Assistant, with an
   update entity, and a repair tool for a radar whose firmware is damaged.
 
 ## Quick start
 
-> **No soldering?** A stock FP2 can move to ESPHome over the air with
-> `fp2-migrate` (Linux, a Wi-Fi adapter with hotspot mode; **lightly
-> tested**): it backs up the whole flash, then installs ESPHome for you to
-> adopt. See [docs/ota-migration.md](docs/ota-migration.md); then continue
-> at step 4.
+**1. Put ESPHome on the FP2.** Pick one:
 
-1. **Back up the stock flash** over serial, twice, and compare the copies.
-   Keep the backup private. See [docs/install.md](docs/install.md).
-2. **Flash ESPHome** over serial with the bundled 16 MB partition table.
-   Erase with `erase_region 0x0 0x433000`. Never use `erase_flash`.
-   See [docs/install.md](docs/install.md).
-3. **Write your config.** Start from the minimal config in
-   [docs/install.md](docs/install.md) or from
-   [example_config.yaml](example_config.yaml), and set `mounting_position`.
-   Every option is in [docs/configuration.md](docs/configuration.md).
-4. **Add the device** in Home Assistant through the ESPHome integration.
-   Later updates go over Wi-Fi.
-5. **Install the Aqara FP2 integration** from Settings → Marketplace (HACS
-   before Home Assistant 2026.11), category **Integration**. It includes the
-   card. Add the card to a dashboard; it needs the `get_map_config` and
-   `set_map_config` API actions from the minimal config. See
-   [docs/home-assistant.md](docs/home-assistant.md) and
-   [docs/dashboard.md](docs/dashboard.md).
-6. **Draw your zones** in the card's map editor and press Save.
+- **Over the air, no disassembly** (new, lightly tested). On a Linux
+  machine with NetworkManager and a Wi-Fi adapter that can run a hotspot:
+
+  ```bash
+  pipx install "git+https://github.com/JameZUK/esphome_fp2_ng#subdirectory=tools/fp2-migrate"
+  fp2-migrate doctor   # checks the machine
+  fp2-migrate          # backs up the flash, then installs ESPHome
+  ```
+
+  Then adopt the unit in the ESPHome Device Builder: it writes your config
+  from [examples/fp2-migrated.yaml](examples/fp2-migrated.yaml). The full
+  guide, and what to do until release v2.2.0 ships the tool's payloads, is
+  in [docs/ota-migration.md](docs/ota-migration.md).
+- **Over serial.** Open the case, back up the stock flash twice and compare
+  the copies, then flash ESPHome with the bundled 16 MB partition table.
+  Erase with `erase_region 0x0 0x433000`; never use `erase_flash`. Then
+  write your config from the minimal one in [docs/install.md](docs/install.md)
+  or from [example_config.yaml](example_config.yaml). See
+  [docs/install.md](docs/install.md).
+
+**2. Set `mounting_position`** in the config. Every option is in
+[docs/configuration.md](docs/configuration.md).
+
+**3. Add the device** in Home Assistant through the ESPHome integration.
+Later updates go over Wi-Fi.
+
+**4. Install the Aqara FP2 integration** from Settings → Marketplace (HACS
+before Home Assistant 2026.11), category **Integration**. It includes the
+card. Add the card to a dashboard; it needs the `get_map_config` and
+`set_map_config` API actions from the example configs. See
+[docs/home-assistant.md](docs/home-assistant.md) and
+[docs/dashboard.md](docs/dashboard.md).
+
+**5. Draw your zones** in the card's map editor and press Save.
 
 Something wrong? See [docs/troubleshooting.md](docs/troubleshooting.md).
 
