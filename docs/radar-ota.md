@@ -114,6 +114,58 @@ The project's manifest, [`firmware/radar/manifest.json`](../firmware/radar/manif
 offers build 99: the stock image in `backup/radar_firmware.bin`. To offer a
 different image, point `manifest_url` at your own file.
 
+### Firmware from your Aqara account
+
+The **Aqara FP2 Firmware** integration (`custom_components/aqara_fp2_firmware`)
+gets Aqara's current radar image for you, using your own Aqara account:
+
+1. You log in under **Settings → Devices & services → Add integration → Aqara
+   FP2 Firmware** (region, email or phone, password), then pick your FP2s.
+2. Every 6 hours it asks the Aqara cloud, as the Aqara Home app does, which
+   firmware it offers those FP2s.
+3. When the cloud offers a radar image (`zigbee` type) newer than the one it
+   has, it downloads the file from `cdn.aqara.com`. It keeps it only if the
+   size, MD5 and [image check](#configuration) all pass.
+4. It saves the file and a manifest in `<config>/aqara_fp2_firmware/`. Home
+   Assistant serves them on your LAN at `/aqara_fp2_firmware/`.
+
+Point the update entity at that manifest. The **Latest FP2 radar firmware**
+sensor shows the exact URL in its `manifest_url` attribute:
+
+```yaml
+aqara_fp2:
+  radar_firmware_update:
+    name: "Radar Firmware"
+    manifest_url: http://192.168.1.10:8123/aqara_fp2_firmware/radar_manifest.json
+```
+
+The FP2 then downloads only from Home Assistant, so it needs no internet
+access.
+
+- **The cloud only offers an update to a device whose stored version is older
+  than the latest.** A stock FP2 is offered the next release until you
+  install it. Once fetched, the image is kept, even after the offer
+  disappears. An FP2 now on ESPHome keeps its last stock version in the
+  cloud, so if it is still on your account it is offered every new release.
+  If every FP2 is up to date, nothing is fetched until Aqara releases another
+  version.
+- **What's stored:**
+  - the email or phone number;
+  - the password's MD5 (what the Aqara app sends when it logs in);
+  - the login token.
+
+  They sit in Home Assistant's config entry. If the login expires, the
+  integration logs in again; if that fails, Home Assistant asks for the
+  password.
+- **What's public on your network:** the files under `/aqara_fp2_firmware/`
+  need no login, because the FP2 can't log in. They are Aqara's firmware
+  files and a manifest with their checksums.
+- **Terms:** the integration signs its requests with the Aqara Home app's
+  embedded keys, like the public
+  [Aqara-Firmware-Query](https://github.com/absent42/Aqara-Firmware-Query)
+  tool. Aqara's terms may not allow that, and Aqara can change or block it at
+  any time. Use it only with your own account.
+
 ## Getting an image into `mcu_ota`
 
 Extract it from your own backup, then write it over serial. On some units

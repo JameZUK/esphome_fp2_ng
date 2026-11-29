@@ -1,0 +1,62 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Aqara account",
+        "description": "Log in with your Aqara Home account. Home Assistant keeps only the password's MD5, which is what the Aqara app sends when it logs in.",
+        "data": {
+          "region": "Server region",
+          "username": "Email or phone number",
+          "password": "Password"
+        },
+        "data_description": {
+          "region": "The region your Aqara account is registered in (EU for Europe and the UK)."
+        }
+      },
+      "devices": {
+        "title": "FP2s to check",
+        "description": "The Aqara cloud only offers firmware to a device whose stored version is older than the latest. Pick every FP2, including ones now running ESPHome if they are still on the account.",
+        "data": {
+          "dids": "FP2 sensors"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Log in again",
+        "description": "The Aqara login for {username} stopped working. Enter the password again.",
+        "data": {
+          "password": "Password"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Aqara refused the login. Check the email or phone number, the password and the region.",
+      "cannot_connect": "Couldn't reach the Aqara cloud."
+    },
+    "abort": {
+      "already_configured": "This Aqara account is already set up.",
+      "no_fp2": "There are no Aqara FP2 sensors on this account.",
+      "cannot_connect": "Couldn't reach the Aqara cloud.",
+      "reauth_successful": "Logged in again."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "FP2s to check",
+        "data": {
+          "dids": "FP2 sensors"
+        }
+      }
+    },
+    "abort": {
+      "cannot_connect": "Couldn't reach the Aqara cloud."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "latest_radar_build": {
+        "name": "Latest FP2 radar firmware"
+      }
+    }
+  }
+}

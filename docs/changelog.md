@@ -38,6 +38,13 @@ Compared with upstream it:
   size, MD5 and trailer CRC, then runs the radar transfer with progress
   ([radar-ota.md](radar-ota.md#update-entity)). Experimental, like the
   transfer itself.
+- **Aqara FP2 Firmware integration** (`custom_components/aqara_fp2_firmware`).
+  It logs in to your Aqara account and fetches the radar image the cloud
+  offers your FP2s. It keeps the image on Home Assistant, checked by size, MD5
+  and CRC, with a manifest the update entity can read
+  ([radar-ota.md](radar-ota.md#firmware-from-your-aqara-account)).
+- [radar-firmware-versions.md](radar-firmware-versions.md): Aqara version
+  strings, known radar builds, and release notes from 1.1.6 to 1.3.6.
 
 **Changed**
 

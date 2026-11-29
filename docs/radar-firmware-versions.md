@@ -50,8 +50,10 @@ Aqara doesn't publish firmware files. The routes, best first:
    - `GET /app/v1.0/lumi/ota/query/firmware?did=<DID>` returns each offered
      file's `downloadUrl` (on `cdn.aqara.com`), `firmwareMD5`, `fileSize` and
      release notes. The FP2's radar image is a separate `zigbee` entry.
-   - [Aqara-Firmware-Query](https://github.com/absent42/Aqara-Firmware-Query)
-     implements it.
+   - This project's **Aqara FP2 Firmware** integration uses it from Home
+     Assistant ([radar-ota.md](radar-ota.md#firmware-from-your-aqara-account)).
+     [Aqara-Firmware-Query](https://github.com/absent42/Aqara-Firmware-Query)
+     is a command-line tool for it.
    - It only offers files to a device on your account whose reported version
      is older than the latest.
    - It signs requests with the Aqara app's embedded keys, which Aqara's terms
