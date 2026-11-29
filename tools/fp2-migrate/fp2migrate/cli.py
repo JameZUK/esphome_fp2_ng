@@ -121,6 +121,15 @@ def cmd_doctor(args) -> int:
     fw = ("firewalld" if shutil.which("firewall-cmd") and sh("firewall-cmd", "--state", check=False).strip() == "running"
           else "ufw" if shutil.which("ufw") and "Status: active" in sh("ufw", "status", check=False) else "none found")
     print(f"  info  firewall: {fw} (the tool opens TCP 5050/8080 on the hotspot only, for the run)")
+    if args.payload_dir:
+        missing = [n for n in payloads.FILES.values() if not (Path(args.payload_dir) / n).exists()]
+        check(not missing, f"payloads found in {args.payload_dir}", f"missing in {args.payload_dir}: {', '.join(missing)}")
+    else:
+        found = payloads.available(args.release)
+        if found is None:
+            print(f"  note  couldn't reach GitHub to check release {args.release} for payloads")
+        else:
+            check(found, f"release {args.release} has the payloads", payloads.no_payloads(args.release))
     return 0 if ok else 1
 
 
@@ -136,6 +145,10 @@ def _prepare(args, need_bootstrap: bool):
     wd = _workdir(args)
     say = Log(wd / "run.log")
     say(f"fp2-migrate {__version__}; files go to {wd}")
+    # Payloads first: a release without them stops the run before anything is downloaded or touched.
+    p = payloads.load(args.release, Path(args.payload_dir) if args.payload_dir else None, _cache_dir(), say)
+    if not need_bootstrap:
+        p.pop("bootstrap", None)
     dev = pick_device(args.interface)
     if not dev.ap_capable:
         raise NetError(f"{dev.iface} can't run a hotspot (no AP mode)")
@@ -143,9 +156,6 @@ def _prepare(args, need_bootstrap: bool):
         say(f"Note: {dev.iface} is connected to {dev.connection}; it is taken over for the run.")
     k = get_keys(args, say)
     say(f"Stock key found in {k.source}")
-    p = payloads.load(args.release, Path(args.payload_dir) if args.payload_dir else None, _cache_dir(), say)
-    if not need_bootstrap:
-        p.pop("bootstrap", None)
     return wd, say, dev, k, p
 
 
