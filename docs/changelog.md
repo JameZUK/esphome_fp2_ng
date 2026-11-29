@@ -28,6 +28,61 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
+## 2026-11-29
+
+**Added**
+
+- **Radar firmware update entity** (`radar_firmware_update`). It shows the
+  radar's build (from the 0x0102 heartbeat) against the project's manifest,
+  `firmware/radar/manifest.json`. Install downloads the image, checks its
+  size, MD5 and trailer CRC, then runs the radar transfer with progress
+  ([radar-ota.md](radar-ota.md#update-entity)). Experimental, like the
+  transfer itself.
+- **Aqara FP2 integration** (`custom_components/aqara_fp2`), installable from
+  HACS as an **Integration** ([home-assistant.md](home-assistant.md)). It
+  ships the card and adds it to every dashboard, and has two kinds of entry:
+  - **Heat-map history** per FP2: keeps the sensor's occupancy summaries as
+    hourly totals for as long as you choose. It copies in the recorder's
+    history when added, and the card queries it over a WebSocket API.
+  - **Aqara account**: fetches the radar image the Aqara cloud offers your
+    FP2s and keeps it on Home Assistant, checked by size, MD5 and CRC, with a
+    manifest the update entity reads
+    ([radar-ota.md](radar-ota.md#firmware-from-your-aqara-account)).
+- **Occupancy heat map** (`occupancy_heatmap`): the sensor publishes, once a
+  minute, how long people spent in each 25 cm square and posture
+  ([configuration.md](configuration.md#occupancy-heat-map)).
+- **Card 2.1** ([dashboard.md](dashboard.md#heat-map)):
+  - a heat-map view with ranges up to all history, time-of-day, weekday and
+    posture filters, a time-per-zone table, the busiest spots and a
+    day-by-hour "when" chart;
+  - zone names that can be changed in the editor and are saved on the sensor;
+  - a **Radar 86 → 100** chip when the radar firmware is out of date.
+- [radar-firmware-versions.md](radar-firmware-versions.md): Aqara version
+  strings, known radar builds, and release notes from 1.1.6 to 1.3.6.
+
+**Changed**
+
+- ⚠ **`hacs.json` is set up for the Integration category.** To get the
+  integration, add the repository as an **Integration**. If you installed the
+  card alone (Dashboard), remove that copy, because the integration ships the
+  card. The card-only install still works. While both are installed, Home
+  Assistant shows a repair naming the extra copy, and the browser console
+  warns if an older copy loaded first.
+- **Radar build 100** (Aqara 1.3.6) is protocol-compatible with the component.
+  It no longer learns entrances or measures the ceiling height in Fall
+  Detection
+  ([radar-firmware-versions.md](radar-firmware-versions.md#build-100-compared-with-99)).
+- **The radar OTA trigger matches stock.** 0x0127 is repeated up to three
+  times until the radar ACKs it, NRESET is pulsed for 10 ms, and XMODEM starts
+  on the restarted radar's `C`. Probe-tested: the radar ACKed within about
+  70 ms and sent `C` about 9 s after the reset.
+- **Stage Radar Firmware** stages the manifest's image (MD5-checked) when the
+  update entity is configured and `radar_firmware_url` isn't. Staging now
+  checks the download's size before it erases `mcu_ota`.
+- **I2C (light sensor and accelerometer):** 20 ms transfer timeout instead
+  of 1 s, glitch filter 7 as in stock, and a once-a-minute warning with
+  read-error counts when there were any.
+
 ## 2026-11-28
 
 **Check your config** ⚠

@@ -1,0 +1,115 @@
+# Home Assistant integration (Aqara FP2)
+
+The **Aqara FP2** integration is the Home Assistant side of esphome_fp2_ng. It
+installs from HACS, ships the [Lovelace card](dashboard.md), and has two kinds
+of entry:
+
+- **Heat-map history** (one per FP2): keeps the sensor's occupancy summaries
+  for as long as you choose, so the card's heat map can cover months or years.
+  It also allows filtering by time of day and day of the week.
+- **Aqara account** (optional): fetches the radar firmware the Aqara cloud
+  offers your FP2s and publishes it for the sensor's update entity
+  ([radar-ota.md](radar-ota.md#firmware-from-your-aqara-account)).
+
+## Install
+
+1. In Home Assistant, go to **Settings → Marketplace → Add from link**
+   (before 2026.11: HACS → **Custom repositories**).
+2. Add `https://github.com/JameZUK/esphome_fp2_ng` with the category
+   **Integration**, install **Aqara FP2**, and restart Home Assistant.
+3. Go to **Settings → Devices & services → Add integration → Aqara FP2**.
+   Pick **Heat-map history for an FP2** or **Aqara account (radar
+   firmware)**. Add it again for each FP2, or for the other kind.
+
+The integration serves the card and adds it to every dashboard, so there is
+nothing else to install. If you installed the card on its own before
+(category **Dashboard**), remove that download from the Marketplace: with
+both, the first copy the browser loads wins.
+
+- **Repair:** while a dashboard resource still loads a separate copy (for
+  example `/local/community/esphome_fp2_ng/card.js`), Home Assistant shows
+  **The FP2 card is installed twice**, naming it. It clears once the
+  resource is gone.
+- **Console:** if an older copy loaded first, the card logs a warning in the
+  browser console saying which version is in use.
+
+Requires Home Assistant 2025.3 or newer.
+
+## Heat-map history
+
+The sensor's `occupancy_heatmap` text sensor
+([configuration.md](configuration.md#occupancy-heat-map)) publishes a summary
+about once a minute while someone is in the room. It records how long people
+spent in each 25 cm square, split by posture. The recorder keeps those states
+only for its `keep_days`, which is usually 10–30 days.
+
+The heat-map history entry keeps them longer:
+
+- **Storage:** totals per hour, per 25 cm square and per posture, in
+  Home Assistant's `.storage` folder, one file per month
+  (`aqara_fp2.heatmap.<entry>.<YYYY-MM>`). A room in daily use takes a few
+  MB a year.
+- **History:** when the entry is added, it copies in everything the recorder
+  still has for the sensor, so nothing already collected is lost.
+- **Retention:** **Keep history for** (days) is set when adding the entry and
+  under **Configure**. `0` keeps everything. Older hours are dropped daily.
+  Deleting the entry deletes its files.
+- **Sensor:** **Heat-map history**, on the FP2's device page, shows how many
+  days are kept. Its attributes give the first and last hour, the size on disk
+  and the state of the recorder copy.
+
+With the entry, the card's heat map offers ranges up to all history, and its
+time-of-day, weekday and "when" views use the stored hours. Without it, the
+card reads the recorder and covers only what the recorder keeps
+([dashboard.md](dashboard.md#heat-map)).
+
+### WebSocket API
+
+The card asks for the heat map with the `aqara_fp2/heatmap` WebSocket command.
+
+| Field | Required | Meaning |
+|-------|----------|---------|
+| `entity_id` | yes | The FP2's `occupancy_heatmap` sensor |
+| `start`, `end` | no | ISO times. Default: everything kept, up to now |
+| `hours` | no | Hours of the day to include, `0`–`23`, in Home Assistant's time zone |
+| `weekdays` | no | Days to include, `0` = Monday … `6` = Sunday |
+| `cells` | no | Restricts the `profile` to these cells (a zone) |
+
+The reply:
+
+```json
+{"entity_id": "sensor.fp2_bedroom_occupancy_heatmap",
+ "cells": [[cell, posture, seconds], ...],
+ "profile": [[weekday, hour, posture, seconds], ...],
+ "first": "2026-11-01T09:00:00+00:00", "last": "2026-11-29T10:00:00+00:00",
+ "keep_days": 0, "backfilled": true}
+```
+
+- **Cells** are 25 cm squares: `cell = row * 32 + col`, with
+  `col = (400 - x_cm) / 25` and `row = y_cm / 25`, in the radar's
+  coordinates.
+- **Postures:** `0` unknown, `1` standing, `2` sitting, `3` lying.
+- **Times** are person-time in seconds.
+- **Errors:** `not_found` means no heat-map history entry exists for that
+  sensor.
+
+## Aqara account
+
+The account entry logs in to the Aqara cloud as the Aqara Home app does and
+keeps Aqara's latest FP2 radar image on Home Assistant. Setup, what is stored
+and the terms caveat are in
+[radar-ota.md](radar-ota.md#firmware-from-your-aqara-account). The kept image
+and its manifest are served on your LAN at `/aqara_fp2/firmware/`.
+
+## Coming from the older integrations
+
+- **Aqara FP2 Firmware (`aqara_fp2_firmware`)** was this integration's first
+  name. Its Aqara account is imported, with no new login, as soon as Aqara FP2
+  loads: when you add its first entry (for example the heat-map history), or
+  at the next restart once it has one. Home Assistant then raises a repair
+  saying to delete the old entry and the `custom_components/aqara_fp2_firmware`
+  folder.
+  - The firmware manifest moved from `/aqara_fp2_firmware/radar_manifest.json`
+    to `/aqara_fp2/firmware/radar_manifest.json`. Update `manifest_url` in the
+    FP2's YAML.
+- **The card on its own (category Dashboard):** see [Install](#install).

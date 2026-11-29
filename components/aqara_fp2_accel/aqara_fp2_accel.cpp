@@ -9,6 +9,14 @@
 namespace esphome {
 namespace aqara_fp2_accel {
 
+// Per-transfer timeout. A transfer at 400 kHz takes well under 1 ms; on a NACK
+// the ESP-IDF 5.x i2c_master driver busy-waits for this long before resetting
+// its state machine, so a long timeout stalls the CPU (it used to be 1000 ms).
+static const int I2C_XFER_TIMEOUT_MS = 20;
+// Same SDA/SCL glitch filter (APB cycles) the legacy driver, and so the stock
+// firmware, applies by default. Zero-initialised it would be off.
+static const uint8_t I2C_GLITCH_IGNORE_CNT = 7;
+
 bool AqaraFP2Accel::i2c_init_bus() {
   ESP_LOGI(TAG, "Initializing I2C bus on port %d (SDA=%d, SCL=%d, freq=%" PRIu32 " Hz)",
            i2c_port_, sda_pin_, scl_pin_, frequency_);
@@ -18,6 +26,7 @@ bool AqaraFP2Accel::i2c_init_bus() {
   bus_conf.i2c_port = i2c_port_;
   bus_conf.sda_io_num = static_cast<gpio_num_t>(sda_pin_);
   bus_conf.scl_io_num = static_cast<gpio_num_t>(scl_pin_);
+  bus_conf.glitch_ignore_cnt = I2C_GLITCH_IGNORE_CNT;
   bus_conf.flags.enable_internal_pullup = true;
 
   esp_err_t err = i2c_new_master_bus(&bus_conf, &bus_handle_);
@@ -97,8 +106,10 @@ bool AqaraFP2Accel::opt3001_init_() {
 bool AqaraFP2Accel::opt3001_read_reg_(uint8_t reg, uint16_t *value) {
   uint8_t data[2];
   esp_err_t err = i2c_master_transmit_receive(
-      opt3001_handle_, &reg, 1, data, 2, 1000);
+      opt3001_handle_, &reg, 1, data, 2, I2C_XFER_TIMEOUT_MS);
   if (err != ESP_OK) {
+    i2c_light_errors_++;
+    i2c_last_error_ = err;
     if (err == ESP_ERR_INVALID_STATE || err == ESP_ERR_TIMEOUT) {
       i2c_master_bus_reset(bus_handle_);
     }
@@ -110,7 +121,7 @@ bool AqaraFP2Accel::opt3001_read_reg_(uint8_t reg, uint16_t *value) {
 
 bool AqaraFP2Accel::opt3001_write_reg_(uint8_t reg, uint16_t value) {
   uint8_t buf[3] = {reg, (uint8_t)(value >> 8), (uint8_t)(value & 0xFF)};
-  esp_err_t err = i2c_master_transmit(opt3001_handle_, buf, 3, 1000);
+  esp_err_t err = i2c_master_transmit(opt3001_handle_, buf, 3, I2C_XFER_TIMEOUT_MS);
   return err == ESP_OK;
 }
 
@@ -289,6 +300,22 @@ void AqaraFP2Accel::setup() {
 }
 
 void AqaraFP2Accel::loop() {
+  // Report I2C read errors at most once a minute, only when there are new ones.
+  uint32_t now = millis();
+  if (now - i2c_last_report_ms_ >= 60000) {
+    i2c_last_report_ms_ = now;
+    uint32_t acc = i2c_accel_errors_.load();
+    uint32_t lux = i2c_light_errors_.load();
+    if (acc != i2c_reported_accel_ || lux != i2c_reported_light_) {
+      ESP_LOGW(TAG, "I2C read errors in the last minute: accelerometer %" PRIu32 ", light %" PRIu32
+               " (since boot %" PRIu32 " / %" PRIu32 ", last: %s)",
+               acc - i2c_reported_accel_, lux - i2c_reported_light_, acc, lux,
+               esp_err_to_name((esp_err_t) i2c_last_error_.load()));
+      i2c_reported_accel_ = acc;
+      i2c_reported_light_ = lux;
+    }
+  }
+
   // Publish lux from main loop (sensor publish is not thread-safe)
   if (opt3001_initialized_ && light_sensor_ != nullptr) {
     float lux = get_lux();
@@ -397,10 +424,12 @@ bool AqaraFP2Accel::i2c_read_accel_xyz(int16_t *x, int16_t *y, int16_t *z) {
     1,
     data,
     6,
-    1000
+    I2C_XFER_TIMEOUT_MS
   );
 
   if (err != ESP_OK) {
+    i2c_accel_errors_++;
+    i2c_last_error_ = err;
     // Recover the bus if it's stuck — common on single-core ESP32
     // with two devices sharing the bus
     if (err == ESP_ERR_INVALID_STATE || err == ESP_ERR_TIMEOUT) {
@@ -445,7 +474,7 @@ bool AqaraFP2Accel::i2c_write_reg(uint8_t reg, uint8_t value) {
     device_handle_,
     write_buf,
     2,
-    1000
+    I2C_XFER_TIMEOUT_MS
   );
 
   if (err != ESP_OK) {

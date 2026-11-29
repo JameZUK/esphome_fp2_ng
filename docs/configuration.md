@@ -68,6 +68,7 @@ The full block is in [install.md](install.md#5-write-a-first-config).
 | `interference_grid` | grid | empty | Spots with moving objects |
 | `exit_grid` | grid | empty | Entrances. Empty lets the radar learn them |
 | `target_tracking_interval` | time | `500ms` | Minimum time between `target_tracking` publishes |
+| `heatmap_interval` | time | `60s` | How often `occupancy_heatmap` publishes a summary (10 s–10 min) |
 | `emulate_stock` | bool | `false` | Skip the init write burst in Sleep Monitoring. See [Sleep Monitoring setup](#sleep-monitoring-setup) |
 | `fall_detection_sensitivity` | int 0–3 | `1` | Fall sensitivity (0x0123) |
 | `fall_delay_time` | uint16 | not sent | Delay before the radar confirms a fall (0x0179). Unit not known; the fall firmware replaces values above 600 with 20 |
@@ -104,6 +105,7 @@ entities can have any names.
 | `walking_distance` | sensor (m) | 0x0174 | Cumulative walking distance. Configuring it turns on 0x0173 | Walking Distance |
 | `target_tracking` | text_sensor (diagnostic) | 0x0117 | Base64 target list for the card, while **Report Targets** is on | Targets |
 | `location_report_switch` | switch (configuration) | — | **Report Targets**: publish `target_tracking`. Off at boot. Doesn't affect counting | Report Targets |
+| `occupancy_heatmap` | text_sensor (diagnostic) | 0x0117 | Per-minute summary of where people were and in which posture, for the card's [heat map](#occupancy-heat-map) | Occupancy Heatmap |
 | `operating_mode` | select | 0x0116 | Zone Detection, Fall Detection, Sleep Monitoring, Fall + Positioning | Operating Mode |
 | `aqara_fp2_accel.light_sensor` | sensor (lx) | OPT3001 | Ambient light, read about once a second, published on a change over 5% | Ambient Light |
 | `orientation_sensor` | text_sensor (diagnostic) | accelerometer | `UP`, `SIDE`, `DOWN` and tilted variants, as reported to the radar (0x0143) | Sensor Orientation |
@@ -111,6 +113,30 @@ entities can have any names.
 Light uses the unit's factory calibration when `fctry` is intact
 ([factory-data.md](factory-data.md)). The status LED shares the sensor's
 window and raises the reading in a dark room; turn it off for clean readings.
+
+### Occupancy heat map
+
+```yaml
+aqara_fp2:
+  occupancy_heatmap:
+    name: "Occupancy Heatmap"
+  # heatmap_interval: 60s
+```
+
+- **What it measures:** while someone is tracked in Zone Detection or Fall +
+  Positioning, the sensor adds up how long each person spends in each 25 cm
+  square (8 m × 7 m in front of the sensor), split by posture.
+- **When it publishes:** every `heatmap_interval`, or sooner when the list
+  fills. Nothing is published while the room is empty. Each state is base64:
+  `[1][sequence u16][window seconds]`, then 3 bytes per entry,
+  `cell << 14 | posture << 12 | seconds`.
+- **Where it goes:** Home Assistant's recorder keeps the states, and the card
+  draws them as a heat map ([dashboard.md](dashboard.md#heat-map)). To keep
+  them beyond the recorder's `keep_days`, add the Aqara FP2 integration's
+  [heat-map history](home-assistant.md#heat-map-history).
+- **Posture:** configuring it turns posture reports (0x0157) on.
+- **Load:** at most one state a minute while the room is occupied, about
+  0.4 MB a day in the recorder.
 
 ### Per zone
 
@@ -164,11 +190,13 @@ copy it with the card editor's **YAML** button.
 | `reset_radar` | button | Pulses the radar reset line (500 ms) and re-runs init | Reset Radar |
 | `reboot_sensor` | button | Clean ESPHome reboot | — |
 | `radar_ota_probe` | button | Radar OTA repair: checks the update handshake, sends no image | — |
-| `radar_fw_stage` | button | Radar OTA repair: downloads `radar_firmware_url` into `mcu_ota` and verifies it | — |
+| `radar_fw_stage` | button | Radar OTA repair: downloads `radar_firmware_url` (else the manifest's image) into `mcu_ota` and verifies it | — |
 | `radar_ota` | button | Radar OTA repair: sends the staged image to the radar | — |
+| `radar_firmware_update` | update | Radar firmware update entity: the radar's build against the project's manifest; Install downloads, verifies and sends it. Options `manifest_url`, `check_interval` | Radar Firmware |
 
-`radar_ota` overwrites the radar's own firmware; switching modes never needs
-it. Read [radar-ota.md](radar-ota.md) before adding any of the three.
+`radar_ota` and the update entity's Install overwrite the radar's own
+firmware; switching modes never needs them. Read [radar-ota.md](radar-ota.md)
+before adding any of them.
 
 ## Zones and grids
 
@@ -340,7 +368,7 @@ those an entity uses:
 | Configured | Enabled | Reports |
 |------------|---------|---------|
 | `people_count` | 0x0162 | 0x0164 (and 0x0165, 0x0175, logged) |
-| any zone `posture` | 0x0157 | 0x0154, and real posture values in 0x0117 |
+| any zone `posture`, or `occupancy_heatmap` | 0x0157 | 0x0154, and real posture values in 0x0117 |
 
 0x0158 is never enabled. Nor is 0x0163, which forces presence sensitivity to
 high. If presence or motion stops reporting on your unit, try

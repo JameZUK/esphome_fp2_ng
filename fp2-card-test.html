@@ -41,6 +41,7 @@
       <button data-mode="Sleep Monitoring">Sleep mode</button>
       <button id="pause">Pause people</button>
       <button id="nosave">Toggle set_map_config</button>
+      <button id="archive">Toggle heat-map archive</button>
     </div>
     <div id="host"></div>
     <div id="log"></div>
@@ -115,18 +116,19 @@
         live: null,
         overrides: { edge: false, exit: false, interference: false },
         zoneOverride: [false, false],
+        labels: [null, null],
       };
       fw.live = { edge_grid: userHex(edge), exit_grid: userHex(exit), interference_grid: userHex(intf), zones: fw.yaml.zones.map(([g, s]) => ({ grid: g, sensitivity: s })) };
       fw.overrides.edge = fw.overrides.exit = fw.overrides.interference = true;
 
       const mapJson = () => ({
-        version: 2, mounting_position: "wall", grid_col_offset: OFF, left_right_reverse: false, posture_reports: true,
+        version: 2, mounting_position: "wall", grid_col_offset: OFF, left_right_reverse: false, posture_reports: true, heatmap: true,
         edge_grid: fw.live.edge_grid, exit_grid: fw.live.exit_grid, interference_grid: fw.live.interference_grid,
         overrides: { ...fw.overrides },
         zones: [
-          { index: 0, id: 1, label: "Bed", sensitivity: fw.live.zones[0].sensitivity, grid: fw.live.zones[0].grid, overridden: fw.zoneOverride[0], name: "Bed Presence",
+          { index: 0, id: 1, label: fw.labels[0] || "Bed", yaml_label: "Bed", label_overridden: !!fw.labels[0], sensitivity: fw.live.zones[0].sensitivity, grid: fw.live.zones[0].grid, overridden: fw.zoneOverride[0], name: "Bed Presence",
             entities: { presence: "Bed Presence", motion: "Bed Motion", people: "Bed People Count", posture: "Bed Posture" } },
-          { index: 1, id: 2, label: "Desk", sensitivity: fw.live.zones[1].sensitivity, grid: fw.live.zones[1].grid, overridden: fw.zoneOverride[1], name: "Desk Presence",
+          { index: 1, id: 2, label: fw.labels[1] || "Desk", yaml_label: "Desk", label_overridden: !!fw.labels[1], sensitivity: fw.live.zones[1].sensitivity, grid: fw.live.zones[1].grid, overridden: fw.zoneOverride[1], name: "Desk Presence",
             entities: { presence: "Desk Presence" } },
         ],
       });
@@ -139,6 +141,7 @@
           fw.live = { edge_grid: fw.yaml.edge_grid, exit_grid: fw.yaml.exit_grid, interference_grid: fw.yaml.interference_grid, zones: fw.yaml.zones.map(([g, s]) => ({ grid: g, sensitivity: s })) };
           fw.overrides = { edge: false, exit: false, interference: false };
           fw.zoneOverride = [false, false];
+          fw.labels = [null, null];
           return { success: true, map: mapJson() };
         }
         const hexOk = (v) => typeof v === "string" && /^[0-9a-fA-F]{56}$/.test(v);
@@ -147,12 +150,14 @@
           if (!(z.index >= 0 && z.index < 2)) return { success: false, error: "zone index out of range" };
           if ("grid" in z && !hexOk(z.grid)) return { success: false, error: "zone grids must be 56-character hex strings" };
           if ("sensitivity" in z && !(z.sensitivity >= 1 && z.sensitivity <= 3)) return { success: false, error: "zone sensitivity must be 1 (low), 2 (medium) or 3 (high)" };
+          if ("label" in z && (typeof z.label !== "string" || new TextEncoder().encode(z.label.trim()).length > 31)) return { success: false, error: "zone labels can be at most 31 bytes" };
         }
         for (const k of ["edge_grid", "exit_grid", "interference_grid"]) if (k in cfg) { fw.live[k] = cfg[k]; fw.overrides[k.replace("_grid", "")] = true; }
         for (const z of cfg.zones || []) {
           if (z.grid) fw.live.zones[z.index].grid = z.grid;
           if (z.sensitivity) fw.live.zones[z.index].sensitivity = z.sensitivity;
-          fw.zoneOverride[z.index] = true;
+          if ("label" in z) { const l = z.label.trim(); fw.labels[z.index] = l && l !== ["Bed", "Desk"][z.index] ? l : null; }
+          if ("grid" in z || "sensitivity" in z) fw.zoneOverride[z.index] = true;
         }
         return { success: true, map: mapJson() };
       }
@@ -171,6 +176,8 @@
         "binary_sensor.fp2_bedroom_bed_presence": "Bed Presence", "binary_sensor.fp2_bedroom_bed_motion": "Bed Motion",
         "sensor.fp2_bedroom_bed_people_count": "Bed People Count", "sensor.fp2_bedroom_bed_posture": "Bed Posture",
         "binary_sensor.fp2_bedroom_desk_presence": "Desk Presence",
+        "sensor.fp2_bedroom_occupancy_heatmap": "Occupancy Heatmap",
+        "update.fp2_bedroom_radar_firmware": "Radar Firmware",
       };
       const states = {};
       const set = (id, state, attrs = {}) => (states[id] = { entity_id: id, state: String(state), attributes: { friendly_name: `FP2 Bedroom ${ents[id] || id}`, ...attrs }, last_changed: new Date().toISOString() });
@@ -193,8 +200,40 @@
       set("sensor.fp2_bedroom_bed_people_count", 0);
       set("sensor.fp2_bedroom_bed_posture", "none");
       set("binary_sensor.fp2_bedroom_desk_presence", "off");
+      set("sensor.fp2_bedroom_occupancy_heatmap", "AQAAPA==");
+      set("update.fp2_bedroom_radar_firmware", "on", { installed_version: "86", latest_version: "100", in_progress: false, title: "Aqara FP2 radar firmware" });
+
+      // ---- heat-map history: minute summaries in the device's format ----
+      // A desk (sitting, long), a bed (lying, nights), a path from the door
+      // (standing, short) and a chair. Encoded like FP2Component::heatmap_flush_.
+      function heatSummary(seq, entries) {
+        const b = [1, (seq >> 8) & 255, seq & 255, 60];
+        for (const [cell, posture, secs] of entries) {
+          const w = (cell << 14) | (posture << 12) | secs;
+          b.push((w >> 16) & 255, (w >> 8) & 255, w & 255);
+        }
+        return btoa(String.fromCharCode(...b));
+      }
+      const hc = (xcm, ycm) => Math.floor(ycm / 25) * 32 + Math.floor((400 - xcm) / 25);
+      function heatHistory(startMs, endMs) {
+        const rows = [];
+        let seq = 0;
+        let rnd = 12345;
+        const rand = () => ((rnd = (rnd * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+        for (let t = startMs; t < endMs; t += 60000) {
+          const hour = new Date(t).getHours();
+          const e = [];
+          if (hour >= 9 && hour < 17 && rand() < 0.8) e.push([hc(-250 + rand() * 40, 340 + rand() * 40), 2, 50 + Math.floor(rand() * 10)]);
+          if ((hour >= 23 || hour < 7) && rand() < 0.9) e.push([hc(150 + rand() * 80, 100 + rand() * 60), 3, 55 + Math.floor(rand() * 5)]);
+          if (rand() < 0.15) for (let k = 0; k < 6; k++) e.push([hc(330 - k * 60, 470 - k * 25), 1, 2 + Math.floor(rand() * 4)]);
+          if (hour >= 19 && hour < 22 && rand() < 0.5) e.push([hc(20 + rand() * 30, 250 + rand() * 30), 2, 40]);
+          if (e.length) rows.push({ s: heatSummary(seq++, e), lu: t / 1000 + 60 });
+        }
+        return rows;
+      }
 
       let saveEnabled = true;
+      let archiveEnabled = true;
       const services = () => ({ esphome: { fp2_bedroom_get_map_config: {}, ...(saveEnabled ? { fp2_bedroom_set_map_config: {} } : {}) } });
 
       function makeHass() {
@@ -203,6 +242,40 @@
           entities: Object.fromEntries(Object.keys(ents).map((id) => [id, { entity_id: id, device_id: DEV, platform: "esphome" }])),
           devices: { [DEV]: { id: DEV, name: "FP2 Bedroom", name_by_user: null } },
           services: services(),
+          themes: { darkMode: document.body.classList.contains("dark") },
+          config: { time_zone: "Europe/London" },
+          callWS: async (msg) => {
+            log(`callWS ${msg.type} ${msg.start_time || msg.start || "(all)"} → ${msg.end_time || msg.end}${msg.hours ? " hours " + msg.hours : ""}${msg.weekdays ? " days " + msg.weekdays : ""}${msg.cells ? ` cells ${msg.cells.length}` : ""}`);
+            await new Promise((r) => setTimeout(r, 300));
+            if (msg.type === "aqara_fp2/heatmap") {
+              // Mirrors the Aqara FP2 integration's archive (400 days kept).
+              if (!archiveEnabled) throw { code: "unknown_command", message: "Unknown command." };
+              const end = Date.parse(msg.end), start = msg.start ? Date.parse(msg.start) : end - 400 * 86400e3;
+              const cells = new Map(), profile = new Map();
+              const zone = msg.cells ? new Set(msg.cells) : null;
+              let first = null;
+              for (const row of heatHistory(Math.max(start, end - 400 * 86400e3), end)) {
+                const t = row.lu * 1000, dt = new Date(t);
+                const wd = (dt.getDay() + 6) % 7, hr = dt.getHours();
+                if ((msg.hours && !msg.hours.includes(hr)) || (msg.weekdays && !msg.weekdays.includes(wd))) continue;
+                if (first === null) first = t;
+                const b = Uint8Array.from(atob(row.s), (c) => c.charCodeAt(0));
+                for (let o = 4; o + 3 <= b.length; o += 3) {
+                  const w = (b[o] << 16) | (b[o + 1] << 8) | b[o + 2], cell = w >>> 14, p = (w >> 12) & 3, secs = w & 0xfff;
+                  cells.set(`${cell},${p}`, (cells.get(`${cell},${p}`) || 0) + secs);
+                  if (!zone || zone.has(cell)) profile.set(`${wd},${hr},${p}`, (profile.get(`${wd},${hr},${p}`) || 0) + secs);
+                }
+              }
+              return {
+                entity_id: msg.entity_id, keep_days: 0, backfilled: true, first: first && new Date(first).toISOString(), last: new Date(end).toISOString(),
+                cells: [...cells].map(([k, v]) => [...k.split(",").map(Number), v]),
+                profile: [...profile].map(([k, v]) => [...k.split(",").map(Number), v]),
+              };
+            }
+            if (msg.type !== "history/history_during_period") throw { code: "unknown_command", message: "Unknown command." };
+            const start = Math.max(Date.parse(msg.start_time), Date.now() - 12 * 86400e3); // pretend the recorder keeps 12 days
+            return { [msg.entity_ids[0]]: heatHistory(start, Date.parse(msg.end_time)) };
+          },
           callService: async (domain, service, data, target, notify, returnResponse) => {
             log(`callService ${domain}.${service} ${data ? JSON.stringify(data).slice(0, 160) : ""}`);
             if (domain === "esphome" && service === "fp2_bedroom_get_map_config") return { response: mapJson() };
@@ -250,6 +323,7 @@
       document.getElementById("theme").onclick = () => { document.body.classList.toggle("dark"); document.body.classList.toggle("light"); };
       document.getElementById("width").onclick = () => document.getElementById("host").classList.toggle("narrow");
       document.getElementById("pause").onclick = () => (paused = !paused);
+      document.getElementById("archive").onclick = () => { archiveEnabled = !archiveEnabled; log(`heat-map archive ${archiveEnabled ? "on" : "off"}`); push(); };
       document.getElementById("nosave").onclick = () => { saveEnabled = !saveEnabled; log(`set_map_config ${saveEnabled ? "on" : "off"}`); push(); };
       document.querySelectorAll("[data-mode]").forEach((b) => (b.onclick = () => { set("select.fp2_bedroom_operating_mode", b.dataset.mode); push(); }));
       window.__fp2 = { fw, setMap, mapJson, push, states };

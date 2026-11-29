@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cinttypes>
 #include "fp2_component.h"
 #include "esphome/components/api/api_server.h"
@@ -23,6 +24,10 @@
 #ifdef USE_RADAR_FW_HTTP
 #include <esp_http_client.h>
 #include <esp_crt_bundle.h>
+#include <esp_rom_md5.h>
+#endif
+#ifdef USE_FP2_RADAR_UPDATE
+#include "esphome/components/json/json_util.h"
 #endif
 
 namespace esphome {
@@ -211,6 +216,15 @@ void FP2Component::setup() {
   }
 
   loop_task_handle_ = xTaskGetCurrentTaskHandle();
+
+#ifdef USE_FP2_RADAR_UPDATE
+  if (radar_update_ != nullptr) {
+    radar_update_->info().title = "Aqara FP2 radar firmware";
+    // First check once Wi-Fi has had time to come up, then on the interval.
+    this->set_timeout("fp2_radar_fw_first_check", 60000, [this]() { this->radar_update_check(); });
+    this->set_interval("fp2_radar_fw_check", radar_manifest_interval_ms_, [this]() { this->radar_update_check(); });
+  }
+#endif
 
   // GPIO Reset
   perform_reset_();
@@ -570,6 +584,11 @@ void FP2Component::loop() {
     }
   }
 
+#ifdef USE_FP2_RADAR_UPDATE
+  // Manifest results, install sequencing and progress. Doesn't touch the UART.
+  radar_update_loop_();
+#endif
+
   // During OTA, bypass normal protocol. If the dedicated transfer task is
   // running, keep the main loop completely out of the UART — otherwise drive
   // the probe / recovery state machine from here.
@@ -596,6 +615,11 @@ void FP2Component::loop() {
   }
 
   check_radar_watchdog_();
+
+  // Close the heat-map window when the radar has gone quiet (it sends no
+  // 0x0117 frames once nobody is tracked).
+  if (heatmap_sensor_ != nullptr && !heat_entries_.empty() && millis() - heat_window_start_ >= heatmap_interval_ms_)
+    heatmap_flush_();
 
   // A frame that stops arriving mid-way (radar reset, line noise) must not
   // swallow the start of the next one: drop partial frames after 50 ms of
@@ -765,13 +789,10 @@ void FP2Component::check_initialization_() {
     // ~30 min) and 0x0166 (new tracks): neither is a live count, so it stays
     // off. 0x0162 enables 0x0164 (live total) plus the 60 s peaks
     // 0x0165/0x0175, which are logged only.
-    bool want_posture = false;
-    for (auto *z : zones_) {
-      want_posture |= z->posture_sensor != nullptr;
-    }
+    bool want_posture = posture_reports_wanted_();
     bool want_totals = people_count_sensor_ != nullptr;
     if (disable_extended_reports_) {
-      want_posture = want_totals = false;
+      want_totals = false;
     }
     enqueue_command_(OpCode::WRITE, AttrId::PEOPLE_COUNT_REPORT_ENABLE, false);         // BOOL
     enqueue_command_(OpCode::WRITE, AttrId::PEOPLE_NUMBER_ENABLE, want_totals);        // BOOL
@@ -1407,6 +1428,9 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
                   radar_software_sensor_->publish_state(ver_str);
               }
           }
+#ifdef USE_FP2_RADAR_UPDATE
+          on_radar_version_(payload[3]);
+#endif
         }
       }
       break;
@@ -2042,6 +2066,9 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
     }
   }
 
+  if (heatmap_sensor_ != nullptr)
+    heatmap_add_frame_(payload);
+
   if (!this->location_reporting_active_) {
     return;
   }
@@ -2073,6 +2100,86 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
     last_target_publish_millis_ = now;
   }
 
+}
+
+bool FP2Component::posture_reports_wanted_() const {
+  if (disable_extended_reports_)
+    return false;
+  if (heatmap_sensor_ != nullptr)
+    return true;
+  for (auto *z : zones_)
+    if (z->posture_sensor != nullptr)
+      return true;
+  return false;
+}
+
+void FP2Component::heatmap_add_frame_(const std::vector<uint8_t> &payload) {
+  const uint32_t now = millis();
+  if (heat_entries_.empty() && heat_last_frame_ == 0)
+    heat_window_start_ = now;
+  // Time since the previous frame, credited to where people are now. Gaps
+  // (nobody tracked, so no frames) count as at most HEATMAP_MAX_GAP_MS.
+  uint32_t dt = heat_last_frame_ == 0 ? 0 : now - heat_last_frame_;
+  heat_last_frame_ = now;
+  if (dt > HEATMAP_MAX_GAP_MS)
+    dt = HEATMAP_MAX_GAP_MS;
+  if (dt == 0)
+    return;
+  const bool postures = posture_reports_wanted_();
+  const uint8_t n = payload[5];
+  for (int i = 0; i < n; i++) {
+    const size_t off = 6 + (size_t) i * 14;
+    if (off + 14 > payload.size())
+      break;
+    const int16_t x = (int16_t) (((uint16_t) payload[off + 1] << 8) | payload[off + 2]);
+    const int16_t y = (int16_t) (((uint16_t) payload[off + 3] << 8) | payload[off + 4]);
+    const int col = (400 - (int) x) / 25;
+    const int row = (int) y / 25;
+    if (400 - (int) x < 0 || (int) y < 0 || col >= 32 || row >= 28)
+      continue;  // outside the 8 m x 7 m area the card shows
+    const uint8_t raw = payload[off + 12];
+    const uint8_t posture = postures && raw >= 1 && raw <= 3 ? raw : 0;
+    const uint16_t cell = (uint16_t) (row * 32 + col);
+    auto it = std::find_if(heat_entries_.begin(), heat_entries_.end(),
+                           [&](const HeatEntry &e) { return e.cell == cell && e.posture == posture; });
+    if (it != heat_entries_.end()) {
+      it->ms += dt;
+      continue;
+    }
+    if (heat_entries_.size() >= HEATMAP_MAX_ENTRIES)
+      heatmap_flush_();  // list full: send what we have and start a new window
+    heat_entries_.push_back({cell, posture, dt});
+  }
+  if (!heat_entries_.empty() && now - heat_window_start_ >= heatmap_interval_ms_)
+    heatmap_flush_();
+}
+
+void FP2Component::heatmap_flush_() {
+  const uint32_t now = millis();
+  std::vector<uint8_t> buf;
+  buf.reserve(4 + 3 * heat_entries_.size());
+  const uint32_t window_s = (now - heat_window_start_ + 500) / 1000;
+  buf.push_back(1);  // format version
+  buf.push_back(heat_seq_ >> 8);
+  buf.push_back(heat_seq_ & 0xFF);
+  buf.push_back(window_s > 255 ? 255 : (uint8_t) window_s);
+  for (const auto &e : heat_entries_) {
+    uint32_t secs = (e.ms + 500) / 1000;
+    if (secs == 0)
+      continue;
+    if (secs > 4095)
+      secs = 4095;
+    const uint32_t w = ((uint32_t) e.cell << 14) | ((uint32_t) e.posture << 12) | secs;
+    buf.push_back((w >> 16) & 0xFF);
+    buf.push_back((w >> 8) & 0xFF);
+    buf.push_back(w & 0xFF);
+  }
+  heat_entries_.clear();
+  heat_window_start_ = now;
+  if (buf.size() > 4) {
+    heat_seq_++;
+    heatmap_sensor_->publish_state(base64_encode_(buf));
+  }
 }
 
 void FP2Component::handle_temperature_report_(const std::vector<uint8_t> &payload) {
@@ -2405,9 +2512,8 @@ void FP2Component::json_get_map_data(JsonObject root) {
   root["left_right_reverse"] = left_right_reverse_;
   // 0x0117 byte 12 only carries a real posture while posture reports
   // (0x0157) are on; otherwise the radar fills in a constant.
-  bool posture_reports = false;
-  for (auto *z : zones_) posture_reports |= z->posture_sensor != nullptr;
-  root["posture_reports"] = posture_reports && !disable_extended_reports_;
+  root["posture_reports"] = posture_reports_wanted_();
+  root["heatmap"] = heatmap_sensor_ != nullptr;
 
   // Live grids (an unset grid is reported as empty).
   static const char *const KEYS[3] = {"edge_grid", "exit_grid", "interference_grid"};
@@ -2427,6 +2533,8 @@ void FP2Component::json_get_map_data(JsonObject root) {
     zone_obj["index"] = (int) i;
     zone_obj["id"] = zone->id;
     zone_obj["label"] = zone->label;
+    zone_obj["yaml_label"] = zone->yaml_label;
+    zone_obj["label_overridden"] = zone->label_overridden;
     zone_obj["sensitivity"] = zone->sensitivity;
     zone_obj["grid"] = grid_to_hex_card_format(zone->grid);
     zone_obj["overridden"] = zone->overridden;
@@ -2492,6 +2600,17 @@ void FP2Component::load_map_overrides_() {
       } else {
         ESP_LOGI(TAG, "YAML %s grid changed: ignoring the one saved on the device", MAP_LAYER_NAMES[i]);
       }
+    }
+  }
+  for (FP2Zone *z : zones_) {
+    std::string label_key = "fp2_zone_label_" + std::to_string(z->id);
+    z->label_pref = global_preferences->make_preference<MapZoneLabelPref>(fnv1_hash(label_key.c_str()));
+    MapZoneLabelPref saved_label{};
+    if (z->label_pref.load(&saved_label) && saved_label.label[0] != '\0') {
+      saved_label.label[ZONE_LABEL_MAX] = '\0';
+      z->label = saved_label.label;
+      z->label_overridden = true;
+      ESP_LOGI(TAG, "Zone %u is named '%s' (saved from the card)", z->id, z->label.c_str());
     }
   }
   for (FP2Zone *z : zones_) {
@@ -2574,6 +2693,10 @@ void FP2Component::reset_map_to_yaml_() {
     z->overridden = false;
     MapZonePref cleared{};
     z->map_pref.save(&cleared);
+    z->label = z->yaml_label;
+    z->label_overridden = false;
+    MapZoneLabelPref no_label{};
+    z->label_pref.save(&no_label);
     send_zone_(z);
   }
   global_preferences->sync();
@@ -2598,7 +2721,9 @@ static bool parse_card_hex_grid(const char *hex, GridMap &out) {
 }
 
 // set_map_config: {"edge_grid": hex, "exit_grid": hex, "interference_grid": hex,
-//   "zones": [{"index": 0, "grid": hex, "sensitivity": 1-3}]} or {"reset": true}.
+//   "zones": [{"index": 0, "grid": hex, "sensitivity": 1-3, "label": "Desk"}]}
+// or {"reset": true}. Every zone field is optional; an empty label goes back
+// to the YAML name.
 // Everything is validated before anything changes. Responds with
 // {"success": bool, "error": "...", "map": <json_get_map_data>}.
 void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
@@ -2637,6 +2762,9 @@ void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
     bool set_grid;
     GridMap grid;
     uint8_t sensitivity;
+    bool set_sensitivity;
+    bool set_label;
+    std::string label;
   };
   std::vector<ZoneChange> zone_changes;
   JsonVariantConst zones_v = in["zones"];
@@ -2645,7 +2773,7 @@ void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
     for (JsonVariantConst z : zones_v.as<JsonArrayConst>()) {
       int idx = z["index"] | -1;
       if (idx < 0 || idx >= (int) zones_.size()) return fail("zone index out of range");
-      ZoneChange c{zones_[idx], false, {}, zones_[idx]->sensitivity};
+      ZoneChange c{zones_[idx], false, {}, zones_[idx]->sensitivity, false, false, {}};
       JsonVariantConst g = z["grid"];
       if (!g.isNull()) {
         if (!g.is<const char *>() || !parse_card_hex_grid(g.as<const char *>(), c.grid))
@@ -2657,6 +2785,19 @@ void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
         int sens = s | 0;
         if (sens < 1 || sens > 3) return fail("zone sensitivity must be 1 (low), 2 (medium) or 3 (high)");
         c.sensitivity = (uint8_t) sens;
+        c.set_sensitivity = true;
+      }
+      JsonVariantConst l = z["label"];
+      if (!l.isNull()) {
+        if (!l.is<const char *>()) return fail("zone labels must be strings");
+        std::string label = l.as<const char *>();
+        const size_t first = label.find_first_not_of(" \t");
+        label = first == std::string::npos ? "" : label.substr(first, label.find_last_not_of(" \t") - first + 1);
+        if (label.size() > ZONE_LABEL_MAX) return fail("zone labels can be at most 31 bytes");
+        for (char ch : label)
+          if ((unsigned char) ch < 0x20) return fail("zone labels can't contain control characters");
+        c.label = label;
+        c.set_label = true;
       }
       zone_changes.push_back(c);
     }
@@ -2678,6 +2819,18 @@ void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
     ESP_LOGI(TAG, "%s grid set from Home Assistant", MAP_LAYER_NAMES[i]);
   }
   for (auto &c : zone_changes) {
+    if (c.set_label) {
+      // An empty name, or the YAML one, clears the saved name.
+      MapZoneLabelPref p{};
+      if (!c.label.empty() && c.label != c.zone->yaml_label)
+        memcpy(p.label, c.label.data(), c.label.size());
+      c.zone->label_overridden = p.label[0] != '\0';
+      c.zone->label = c.zone->label_overridden ? c.label : c.zone->yaml_label;
+      c.zone->label_pref.save(&p);
+      ESP_LOGI(TAG, "Zone %u named '%s' from Home Assistant", c.zone->id, c.zone->label.c_str());
+    }
+    if (!c.set_grid && !c.set_sensitivity)
+      continue;  // a rename only: the radar's map is unchanged
     if (c.set_grid) {
       keep_far_rows(c.grid, c.zone->grid);
       c.zone->grid = c.grid;
@@ -2740,13 +2893,15 @@ void FP2Component::fw_stage_task_entry_(void *arg) {
     ESP_LOGI(TAG, "Stage firmware: valid firmware already on flash (%" PRIu32 " bytes). Re-downloading...", existing);
   }
 
-  if (self->ota_download_firmware_()) {
+  bool ok = self->ota_download_firmware_();
+  if (ok) {
     uint32_t size = self->ota_detect_firmware_size_();
     ESP_LOGW(TAG, "Firmware staged: %" PRIu32 " bytes written to flash. Ready for OTA.", size);
   } else {
     ESP_LOGE(TAG, "Firmware staging failed");
   }
 
+  self->stage_ok_ = ok;
   self->fw_stage_task_running_ = false;
   ESP_LOGI(TAG, "Firmware staging task finished");
   vTaskDelete(nullptr);
@@ -2755,19 +2910,49 @@ void FP2Component::fw_stage_task_entry_(void *arg) {
 
 void FP2Component::trigger_radar_fw_stage() {
 #ifdef USE_RADAR_FW_HTTP
-  if (radar_firmware_url_.empty()) {
-    ESP_LOGE(TAG, "Stage firmware: no radar_firmware_url configured");
+  std::string url = radar_firmware_url_;
+  std::string md5;
+  uint32_t size = 0;
+#ifdef USE_FP2_RADAR_UPDATE
+  // Without a fixed radar_firmware_url, stage the manifest's image.
+  if (url.empty() && !manifest_fw_url_.empty()) {
+    url = manifest_fw_url_;
+    md5 = manifest_md5_;
+    size = manifest_size_;
+  }
+#endif
+  if (url.empty()) {
+    ESP_LOGE(TAG, "Stage firmware: no radar_firmware_url configured and no manifest loaded");
     return;
   }
+  start_fw_stage_(url, md5, size);
+#else
+  ESP_LOGE(TAG, "Stage firmware: HTTP download not available (radar_firmware_url not configured at build time)");
+#endif
+}
 
+bool FP2Component::start_fw_stage_(const std::string &url, const std::string &md5, uint32_t size) {
+#ifdef USE_RADAR_FW_HTTP
   if (fw_stage_task_running_) {
     ESP_LOGW(TAG, "Stage firmware: download already in progress, ignoring press");
-    return;
+    return false;
   }
   if (ota_transfer_task_running_ || ota_state_ != OtaState::IDLE) {
     ESP_LOGW(TAG, "Stage firmware: radar OTA/probe in progress — staging would erase the image being sent; ignoring");
-    return;
+    return false;
   }
+#ifdef USE_FP2_RADAR_UPDATE
+  if (manifest_task_running_) {
+    ESP_LOGW(TAG, "Stage firmware: firmware manifest check in progress, try again in a few seconds");
+    return false;
+  }
+#endif
+
+  stage_url_ = url;
+  stage_md5_ = md5;
+  stage_size_ = size;
+  stage_ok_ = false;
+  stage_progress_pct_ = 0;
 
   // Spawn a background task so the API task returns immediately and the
   // TLS handshake / HTTPS read loop doesn't starve the idle task.
@@ -2781,23 +2966,120 @@ void FP2Component::trigger_radar_fw_stage() {
   if (ok != pdPASS) {
     ESP_LOGE(TAG, "Stage firmware: failed to create download task");
     fw_stage_task_running_ = false;
-    return;
+    return false;
   }
   ESP_LOGI(TAG, "Stage firmware: download started in background task");
+  return true;
 #else
-  ESP_LOGE(TAG, "Stage firmware: HTTP download not available (radar_firmware_url not configured at build time)");
+  return false;
 #endif
 }
 
 void FP2Component::ota_send_trigger_frame_() {
-  // Send OTA_SET_FLAG (SubID=0x0127 BOOL=true) as a raw one-shot frame,
-  // bypassing the command_queue_ / ACK-retry machinery. Stock does it
-  // differently (0x400e6cc4): it repeats the trigger until a status-0 ACK
-  // arrives, then pulses NRESET and waits for the XMODEM 'C' handshake.
-  // Matching that is an open item (docs/radar-ota.md, known issues).
+  // Send OTA_SET_FLAG (SubID=0x0127 BOOL=true) as a raw frame, bypassing the
+  // command queue: the UART belongs to the OTA task by now. The retries and
+  // the ACK wait are in ota_trigger_and_handshake_().
   write_frame_(OpCode::WRITE, next_tx_seq_++, {0x01, 0x27, 0x04 /* BOOL */, 0x01 /* true */});
-  ESP_LOGD(TAG, "TX: op=2 SubID=0x0127 len=4 (one-shot, no ACK)");
+  ESP_LOGD(TAG, "TX: op=2 SubID=0x0127 len=4");
   flush();
+}
+
+// Stock's trigger (CONFIRMED in fp2_aqara_fw1.bin): OtaTrigger_Write_0127
+// (0x400e6e8c) sends 0x0127 every 3 s, up to 3 times (0x400e6f04). On the
+// radar's status-0 ACK (0x400e6cc4) it clears its TX queue, pulses NRESET low
+// for 10 ms (0x400e7694) and starts XMODEM on the 'C' handshake. Earlier
+// builds sent 0x0127 once and started on the running app's 'C' instead; if a
+// 'C' pair arrives before any ACK, that path is still taken.
+bool FP2Component::ota_trigger_and_handshake_() {
+  while (available()) {
+    uint8_t drop;
+    read_byte(&drop);
+  }
+
+  uint8_t win[14] = {0};  // last 14 bytes: the size of an ACK frame
+  uint32_t c_count = 0, last_c = 0, sof_count = 0;
+  bool acked = false;
+  uint32_t t_trigger = millis();
+  uint32_t t_ack = 0;
+
+  // Returns true when two 'C' bytes >= 500 ms apart have been seen.
+  auto feed = [&](uint8_t b) -> bool {
+    memmove(win, win + 1, sizeof(win) - 1);
+    win[sizeof(win) - 1] = b;
+    if (b == 0x55)
+      sof_count++;
+    if (!acked && win[0] == 0x55 && win[1] == 0x00 && win[2] == 0x01 && win[4] == (uint8_t) OpCode::ACK &&
+        win[5] == 0x00 && win[6] == 0x04 && win[8] == 0x01 && win[9] == 0x27 && win[10] == 0x00) {
+      uint16_t crc = crc16(win, 12);
+      if (win[12] == (crc & 0xFF) && win[13] == (crc >> 8)) {
+        if (win[11] == 0) {
+          acked = true;
+          t_ack = millis();
+          ESP_LOGI(TAG, "[xfer] radar ACKed 0x0127 (status 0) after %" PRIu32 " ms", t_ack - t_trigger);
+        } else {
+          ESP_LOGW(TAG, "[xfer] radar ACKed 0x0127 with status %u", win[11]);
+        }
+      }
+    }
+    if (b == 'C') {
+      uint32_t now = millis();
+      if (c_count == 0 || now - last_c >= 500) {
+        c_count++;
+        last_c = now;
+        ESP_LOGI(TAG, "[xfer] handshake 'C' #%" PRIu32 " at %" PRIu32 " ms after the trigger%s", c_count,
+                 now - t_trigger, acked ? "" : " (no ACK yet)");
+      }
+    }
+    return c_count >= 2;
+  };
+
+  // 1. Trigger, retried like stock until the ACK arrives.
+  for (uint8_t attempt = 1; attempt <= OTA_TRIGGER_TRIES && !acked; attempt++) {
+    ota_send_trigger_frame_();
+    ESP_LOGI(TAG, "[xfer] 0x0127 trigger sent (try %u/%u)", attempt, OTA_TRIGGER_TRIES);
+    uint32_t t0 = millis();
+    while (!acked && millis() - t0 < OTA_TRIGGER_RETRY_MS) {
+      while (available()) {
+        uint8_t b;
+        read_byte(&b);
+        if (feed(b)) {
+          ESP_LOGW(TAG, "[xfer] 'C' handshake from the running app before any ACK: starting without a reset");
+          return true;
+        }
+      }
+      vTaskDelay(pdMS_TO_TICKS(5));
+    }
+  }
+
+  // 2. Stock pulses NRESET after the ACK; the radar restarts into its receiver.
+  if (acked && reset_pin_ != nullptr) {
+    reset_pin_->digital_write(false);
+    vTaskDelay(pdMS_TO_TICKS(OTA_TRIGGER_RESET_MS));
+    reset_pin_->digital_write(true);
+    ESP_LOGI(TAG, "[xfer] NRESET pulsed for %" PRIu32 " ms, waiting for 'C'", OTA_TRIGGER_RESET_MS);
+    c_count = 0;  // only count 'C' from the restarted radar
+  } else if (!acked) {
+    ESP_LOGW(TAG, "[xfer] no ACK for 0x0127 after %u tries; waiting for 'C' without a reset", OTA_TRIGGER_TRIES);
+  }
+
+  // 3. Handshake.
+  uint32_t t_wait = millis();
+  while (millis() - t_wait < OTA_HANDSHAKE_TIMEOUT_MS) {
+    while (available()) {
+      uint8_t b;
+      read_byte(&b);
+      if (feed(b)) {
+        ESP_LOGI(TAG, "[xfer] handshake confirmed %" PRIu32 " ms after %s", millis() - t_wait,
+                 acked ? "the reset" : "the last trigger");
+        return true;
+      }
+    }
+    vTaskDelay(pdMS_TO_TICKS(10));
+  }
+  ESP_LOGE(TAG, "[xfer] no XMODEM handshake within %" PRIu32 " s (ACK: %s, 'C' bytes: %" PRIu32
+           ", protocol frames seen: %" PRIu32 ")",
+           OTA_HANDSHAKE_TIMEOUT_MS / 1000, acked ? "yes" : "no", c_count, sof_count);
+  return false;
 }
 
 uint16_t FP2Component::xmodem_crc16_(const uint8_t *data, size_t len) {
@@ -2931,15 +3213,15 @@ bool FP2Component::ota_download_firmware_() {
     ESP_LOGE(TAG, "OTA: mcu_ota partition not available (custom partition table required)");
     return false;
   }
-  if (radar_firmware_url_.empty()) {
-    ESP_LOGE(TAG, "OTA: no radar_firmware_url configured");
+  if (stage_url_.empty()) {
+    ESP_LOGE(TAG, "OTA: no firmware URL to download");
     return false;
   }
 
-  ESP_LOGI(TAG, "OTA: downloading firmware from %s", radar_firmware_url_.c_str());
+  ESP_LOGI(TAG, "OTA: downloading firmware from %s", stage_url_.c_str());
 
   esp_http_client_config_t config = {};
-  config.url = radar_firmware_url_.c_str();
+  config.url = stage_url_.c_str();
   config.timeout_ms = 30000;
   config.buffer_size = 4096;
   config.crt_bundle_attach = esp_crt_bundle_attach;  // HTTPS via mbedTLS cert bundle
@@ -2980,6 +3262,14 @@ bool FP2Component::ota_download_firmware_() {
     esp_http_client_cleanup(client);
     return false;
   }
+  // Checked before anything is erased, so a wrong file leaves the staged image alone.
+  if (stage_size_ != 0 && (uint32_t) content_length != stage_size_) {
+    ESP_LOGE(TAG, "OTA: server sent %d bytes, the manifest says %" PRIu32 " — not staging it", content_length,
+             stage_size_);
+    esp_http_client_close(client);
+    esp_http_client_cleanup(client);
+    return false;
+  }
 
   ESP_LOGI(TAG, "OTA: firmware size %d bytes, erasing the whole mcu_ota partition...", content_length);
 
@@ -3010,6 +3300,8 @@ bool FP2Component::ota_download_firmware_() {
   uint32_t written = 0;
   bool header_validated = false;
   int last_pct = -1;
+  md5_context_t md5_ctx;
+  esp_rom_md5_init(&md5_ctx);
 
   while (written < (uint32_t)content_length) {
     int to_read = std::min((int) buf.size(), content_length - (int) written);
@@ -3043,8 +3335,10 @@ bool FP2Component::ota_download_firmware_() {
       return false;
     }
 
+    esp_rom_md5_update(&md5_ctx, buf.data(), read);
     written += read;
     int pct = (int)(written * 100 / content_length);
+    stage_progress_pct_ = (uint8_t) pct;
     if (pct / 10 != last_pct / 10) {
       ESP_LOGI(TAG, "OTA: download %d%% (%" PRIu32 "/%d bytes)", pct, written, content_length);
       last_pct = pct;
@@ -3058,6 +3352,20 @@ bool FP2Component::ota_download_firmware_() {
 
   esp_http_client_close(client);
   esp_http_client_cleanup(client);
+
+  if (!stage_md5_.empty()) {
+    uint8_t digest[16];
+    esp_rom_md5_final(digest, &md5_ctx);
+    char hex[33];
+    for (int i = 0; i < 16; i++)
+      snprintf(hex + 2 * i, 3, "%02x", digest[i]);
+    if (!str_equals_case_insensitive(stage_md5_, std::string(hex))) {
+      ESP_LOGE(TAG, "OTA: MD5 mismatch (got %s, expected %s) — erasing the download", hex, stage_md5_.c_str());
+      esp_partition_erase_range(mcu_ota_partition_, 0, 4096);
+      return false;
+    }
+    ESP_LOGI(TAG, "OTA: MD5 OK (%s)", hex);
+  }
 
   // Verify the whole image (trailer + CRC32). If it doesn't verify, wipe the
   // first sector so nothing that looks like an image is left behind.
@@ -3079,9 +3387,8 @@ void FP2Component::trigger_radar_ota_probe() {
   }
 
   ESP_LOGW(TAG, "=== Radar OTA Probe: handshake test, no image data sent ===");
-  ESP_LOGW(TAG, "Step 1: send WRITE 0x0127 (OTA_SET_FLAG) as one-shot frame (no ACK wait)");
-  ESP_LOGW(TAG, "Step 2: watch for sustained 'C' (0x43) from XMODEM bootloader (20s)");
-  ESP_LOGW(TAG, "Step 3: on handshake confirm, send CAN x3 to abort without writing flash");
+  ESP_LOGW(TAG, "Sends 0x0127 like stock (up to 3 tries until ACKed), pulses NRESET for 10 ms, waits for 'C', "
+           "then sends CAN x3 and resets the radar");
 
   ota_probe_only_ = true;
   ota_firmware_size_ = 0;
@@ -3089,18 +3396,8 @@ void FP2Component::trigger_radar_ota_probe() {
   ota_block_num_ = 1;
   ota_retry_count_ = 0;
   ota_can_count_ = 0;
-  ota_probe_c_count_ = 0;
-  ota_probe_last_c_millis_ = 0;
-  ota_probe_sof_count_ = 0;
-
-  // Sent once, without waiting for an ACK: earlier versions that waited for
-  // one concluded the trigger was rejected and aborted before the handshake.
-  // Stock (0x400e6cc4) does wait for a status-0 ACK, retrying the trigger,
-  // and then pulses NRESET; see ota_send_trigger_frame_().
-  ota_send_trigger_frame_();
-
-  ota_state_ = OtaState::WAITING_HANDSHAKE;
-  ota_state_start_millis_ = millis();
+  if (!ota_spawn_transfer_task_())
+    ota_probe_only_ = false;
 }
 
 void FP2Component::trigger_radar_ota() {
@@ -3155,7 +3452,11 @@ void FP2Component::trigger_radar_ota() {
     return;
   }
 
-  // Gate main loop out of UART while the task drives the transfer.
+  ota_spawn_transfer_task_();
+}
+
+bool FP2Component::ota_spawn_transfer_task_() {
+  // Gate main loop out of UART while the task drives the trigger and transfer.
   ota_state_ = OtaState::TRANSFERRING;
   ota_transfer_ok_ = false;
   ota_transfer_task_running_ = true;
@@ -3171,9 +3472,10 @@ void FP2Component::trigger_radar_ota() {
     ESP_LOGE(TAG, "OTA: failed to spawn transfer task");
     ota_transfer_task_running_ = false;
     ota_state_ = OtaState::IDLE;
-    return;
+    return false;
   }
   ESP_LOGI(TAG, "OTA: transfer task spawned");
+  return true;
 }
 
 void FP2Component::ota_transfer_task_entry_(void *arg) {
@@ -3185,6 +3487,307 @@ void FP2Component::ota_transfer_task_entry_(void *arg) {
   self->ota_transfer_task_running_ = false;
   vTaskDelete(nullptr);
 }
+
+#ifdef USE_FP2_RADAR_UPDATE
+// ---------------------------------------------------------------------------
+// Radar firmware update entity
+// ---------------------------------------------------------------------------
+
+void FP2RadarUpdate::perform(bool force) {
+  if (this->parent_ != nullptr)
+    this->parent_->radar_update_install(force);
+}
+
+void FP2RadarUpdate::check() {
+  if (this->parent_ != nullptr)
+    this->parent_->radar_update_check();
+}
+
+// Small HTTP(S) GET into a string (the manifest). Runs in a background task.
+bool FP2Component::http_get_small_(const std::string &url, std::string &out, size_t max_len) {
+  esp_http_client_config_t config = {};
+  config.url = url.c_str();
+  config.timeout_ms = 15000;
+  config.buffer_size = 2048;
+  config.crt_bundle_attach = esp_crt_bundle_attach;
+  esp_http_client_handle_t client = esp_http_client_init(&config);
+  if (client == nullptr)
+    return false;
+  bool ok = false;
+  out.clear();
+  if (esp_http_client_open(client, 0) != ESP_OK) {
+    ESP_LOGW(TAG, "Radar firmware check: cannot connect to %s", url.c_str());
+  } else {
+    int64_t len = esp_http_client_fetch_headers(client);
+    int status = esp_http_client_get_status_code(client);
+    if (status != 200) {
+      ESP_LOGW(TAG, "Radar firmware check: HTTP %d from %s", status, url.c_str());
+    } else if (len > (int64_t) max_len) {
+      ESP_LOGW(TAG, "Radar firmware check: manifest too large (%lld bytes)", (long long) len);
+    } else {
+      char buf[512];
+      ok = true;
+      while (true) {
+        int r = esp_http_client_read(client, buf, sizeof(buf));
+        if (r < 0 || out.size() + (size_t) r > max_len) {
+          ok = false;
+          break;
+        }
+        if (r == 0)
+          break;
+        out.append(buf, r);
+      }
+      if (out.empty())
+        ok = false;
+    }
+    esp_http_client_close(client);
+  }
+  esp_http_client_cleanup(client);
+  return ok;
+}
+
+void FP2Component::manifest_task_entry_(void *arg) {
+  auto *self = static_cast<FP2Component *>(arg);
+  std::string body;
+  bool ok = http_get_small_(self->radar_manifest_url_, body, 8192);
+  if (ok)
+    self->manifest_body_ = std::move(body);
+  self->manifest_fetch_ok_ = ok;
+  self->manifest_fetch_done_ = true;  // after the body: the main loop reads it on this flag
+  self->manifest_task_running_ = false;
+  vTaskDelete(nullptr);
+}
+
+void FP2Component::radar_update_check() {
+  if (radar_update_ == nullptr || radar_manifest_url_.empty())
+    return;
+  if (manifest_task_running_ || fw_stage_task_running_ || radar_install_phase_ != RadarInstallPhase::NONE) {
+    ESP_LOGD(TAG, "Radar firmware check skipped: a download or install is running");
+    return;
+  }
+  manifest_fetch_done_ = false;
+  manifest_task_running_ = true;
+  BaseType_t ok = xTaskCreate(&FP2Component::manifest_task_entry_, "fp2_fw_manifest", 8192, this,
+                              tskIDLE_PRIORITY + 1, nullptr);
+  if (ok != pdPASS) {
+    manifest_task_running_ = false;
+    ESP_LOGW(TAG, "Radar firmware check: failed to start the download task");
+    return;
+  }
+  ESP_LOGD(TAG, "Radar firmware check: fetching %s", radar_manifest_url_.c_str());
+}
+
+// Manifest format (firmware/radar/manifest.json in the repo):
+//   {"radar": {"version": 99, "url": "https://...", "size": 2424849,
+//              "md5": "<32 hex>", "title": "...", "summary": "...",
+//              "release_url": "https://..."}}
+void FP2Component::apply_radar_manifest_() {
+  JsonDocument doc = json::parse_json(manifest_body_);
+  manifest_body_.clear();
+  manifest_body_.shrink_to_fit();
+  JsonObjectConst radar = doc["radar"].as<JsonObjectConst>();
+  if (radar.isNull()) {
+    ESP_LOGW(TAG, "Radar firmware manifest: not JSON, or no \"radar\" object");
+    return;
+  }
+  int version = radar["version"] | -1;
+  const char *url = radar["url"] | "";
+  const char *md5 = radar["md5"] | "";
+  uint32_t size = radar["size"] | 0u;
+  bool url_ok = strncmp(url, "https://", 8) == 0 || strncmp(url, "http://", 7) == 0;
+  bool size_ok = size >= 1024 && (mcu_ota_partition_ == nullptr || size <= mcu_ota_partition_->size);
+  if (version < 0 || version > 255 || !url_ok || strlen(md5) != 32 || !size_ok) {
+    ESP_LOGW(TAG, "Radar firmware manifest rejected: it needs radar.version (0-255), an http(s) url, "
+             "a 32-character md5 and a size that fits mcu_ota");
+    return;
+  }
+  manifest_version_ = version;
+  manifest_fw_url_ = url;
+  manifest_md5_ = md5;
+  manifest_size_ = size;
+
+  auto &info = radar_update_->info();
+  info.latest_version = std::to_string(version);
+  info.firmware_url = manifest_fw_url_;
+  info.md5 = manifest_md5_;
+  info.summary = radar["summary"] | "";
+  info.release_url = radar["release_url"] | "";
+  const char *title = radar["title"] | "";
+  if (title[0] != '\0')
+    info.title = title;
+  ESP_LOGI(TAG, "Radar firmware manifest: latest build %d (%" PRIu32 " bytes); the radar runs build %d", version,
+           size, radar_version_);
+  refresh_radar_update_(true);
+}
+
+// Recomputes the entity state. Publishes once both versions are known (until
+// then Home Assistant shows the entity as unknown, not "up to date").
+void FP2Component::refresh_radar_update_(bool force_publish) {
+  if (radar_update_ == nullptr)
+    return;
+  auto &info = radar_update_->info();
+  std::string cur = radar_version_ >= 0 ? std::to_string(radar_version_) : "";
+  update::UpdateState st;
+  if (radar_install_phase_ != RadarInstallPhase::NONE) {
+    st = update::UPDATE_STATE_INSTALLING;
+  } else if (radar_version_ < 0 || manifest_version_ < 0) {
+    st = update::UPDATE_STATE_UNKNOWN;
+  } else if (manifest_version_ > radar_version_) {
+    st = update::UPDATE_STATE_AVAILABLE;
+  } else {
+    st = update::UPDATE_STATE_NO_UPDATE;
+  }
+  bool changed = force_publish || cur != info.current_version || st != radar_update_->state;
+  info.current_version = cur;
+  if (st != update::UPDATE_STATE_INSTALLING) {
+    info.has_progress = false;
+    info.progress = 0;
+  }
+  radar_update_->set_update_state(st);
+  if (changed && radar_version_ >= 0 && manifest_version_ >= 0)
+    radar_update_->publish_state();
+}
+
+void FP2Component::on_radar_version_(uint8_t version) {
+  if (radar_version_ == version)
+    return;
+  if (radar_version_ >= 0)
+    ESP_LOGI(TAG, "Radar firmware build changed: %d -> %u", radar_version_, version);
+  radar_version_ = version;
+  refresh_radar_update_(false);
+}
+
+void FP2Component::radar_update_install(bool force) {
+  if (radar_update_ == nullptr)
+    return;
+  if (radar_install_phase_ != RadarInstallPhase::NONE || radar_update_busy_()) {
+    ESP_LOGW(TAG, "Radar firmware update: another radar firmware operation is running");
+    return;
+  }
+  if (manifest_version_ < 0) {
+    ESP_LOGE(TAG, "Radar firmware update: no manifest loaded yet (check %s)", radar_manifest_url_.c_str());
+    return;
+  }
+  if (!force && radar_update_->state != update::UPDATE_STATE_AVAILABLE) {
+    ESP_LOGW(TAG, "Radar firmware update: the radar already runs build %d (latest %d); nothing to install",
+             radar_version_, manifest_version_);
+    return;
+  }
+  ESP_LOGW(TAG, "=== Radar firmware update: build %d -> %d. Keep the sensor powered until it finishes ===",
+           radar_version_, manifest_version_);
+  if (!start_fw_stage_(manifest_fw_url_, manifest_md5_, manifest_size_)) {
+    ESP_LOGE(TAG, "Radar firmware update: could not start the download");
+    return;
+  }
+  last_ota_result_ = 0;
+  radar_install_phase_ = RadarInstallPhase::STAGING;
+  radar_install_phase_start_ = millis();
+  radar_update_published_progress_ = -1.0f;
+  auto &info = radar_update_->info();
+  info.has_progress = true;
+  info.progress = 0;
+  refresh_radar_update_(true);
+}
+
+void FP2Component::radar_install_end_(bool ok, const char *msg) {
+  if (ok) {
+    ESP_LOGW(TAG, "=== Radar firmware update finished: %s ===", msg);
+  } else {
+    ESP_LOGE(TAG, "=== Radar firmware update failed: %s ===", msg);
+  }
+  radar_install_phase_ = RadarInstallPhase::NONE;
+  radar_update_published_progress_ = -1.0f;
+  refresh_radar_update_(true);
+}
+
+// Called every loop, before the OTA early-returns. Never touches the UART.
+void FP2Component::radar_update_loop_() {
+  if (radar_update_ == nullptr)
+    return;
+
+  if (manifest_fetch_done_) {
+    manifest_fetch_done_ = false;
+    if (manifest_fetch_ok_) {
+      apply_radar_manifest_();
+    } else {
+      ESP_LOGW(TAG, "Radar firmware check failed; retrying in 10 minutes");
+      this->set_timeout("fp2_radar_fw_retry", 10 * 60 * 1000, [this]() { this->radar_update_check(); });
+    }
+  }
+
+  // Progress: download 0-30 %, transfer 30-95 %, radar restart 95 %.
+  float progress = -1.0f;
+  switch (radar_install_phase_) {
+    case RadarInstallPhase::NONE:
+      return;
+
+    case RadarInstallPhase::STAGING:
+      if (fw_stage_task_running_) {
+        progress = stage_progress_pct_ * 0.30f;
+        break;
+      }
+      if (!stage_ok_) {
+        radar_install_end_(false, "the download failed or did not verify; the radar was not touched");
+        return;
+      }
+      ESP_LOGI(TAG, "Radar firmware update: image downloaded and verified, starting the transfer");
+      last_ota_result_ = 0;
+      trigger_radar_ota();
+      if (!ota_transfer_task_running_) {
+        radar_install_end_(false, "the transfer did not start; the radar was not touched");
+        return;
+      }
+      radar_install_phase_ = RadarInstallPhase::TRANSFERRING;
+      radar_install_phase_start_ = millis();
+      progress = 30.0f;
+      break;
+
+    case RadarInstallPhase::TRANSFERRING:
+      if (last_ota_result_ == 0) {
+        if (ota_firmware_size_ > 0)
+          progress = 30.0f + 65.0f * (float) ota_firmware_offset_ / (float) ota_firmware_size_;
+        break;
+      }
+      if (last_ota_result_ != 1) {
+        radar_install_end_(false, "the transfer failed and the radar was reset (see the log above)");
+        return;
+      }
+      radar_install_phase_ = RadarInstallPhase::RESTARTING;
+      radar_install_phase_start_ = millis();
+      progress = 95.0f;
+      break;
+
+    case RadarInstallPhase::RESTARTING:
+      // reset_protocol_state_() cleared the heartbeat time at the end of the
+      // transfer, so a non-zero value means the radar has restarted.
+      if (last_heartbeat_millis_ != 0) {
+        if (radar_version_ == manifest_version_) {
+          radar_install_end_(true, "the radar restarted on the new build");
+        } else {
+          char msg[96];
+          snprintf(msg, sizeof(msg), "the radar restarted but reports build %d, not %d", radar_version_,
+                   manifest_version_);
+          radar_install_end_(false, msg);
+        }
+        return;
+      }
+      if (millis() - radar_install_phase_start_ > 120000) {
+        radar_install_end_(false, "no radar heartbeat within 2 minutes of the transfer");
+        return;
+      }
+      progress = 95.0f;
+      break;
+  }
+
+  if (progress >= 0.0f && fabsf(progress - radar_update_published_progress_) >= 1.0f) {
+    auto &info = radar_update_->info();
+    info.has_progress = true;
+    info.progress = progress;
+    radar_update_published_progress_ = progress;
+    radar_update_->publish_state();
+  }
+}
+#endif  // USE_FP2_RADAR_UPDATE
 
 // ---------------------------------------------------------------------------
 // Reset / reboot helpers
@@ -3621,40 +4224,20 @@ void FP2Component::telnet_flush_rx_burst_() {
 }
 
 void FP2Component::ota_transfer_task_run_() {
-  ESP_LOGI(TAG, "[xfer] sending 0x0127 trigger and waiting for handshake");
-  ota_send_trigger_frame_();
-
-  // Drain any stale bytes (the trigger ACK we don't need, residual protocol frames)
-  // so we don't mistake them for XMODEM bytes.
-  while (available()) {
-    uint8_t drop;
-    read_byte(&drop);
+  ESP_LOGI(TAG, "[xfer] %s: sending the 0x0127 trigger", ota_probe_only_ ? "probe" : "radar OTA");
+  if (!ota_trigger_and_handshake_()) {
+    ESP_LOGE(TAG, ota_probe_only_ ? "=== PROBE RESULT: NO XMODEM HANDSHAKE ===" : "[xfer] handshake failed — aborting");
+    return;
   }
 
-  // Wait for 'C' handshake — ≥2 'C's with ≥500 ms separation
-  uint32_t start = millis();
-  uint32_t last_c = 0;
-  uint32_t c_count = 0;
-  while (millis() - start < OTA_HANDSHAKE_TIMEOUT_MS) {
-    while (available()) {
-      uint8_t b;
-      read_byte(&b);
-      if (b == 'C') {
-        if (c_count == 0 || (millis() - last_c) >= 500) {
-          c_count++;
-          last_c = millis();
-          ESP_LOGI(TAG, "[xfer] handshake 'C' #%" PRIu32 "", c_count);
-          if (c_count >= 2)
-            goto handshake_ok;
-        }
-      }
-    }
-    vTaskDelay(pdMS_TO_TICKS(10));
+  if (ota_probe_only_) {
+    ESP_LOGW(TAG, "=== PROBE SUCCESS: XMODEM handshake confirmed; sending CAN x3, no image data ===");
+    uint8_t can_abort[3] = {0x18, 0x18, 0x18};
+    write_array(can_abort, 3);
+    flush();
+    return;
   }
-  ESP_LOGE(TAG, "[xfer] handshake timeout — aborting");
-  return;
 
-handshake_ok:
   // On any abort after this point, tell the receiver with CAN x3 so it leaves
   // XMODEM mode instead of waiting for more blocks.
   auto abort_transfer = [this]() {
@@ -3809,72 +4392,6 @@ void FP2Component::ota_loop_() {
   uint32_t now = millis();
 
   switch (ota_state_) {
-    case OtaState::WAITING_HANDSHAKE: {
-      // Looking for XMODEM-1K bootloader output. CRC mode: repeated 'C' (0x43)
-      // every ~3s. We require ≥2 'C' bytes separated by ≥500ms to suppress
-      // false positives from the radar's normal protocol traffic.
-      while (available()) {
-        uint8_t byte;
-        read_byte(&byte);
-
-        if (byte == 0x55) {
-          // Aqara protocol SOF — radar is still in normal mode, not bootloader
-          ota_probe_sof_count_++;
-        } else if (byte == 'C') {
-          if (ota_probe_c_count_ == 0 ||
-              (now - ota_probe_last_c_millis_) >= 500) {
-            ota_probe_c_count_++;
-            ota_probe_last_c_millis_ = now;
-            if (ota_probe_only_) {
-              ESP_LOGW(TAG, "Probe: isolated 'C' #%u received", ota_probe_c_count_);
-            }
-          }
-
-          if (ota_probe_c_count_ >= 2) {
-            if (ota_probe_only_) {
-              ESP_LOGW(TAG, "=== PROBE SUCCESS: sustained XMODEM 'C' handshake confirmed ===");
-              ESP_LOGW(TAG, "OTA endpoint confirmed. Sending CAN x3 to abort without writing flash.");
-              uint8_t can_abort[3] = {0x18, 0x18, 0x18};
-              write_array(can_abort, 3);
-              flush();
-              ota_state_ = OtaState::DONE;
-              return;
-            }
-            ESP_LOGI(TAG, "OTA: XMODEM handshake confirmed, starting transfer");
-            ota_state_ = OtaState::TRANSFERRING;
-            ota_state_start_millis_ = now;
-            ota_retry_count_ = 0;
-            ota_send_current_block_();
-            return;
-          }
-        } else if (byte == 0x18) {  // CAN
-          ota_can_count_++;
-          if (ota_can_count_ > 10) {
-            ESP_LOGE(TAG, "OTA: too many CAN bytes, aborting");
-            ota_state_ = OtaState::DONE;
-            return;
-          }
-        }
-      }
-      // Timeout check
-      if (now - ota_state_start_millis_ > OTA_HANDSHAKE_TIMEOUT_MS) {
-        if (ota_probe_only_) {
-          ESP_LOGE(TAG, "=== PROBE RESULT: NO XMODEM HANDSHAKE (20s) ===");
-          ESP_LOGE(TAG, "Trigger frame sent but radar never emitted 'C' (0x43)");
-          ESP_LOGE(TAG, "  isolated 'C' bytes: %u (need >=2 for success)", ota_probe_c_count_);
-          ESP_LOGE(TAG, "  Aqara SOF (0x55) bytes seen: %" PRIu32 "", ota_probe_sof_count_);
-          if (ota_probe_sof_count_ > 0) {
-            ESP_LOGE(TAG, "  -> radar is still emitting normal protocol frames");
-            ESP_LOGE(TAG, "  -> 0x0127 alone may be insufficient; check for 2-stage init");
-          }
-        } else {
-          ESP_LOGE(TAG, "OTA: handshake timeout (20s), aborting");
-        }
-        ota_state_ = OtaState::DONE;
-      }
-      break;
-    }
-
     case OtaState::TRANSFERRING: {
       while (available()) {
         uint8_t byte;
@@ -3968,6 +4485,8 @@ void FP2Component::ota_loop_() {
 
     case OtaState::DONE: {
       bool success = !ota_probe_only_ && ota_transfer_ok_;
+      if (!ota_probe_only_)
+        last_ota_result_ = success ? 1 : 2;
       if (ota_probe_only_) {
         ESP_LOGW(TAG, "=== PROBE DONE: resetting radar to recover from bootloader ===");
         pulse_radar_reset_();

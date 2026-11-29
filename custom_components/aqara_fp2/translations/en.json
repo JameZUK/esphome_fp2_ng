@@ -1,0 +1,127 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Aqara FP2",
+        "description": "What would you like to add?",
+        "menu_options": {
+          "heatmap": "Heat-map history for an FP2",
+          "account": "Aqara account (radar firmware)"
+        }
+      },
+      "heatmap": {
+        "title": "Heat-map history",
+        "description": "Keeps the sensor's per-minute occupancy summaries as hourly totals for the card's heat map, beyond the recorder's own history. On setup it copies in whatever the recorder still has.",
+        "data": {
+          "entity_id": "Occupancy heat map sensor",
+          "keep_days": "Keep history for"
+        },
+        "data_description": {
+          "keep_days": "Days of history to keep. 0 keeps everything; a year takes a few MB."
+        }
+      },
+      "account": {
+        "title": "Aqara account",
+        "description": "Log in with your Aqara Home account. Home Assistant keeps only the password's MD5, which is what the Aqara app sends when it logs in.",
+        "data": {
+          "region": "Server region",
+          "username": "Email or phone number",
+          "password": "Password"
+        },
+        "data_description": {
+          "region": "The region your Aqara account is registered in (EU for Europe and the UK)."
+        }
+      },
+      "devices": {
+        "title": "FP2s to check",
+        "description": "The Aqara cloud only offers firmware to a device whose stored version is older than the latest. Pick every FP2, including ones now running ESPHome if they are still on the account.",
+        "data": {
+          "dids": "FP2 sensors"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Log in again",
+        "description": "The Aqara login for {username} stopped working. Enter the password again.",
+        "data": {
+          "password": "Password"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Aqara refused the login. Check the email or phone number, the password and the region.",
+      "cannot_connect": "Couldn't reach the Aqara cloud."
+    },
+    "abort": {
+      "already_configured": "This is already set up.",
+      "no_fp2": "There are no Aqara FP2 sensors on this account.",
+      "cannot_connect": "Couldn't reach the Aqara cloud.",
+      "reauth_successful": "Logged in again.",
+      "no_heatmap": "No FP2 occupancy_heatmap sensor found (or every one already has its history kept). Add occupancy_heatmap to the device YAML.",
+      "import_failed": "The old Aqara FP2 Firmware entry couldn't be imported."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Heat-map history",
+        "data": {
+          "keep_days": "Keep history for"
+        },
+        "data_description": {
+          "keep_days": "Days of history to keep. 0 keeps everything. Shortening it deletes older hours."
+        }
+      },
+      "account": {
+        "title": "FP2s to check",
+        "description": "The cloud offers the radar file only to an FP2 already on the newest ESP32 app. Experimental: for the offline FP2s ticked in the second list, when the cloud offers only the ESP32 app, the integration reports them to Aqara as already on that app but one radar build behind, so the radar file is offered too. This changes what Aqara has stored for those devices, not the devices themselves. Online FP2s are never reported.",
+        "data": {
+          "dids": "FP2 sensors",
+          "report_dids": "Offline FP2s to report as one radar build behind"
+        }
+      }
+    },
+    "abort": {
+      "cannot_connect": "Couldn't reach the Aqara cloud."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "latest_radar_build": {
+        "name": "Latest FP2 radar firmware"
+      },
+      "heatmap_history": {
+        "name": "Heat-map history"
+      }
+    }
+  },
+  "issues": {
+    "remove_old_integration": {
+      "title": "Remove the old Aqara FP2 Firmware integration",
+      "description": "The integration is now called Aqara FP2, and your Aqara account was imported into it. Delete the old \"Aqara FP2 Firmware\" entry under Settings > Devices & services, then remove the folder /config/custom_components/aqara_fp2_firmware and restart Home Assistant."
+    },
+    "card_installed_twice": {
+      "title": "The FP2 card is installed twice",
+      "description": "The Aqara FP2 integration includes the card, but a dashboard resource also loads a separate copy: {urls}. With both, the browser uses whichever loads first, which may be an older card without the heat map. Remove the separate download in the Marketplace (esphome_fp2_ng, category Dashboard), or delete the resource under Settings > Dashboards > Resources. Then reload the page in your browser."
+    }
+  },
+  "services": {
+    "import_radar_image": {
+      "name": "Import radar image",
+      "description": "Download an FP2 radar image from an Aqara URL and keep it if it passes the checks (MD5 suffix in the file name when present, MSTR header, trailer CRC32).",
+      "fields": {
+        "url": {
+          "name": "URL",
+          "description": "The radar file on cdn.aqara.com or another Aqara host."
+        },
+        "build": {
+          "name": "Radar build",
+          "description": "The radar build, if the file name doesn't say (…_radar_V0100_… is build 100)."
+        },
+        "config_entry_id": {
+          "name": "Account",
+          "description": "Which Aqara account entry to use, if there are several."
+        }
+      }
+    }
+  }
+}

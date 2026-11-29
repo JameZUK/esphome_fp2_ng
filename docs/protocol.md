@@ -187,7 +187,7 @@ presence comes from 0x0167, 0x0171 and 0x0159 (CONFIRMED).
 | SubID | Name | Type | Dir | Meaning | Notes / evidence |
 |-------|------|------|-----|---------|------------------|
 | 0x0107 | EDGE_MAP | BLOB2(40) | E→R | Room-edge grid. **Set cells are excluded.** | FW1 copies it to cfg+0xa8 (`0x1e5f4`). See [Edge grid](#edge-grid-0x0107). |
-| 0x0109 | ENTRY_EXIT_MAP | BLOB2(40) | E↔R | Entrances | cfg+0xac (`0x1ad28`). Tracks are created and dropped preferentially here, and tracks born here get zone 0 (`0x4b4c`, `0x14638`). With no user grid the radar learns entrances itself (`0xce58`, `0x17a2c`) and sends them as a READ_RESPONSE BLOB2(40). cfg+0xbb4 is `e` for user-set, `f` for learned. An all-zero write is ignored unless the previous grid was user-set. The component shows the learned grid on the card and never writes it back. |
+| 0x0109 | ENTRY_EXIT_MAP | BLOB2(40) | E↔R | Entrances | cfg+0xac (`0x1ad28`). Tracks are created and dropped preferentially here, and tracks born here get zone 0 (`0x4b4c`, `0x14638`). With no user grid, build 99 learns entrances itself (`0xce58`, `0x17a2c`) and sends them as a READ_RESPONSE BLOB2(40); build 100 has no learner, but a grid learned earlier stays in flash. cfg+0xbb4 is `e` for user-set, `f` for learned. An all-zero write is ignored unless the previous grid was user-set. The component shows the learned grid on the card and never writes it back. |
 | 0x0110 | INTERFERENCE_MAP | BLOB2(40) | E→R | Interference sources | cfg+0xb0 (`0x1da08`). |
 | 0x0114 | ZONE_MAP | BLOB2(41) | E→R | `[zone ID][grid 40]`, ID 1–30 | FW1 `0xca10`. ID above 30 gets status 1. **ID 0 deletes every zone and also clears the edge, entrance, interference and fall blind-zone grids.** |
 | 0x0151 | ZONE_SENSITIVITY | UINT16 | E→R | `[zone << 8 \| sensitivity]` | The component sends 1–3. |
@@ -272,7 +272,7 @@ the GTrack allocation rules and [configuration.md](configuration.md) for setup.
 | 0x0168 | SLEEP_MOUNT_POSITION | UINT8 | E→R | 0 centred; 1/2 shift the bed region ±width/4 along X | FW3 `0x2b808`. FW3's cold init resets values above 3 (`0x39e2`). |
 | 0x0169 | SLEEP_ZONE_SIZE | UINT32 | E→R | `(width_cm << 16) \| length_cm` | Stock writes UINT32 only when both halves are non-zero (`0x400e247c`). FW3 cold init replaces 0 or −1 with 0x00C800C8 (200 × 200 cm). Sent as BLOB2, FW3's decoder (`0x1d8dc`) passes a length and pointer and the handler (`0x29ff0`) saves garbage. |
 | 0x0177 | SLEEP_BED_HEIGHT | UINT16 | E→R | Mattress height, cm | FW3 clamps values above 150 to 40. |
-| 0x0178 | OVERHEAD_HEIGHT | UINT16 | E↔R | Ceiling height, cm | FW3 clamps values outside 150–400 to 220. FW2 measures it itself (`0x2350` → `0x1c230`), reports it and saves it to flash; a written `overhead_height` overrides it. |
+| 0x0178 | OVERHEAD_HEIGHT | UINT16 | E↔R | Ceiling height, cm | FW3 clamps values outside 150–400 to 220. FW2 build 99 measures it itself (`0x2350` → `0x1c230`), reports it and saves it to flash; a written `overhead_height` overrides it. Build 100 doesn't measure it: it uses the written or saved value, else 220 cm, so set `overhead_height` for the fall modes. |
 | 0x0203 | SLEEP_STAGE | UINT8 | E→R | Sets the radar's sleep stage | See [Sleep stage](#sleep-stage-0x0203). The component doesn't send it. |
 
 The radar sends no heart-rate deviation. The component computes it as the

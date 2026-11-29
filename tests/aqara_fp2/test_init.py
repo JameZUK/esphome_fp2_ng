@@ -1,0 +1,254 @@
+"""Polling, keeping the radar image and writing the manifest."""
+
+import hashlib
+import json
+from pathlib import Path
+
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from unittest.mock import patch
+
+import pytest
+
+from custom_components.aqara_fp2.const import (
+    CONF_DIDS,
+    CONF_REPORT_DIDS,
+    REPORT_VERSION_PATH,
+    CONF_PASSWORD_MD5,
+    CONF_REGION,
+    CONF_TOKEN,
+    CONF_USER_ID,
+    DOMAIN,
+    FILES_DIR,
+    FIRMWARE_PATH,
+    LOGIN_PATH,
+    MANIFEST_FILE,
+)
+from homeassistant.const import CONF_USERNAME
+from homeassistant.core import HomeAssistant
+from homeassistant.core_config import async_process_ha_core_config
+
+HOST = "https://rpc-ger.aqara.com"
+FOLDER = "https://cdn.aqara.com/cdn/opencloud-product/x"
+MAIN_URL = f"{FOLDER}/20260430093908_lumi.motion.agl001.bin"
+CDN = "https://cdn.aqara.com/cdn/opencloud-product/x/20250923130946_lumi.motion.agl001_radar_V0100_20250920_445ED8.bin"
+
+
+def firmware_reply(image: bytes, md5: str | None = None) -> dict:
+    return {
+        "code": 0,
+        "result": [
+            {"firmwareType": "main", "did": "lumi1.bbbb", "deviceName": "Old", "deviceOnline": 0,
+             "firmwareVersion": "1.3.3_0002.0099", "upgradeFirmware": {}},
+            {"firmwareType": "zigbee", "did": "lumi1.bbbb", "deviceName": "Old", "deviceOnline": 0,
+             "firmwareVersion": "1.3.3_0002.0099",
+             "upgradeFirmware": {"firmwareVersion": "1.3.6_0003.0100", "downloadUrl": CDN,
+                                 "fileSize": len(image), "firmwareMD5": md5 or hashlib.md5(image).hexdigest(),
+                                 "releaseDate": 1758604186000, "updateLog": "Fix known issues"}},
+        ],
+    }
+
+
+def main_only_reply() -> dict:
+    """What the cloud really sent for an offline FP2 still on app 1.3.3."""
+    return {"code": 0, "result": [
+        {"firmwareType": "main", "did": "lumi1.bbbb", "deviceName": "Old", "deviceOnline": 0,
+         "firmwareVersion": "1.3.3_0002.0099",
+         "upgradeFirmware": {"firmwareVersion": "1.3.6_0003.0100", "downloadUrl": MAIN_URL,
+                             "fileSize": 1605632, "firmwareMD5": "a" * 32, "releaseDate": 1778751548000}}]}
+
+
+def make_entry(title: str = "Aqara account (EU)", **options) -> MockConfigEntry:
+    return MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="EU_7",
+        title=title,
+        data={CONF_REGION: "EU", CONF_USERNAME: "me@example.com",
+              CONF_PASSWORD_MD5: hashlib.md5(b"pw").hexdigest(), CONF_USER_ID: "7", CONF_TOKEN: "tok"},
+        options={CONF_DIDS: ["lumi1.bbbb"], **options},
+    )
+
+
+async def setup(hass: HomeAssistant, entry: MockConfigEntry, config_dir: Path) -> None:
+    hass.config.config_dir = str(config_dir)  # the harness shares one config dir between tests
+    await async_process_ha_core_config(hass, {"internal_url": "http://192.168.4.2:8123"})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+def sensor_state(hass: HomeAssistant):
+    states = hass.states.async_all("sensor")
+    assert len(states) == 1
+    return states[0]
+
+
+async def test_keeps_offered_radar_image(hass: HomeAssistant, aioclient_mock, radar_image: bytes, tmp_path: Path) -> None:
+    aioclient_mock.get(HOST + FIRMWARE_PATH, json=firmware_reply(radar_image))
+    aioclient_mock.get(CDN, content=radar_image)
+    await setup(hass, make_entry(), tmp_path)
+
+    files = Path(hass.config.path(FILES_DIR))
+    kept = files / Path(CDN).name
+    assert kept.read_bytes() == radar_image
+    manifest = json.loads((files / MANIFEST_FILE).read_text())
+    radar = manifest["radar"]
+    assert radar["version"] == 100
+    assert radar["url"] == f"http://192.168.4.2:8123/aqara_fp2/firmware/{kept.name}"
+    assert radar["md5"] == hashlib.md5(radar_image).hexdigest()
+    assert radar["size"] == len(radar_image)
+
+    state = sensor_state(hass)
+    assert state.state == "100"
+    assert state.attributes["manifest_url"] == "http://192.168.4.2:8123/aqara_fp2/firmware/radar_manifest.json"
+    offered = state.attributes["devices"]["lumi1.bbbb"]["offered"]
+    assert set(offered) == {"zigbee"} and offered["zigbee"]["version"] == "1.3.6_0003.0100"
+    assert state.attributes["verified_by"] == "MD5 from Aqara"
+
+
+async def test_keeps_image_after_offer_disappears(hass: HomeAssistant, aioclient_mock, radar_image: bytes, tmp_path: Path) -> None:
+    aioclient_mock.get(HOST + FIRMWARE_PATH, json=firmware_reply(radar_image))
+    aioclient_mock.get(CDN, content=radar_image)
+    entry = make_entry()
+    await setup(hass, entry, tmp_path)
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(HOST + FIRMWARE_PATH, json={"code": 0, "result": [
+        {"firmwareType": "zigbee", "did": "lumi1.bbbb", "firmwareVersion": "1.3.6_0003.0100", "upgradeFirmware": {}}]})
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert sensor_state(hass).state == "100"
+    assert not any(call[1].host == "cdn.aqara.com" for call in aioclient_mock.mock_calls)
+
+
+async def test_bad_md5_is_not_kept(hass: HomeAssistant, aioclient_mock, radar_image: bytes, tmp_path: Path) -> None:
+    aioclient_mock.get(HOST + FIRMWARE_PATH, json=firmware_reply(radar_image, md5="0" * 32))
+    aioclient_mock.get(CDN, content=radar_image)
+    await setup(hass, make_entry(), tmp_path)
+    files = Path(hass.config.path(FILES_DIR))
+    assert not (files / MANIFEST_FILE).exists()
+    state = sensor_state(hass)
+    assert state.state == "unknown"
+    assert "MD5" in state.attributes["last_error"]
+
+
+async def test_relogin_on_expired_token(hass: HomeAssistant, aioclient_mock, radar_image: bytes, tmp_path: Path) -> None:
+    calls = {"n": 0}
+
+    async def firmware(method, url, data):
+        from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMockResponse
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return AiohttpClientMockResponse(method, url, json={"code": 108, "message": "expired"})
+        return AiohttpClientMockResponse(method, url, json=firmware_reply(radar_image))
+
+    aioclient_mock.get(HOST + FIRMWARE_PATH, side_effect=firmware)
+    aioclient_mock.post(HOST + LOGIN_PATH, json={"code": 0, "result": {"userId": 7, "token": "new"}})
+    aioclient_mock.get(CDN, content=radar_image)
+    entry = make_entry()
+    await setup(hass, entry, tmp_path)
+    assert entry.data[CONF_TOKEN] == "new"
+    assert sensor_state(hass).state == "100"
+
+
+async def test_known_radar_file_next_to_the_app(hass: HomeAssistant, aioclient_mock, radar_image: bytes, tmp_path: Path) -> None:
+    """Offered only the ESP32 app: the known radar file is fetched from the app's folder."""
+    md5 = hashlib.md5(radar_image).hexdigest()
+    name = f"20250923130946_lumi.motion.agl001_radar_V0100_20250920_{md5[-6:].upper()}.bin"
+    aioclient_mock.get(HOST + FIRMWARE_PATH, json=main_only_reply())
+    aioclient_mock.get(f"{FOLDER}/{name}", content=radar_image)
+    with patch("custom_components.aqara_fp2.coordinator.KNOWN_RADAR_FILES", {100: name}):
+        await setup(hass, make_entry(), tmp_path)
+    state = sensor_state(hass)
+    assert state.state == "100"
+    assert state.attributes["verified_by"] == "MD5 suffix in the file name"
+    manifest = json.loads((Path(hass.config.path(FILES_DIR)) / MANIFEST_FILE).read_text())
+    assert "released 2025-09-23" in manifest["radar"]["summary"]  # the file's date, not the app's
+    assert not any(call[1].path.endswith("agl001.bin") for call in aioclient_mock.mock_calls)  # the app isn't downloaded
+
+
+async def test_known_radar_file_wrong_md5_suffix(hass: HomeAssistant, aioclient_mock, radar_image: bytes, tmp_path: Path) -> None:
+    name = "20250923130946_lumi.motion.agl001_radar_V0100_20250920_445ED8.bin"
+    aioclient_mock.get(HOST + FIRMWARE_PATH, json=main_only_reply())
+    aioclient_mock.get(f"{FOLDER}/{name}", content=radar_image)
+    with patch("custom_components.aqara_fp2.coordinator.KNOWN_RADAR_FILES", {100: name}):
+        await setup(hass, make_entry(), tmp_path)
+    state = sensor_state(hass)
+    assert state.state == "unknown" and "445ed8" in state.attributes["last_error"]
+
+
+async def test_report_one_build_behind(hass: HomeAssistant, aioclient_mock, radar_image: bytes, tmp_path: Path) -> None:
+    """Opt-in: an offline FP2 offered only the app is reported as one radar build behind."""
+    replies = iter([main_only_reply(), firmware_reply(radar_image)])
+
+    async def firmware(method, url, data):
+        from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMockResponse
+        return AiohttpClientMockResponse(method, url, json=next(replies))
+
+    aioclient_mock.get(HOST + FIRMWARE_PATH, side_effect=firmware)
+    aioclient_mock.post(HOST + REPORT_VERSION_PATH, json={"code": 0, "result": ""})
+    aioclient_mock.get(CDN, content=radar_image)
+    with patch("custom_components.aqara_fp2.coordinator.KNOWN_RADAR_FILES", {}):
+        await setup(hass, make_entry(**{CONF_REPORT_DIDS: ["lumi1.bbbb"]}), tmp_path)
+    reports = [c for c in aioclient_mock.mock_calls if c[1].path == REPORT_VERSION_PATH]
+    assert len(reports) == 1
+    assert json.loads(reports[0][2]) == {"did": "lumi1.bbbb", "data": {"model": "lumi.motion.agl001", "firmwareVersion": "1.3.6_0003.0099"}}
+    state = sensor_state(hass)
+    assert state.state == "100" and state.attributes["devices"]["lumi1.bbbb"]["reported"] is True
+
+
+async def test_no_report_without_opt_in(hass: HomeAssistant, aioclient_mock, tmp_path: Path) -> None:
+    aioclient_mock.get(HOST + FIRMWARE_PATH, json=main_only_reply())
+    with patch("custom_components.aqara_fp2.coordinator.KNOWN_RADAR_FILES", {}):
+        await setup(hass, make_entry(), tmp_path)
+    assert not any(c[1].path == REPORT_VERSION_PATH for c in aioclient_mock.mock_calls)
+
+
+async def test_import_action(hass: HomeAssistant, aioclient_mock, radar_image: bytes, tmp_path: Path) -> None:
+    from homeassistant.exceptions import HomeAssistantError
+
+    aioclient_mock.get(HOST + FIRMWARE_PATH, json={"code": 0, "result": []})
+    md5 = hashlib.md5(radar_image).hexdigest()
+    url = f"{FOLDER}/x_lumi.motion.agl001_radar_V0099_y_{md5[-6:]}.bin"
+    aioclient_mock.get(url, content=radar_image)
+    await setup(hass, make_entry(), tmp_path)
+    result = await hass.services.async_call(DOMAIN, "import_radar_image", {"url": url}, blocking=True, return_response=True)
+    assert result["build"] == 99 and result["verified"] == "MD5 suffix in the file name"
+    await hass.async_block_till_done()
+    assert sensor_state(hass).state == "99"
+    with pytest.raises(HomeAssistantError, match="refusing"):
+        await hass.services.async_call(DOMAIN, "import_radar_image", {"url": "https://example.com/radar_V0100.bin"}, blocking=True)
+    with pytest.raises(HomeAssistantError, match="older"):
+        await hass.services.async_call(DOMAIN, "import_radar_image", {"url": url, "build": 98}, blocking=True)
+
+
+async def test_title_without_account_name(hass: HomeAssistant, aioclient_mock, tmp_path: Path) -> None:
+    aioclient_mock.get(HOST + FIRMWARE_PATH, json={"code": 0, "result": []})
+    entry = make_entry(title="Aqara me@example.com (EU)")
+    await setup(hass, entry, tmp_path)
+    assert entry.title == "Aqara account (EU)"
+
+
+async def test_network_error_retries_soon(hass: HomeAssistant, aioclient_mock, radar_image: bytes, tmp_path: Path) -> None:
+    """A download that fails on the network is retried in 10 minutes, not given up on."""
+    import aiohttp
+
+    from custom_components.aqara_fp2.coordinator import RETRY_INTERVAL
+    from custom_components.aqara_fp2.const import SCAN_INTERVAL
+
+    aioclient_mock.get(HOST + FIRMWARE_PATH, json=firmware_reply(radar_image))
+    aioclient_mock.get(CDN, exc=aiohttp.ClientConnectionError("DNS server returned answer with no data"))
+    entry = make_entry()
+    await setup(hass, entry, tmp_path)
+    coordinator = entry.runtime_data
+    assert sensor_state(hass).state == "unknown"
+    assert coordinator.update_interval == RETRY_INTERVAL
+    assert "retrying" in coordinator.last_error
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(HOST + FIRMWARE_PATH, json=firmware_reply(radar_image))
+    aioclient_mock.get(CDN, content=radar_image)
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert sensor_state(hass).state == "100"
+    assert coordinator.update_interval == SCAN_INTERVAL

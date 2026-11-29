@@ -192,12 +192,16 @@ esptool --chip esp32 --port /dev/ttyUSB0 --baud 460800 \
   `Lux Calibration: factory NVS`. If it says `stock built-in defaults`, see
   [factory-data.md](factory-data.md).
 
-## 8. Install the Lovelace card
+## 8. Install the Home Assistant integration and card
 
 1. In Home Assistant, go to **Settings → Marketplace → Add from link**. Before
-   Home Assistant 2026.11, use HACS: **Frontend → Custom repositories**.
-2. Add `https://github.com/JameZUK/esphome_fp2_ng`, category **Dashboard**.
-3. Install it, then reload the browser.
+   Home Assistant 2026.11, use HACS: **Custom repositories**.
+2. Add `https://github.com/JameZUK/esphome_fp2_ng` with the category
+   **Integration**, install **Aqara FP2**, and restart Home Assistant. It
+   includes the Lovelace card.
+3. Under **Settings → Devices & services → Add integration → Aqara FP2**, add
+   **Heat-map history for an FP2** if you use the heat map
+   ([home-assistant.md](home-assistant.md)).
 4. Add the **Aqara FP2** card to a dashboard and pick the FP2 in its editor.
    The card and its map editor are described in [dashboard.md](dashboard.md).
 

@@ -8,14 +8,20 @@
 #include "esphome/components/text_sensor/text_sensor.h"
 #include "esphome/components/uart/uart.h"
 #include "esphome/core/application.h"
+#include "esphome/core/defines.h"
 #include "esphome/core/component.h"
 #include "esphome/core/gpio.h"
 #include "esphome/core/preferences.h"
 
 #include "../aqara_fp2_accel/aqara_fp2_accel.h"
 
+#ifdef USE_FP2_RADAR_UPDATE
+#include "esphome/components/update/update_entity.h"
+#endif
+
 #include <ArduinoJson.h>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <deque>
 #include <string>
@@ -43,6 +49,7 @@ struct FP2Zone : public Component {
   void set_names(const std::string &label, const std::string &presence, const std::string &motion,
                  const std::string &people, const std::string &posture) {
     this->label = label;
+    this->yaml_label = label;
     this->card_name = presence;
     this->motion_name = motion;
     this->people_name = people;
@@ -95,7 +102,10 @@ struct FP2Zone : public Component {
   esphome::sensor::Sensor *zone_people_count_sensor{nullptr};
   esphome::text_sensor::TextSensor *posture_sensor{nullptr};
   std::string card_name;  // presence entity's friendly name, for the Lovelace card
-  std::string label;
+  std::string label;           // shown on the card: yaml_label, or the name saved from the card
+  std::string yaml_label;
+  bool label_overridden{false};
+  ESPPreferenceObject label_pref;
   std::string motion_name;
   std::string people_name;
   std::string posture_name;
@@ -118,6 +128,12 @@ struct MapZonePref {
   uint32_t yaml_hash;
   GridMap grid;
   uint8_t sensitivity;
+};
+// A zone name set from the card. Kept separately from the grid (and when the
+// YAML grid changes); an empty name means "use the YAML one".
+static const size_t ZONE_LABEL_MAX = 31;  // bytes of UTF-8
+struct MapZoneLabelPref {
+  char label[ZONE_LABEL_MAX + 1];
 };
 
 enum class MapLayer : uint8_t { EDGE = 0, EXIT = 1, INTERFERENCE = 2 };
@@ -364,6 +380,24 @@ protected:
   FP2Component *parent_{nullptr};
 };
 
+#ifdef USE_FP2_RADAR_UPDATE
+// Home Assistant update entity for the radar firmware. Installed version: the
+// build number in the radar's 0x0102 heartbeat. Latest version: the project's
+// manifest (manifest_url). Install stages the image (size + MD5 checked) and
+// runs the same XMODEM transfer as the Trigger Radar OTA button.
+class FP2RadarUpdate : public update::UpdateEntity {
+public:
+  void set_parent(FP2Component *parent) { parent_ = parent; }
+  void perform(bool force) override;
+  void check() override;
+  update::UpdateInfo &info() { return this->update_info_; }
+  void set_update_state(update::UpdateState state) { this->state_ = state; }
+
+protected:
+  FP2Component *parent_{nullptr};
+};
+#endif
+
 class FP2ResetRadarButton : public button::Button {
 public:
   void set_parent(FP2Component *parent) { parent_ = parent; }
@@ -443,6 +477,8 @@ public:
   //              const std::vector<uint8_t> &grid, uint8_t sensitivity);
   void set_zones(const std::vector<FP2Zone*> &zones);
 
+  void set_occupancy_heatmap_sensor(text_sensor::TextSensor *sensor) { heatmap_sensor_ = sensor; }
+  void set_heatmap_interval(uint32_t ms) { heatmap_interval_ms_ = ms; }
   void set_target_tracking_sensor(text_sensor::TextSensor *sensor) {
     target_tracking_sensor_ = sensor;
   }
@@ -512,6 +548,16 @@ public:
   void trigger_reset_radar();
   void trigger_reboot_sensor();
   void set_radar_firmware_url(const std::string &url) { radar_firmware_url_ = url; }
+#ifdef USE_FP2_RADAR_UPDATE
+  void set_radar_update(FP2RadarUpdate *upd, const std::string &manifest_url, uint32_t check_interval_ms) {
+    radar_update_ = upd;
+    radar_manifest_url_ = manifest_url;
+    radar_manifest_interval_ms_ = check_interval_ms;
+    upd->set_parent(this);
+  }
+  void radar_update_check();
+  void radar_update_install(bool force);
+#endif
   void set_radar_fw_stage_button(FP2RadarFwStageButton *btn) {
     radar_fw_stage_button_ = btn;
     btn->set_parent(this);
@@ -785,6 +831,34 @@ protected:
   uint32_t target_tracking_interval_ms_{500};
   uint32_t last_target_publish_millis_{0};
 
+  // Occupancy heat map. Each 0x0117 frame adds the time since the previous
+  // frame to every target's 25 cm cell and posture; the totals go out on
+  // heatmap_sensor_ every heatmap_interval_ms_ (sooner if the list fills), as
+  // base64 of [version 1][seq u16][window s u8] then 3 bytes per entry:
+  // cell (10 bits) << 14 | posture (2 bits) << 12 | seconds (12 bits).
+  // Cell = row * 32 + col: col = (400 - x_cm) / 25 (0-31), row = y_cm / 25
+  // (0-27, the 7 m the card shows). Posture 0 unknown, 1 standing, 2 sitting,
+  // 3 lying. The sequence number keeps every summary a new state, so the
+  // recorder never merges two identical minutes.
+  struct HeatEntry {
+    uint16_t cell;
+    uint8_t posture;
+    uint32_t ms;
+  };
+  static const size_t HEATMAP_MAX_ENTRIES = 61;  // keeps the base64 within HA's 255-character state
+  static const uint32_t HEATMAP_MAX_GAP_MS = 1000;
+  text_sensor::TextSensor *heatmap_sensor_{nullptr};
+  uint32_t heatmap_interval_ms_{60000};
+  std::vector<HeatEntry> heat_entries_;
+  uint32_t heat_window_start_{0};
+  uint32_t heat_last_frame_{0};
+  uint16_t heat_seq_{0};
+  void heatmap_add_frame_(const std::vector<uint8_t> &payload);
+  void heatmap_flush_();
+  // Posture reports (0x0157) are on when a zone has a posture entity or the
+  // heat map is configured (it splits time by posture).
+  bool posture_reports_wanted_() const;
+
   // Grid text sensors
   text_sensor::TextSensor *edge_label_grid_sensor_{nullptr};
   text_sensor::TextSensor *entry_exit_grid_sensor_{nullptr};
@@ -870,7 +944,6 @@ protected:
   // Radar OTA (XMODEM-1K)
   enum class OtaState : uint8_t {
     IDLE,
-    WAITING_HANDSHAKE,  // Waiting for 'C' from radar bootloader
     TRANSFERRING,       // Sending XMODEM-1K blocks
     ENDING,             // Sending EOT, waiting for ACK
     DONE
@@ -892,9 +965,6 @@ protected:
 #ifdef USE_RADAR_FW_HTTP
   static void fw_stage_task_entry_(void *arg);
 #endif
-  uint8_t ota_probe_c_count_{0};     // Sustained 'C' counter — require ≥2 to confirm XMODEM handshake
-  uint32_t ota_probe_last_c_millis_{0};
-  uint32_t ota_probe_sof_count_{0};  // Count of 0x55 SOF bytes seen — indicates radar still in normal protocol mode
 
   // mcu_ota partition looked up at runtime by name (see setup()).
   // Avoids hardcoding an offset — works with any partition layout.
@@ -909,6 +979,13 @@ protected:
   void ota_send_current_block_();
   void ota_send_eot_();
   void ota_send_trigger_frame_();
+  // Runs in the transfer task: the stock trigger sequence, then the XMODEM 'C'
+  // handshake. Returns true once two 'C' bytes >= 500 ms apart have arrived.
+  bool ota_trigger_and_handshake_();
+  bool ota_spawn_transfer_task_();
+  static const uint8_t OTA_TRIGGER_TRIES = 3;
+  static const uint32_t OTA_TRIGGER_RETRY_MS = 3000;
+  static const uint32_t OTA_TRIGGER_RESET_MS = 10;
   // Validates the image in mcu_ota (MSTR header, `www.aqara.com` trailer at
   // the end of the data, trailer CRC32 over everything before it) and returns
   // the XMODEM transfer size, or 0 if there is no complete, intact image.
@@ -939,8 +1016,48 @@ protected:
     if (xTaskGetCurrentTaskHandle() == loop_task_handle_) App.feed_wdt();
   }
   void reset_protocol_state_();            // forget init/queue state; re-init on next heartbeat
+  // What the staging task downloads. Set before the task starts; md5 and size
+  // are checked when given (the update entity always gives both).
+  std::string stage_url_;
+  std::string stage_md5_;
+  uint32_t stage_size_{0};
+  volatile bool stage_ok_{false};
+  volatile uint8_t stage_progress_pct_{0};
+  bool start_fw_stage_(const std::string &url, const std::string &md5, uint32_t size);
   bool ota_download_firmware_();
+#ifdef USE_RADAR_FW_HTTP
+  static bool http_get_small_(const std::string &url, std::string &out, size_t max_len);
+#endif
   static uint16_t xmodem_crc16_(const uint8_t *data, size_t len);
+  // Result of the last real (non-probe) transfer: 0 none, 1 ok, 2 failed.
+  volatile uint8_t last_ota_result_{0};
+
+#ifdef USE_FP2_RADAR_UPDATE
+  FP2RadarUpdate *radar_update_{nullptr};
+  std::string radar_manifest_url_;
+  uint32_t radar_manifest_interval_ms_{6 * 60 * 60 * 1000};
+  int radar_version_{-1};                  // build number from the 0x0102 heartbeat
+  // Manifest fetch (background task; parsed on the main loop).
+  volatile bool manifest_task_running_{false};
+  std::atomic<bool> manifest_fetch_done_{false};  // set after manifest_body_ is written
+  std::atomic<bool> manifest_fetch_ok_{false};
+  std::string manifest_body_;
+  int manifest_version_{-1};
+  std::string manifest_fw_url_;
+  std::string manifest_md5_;
+  uint32_t manifest_size_{0};
+  // Install sequence driven from the main loop.
+  enum class RadarInstallPhase : uint8_t { NONE, STAGING, TRANSFERRING, RESTARTING };
+  RadarInstallPhase radar_install_phase_{RadarInstallPhase::NONE};
+  uint32_t radar_install_phase_start_{0};
+  float radar_update_published_progress_{-1.0f};
+  static void manifest_task_entry_(void *arg);
+  void radar_update_loop_();
+  void apply_radar_manifest_();
+  void refresh_radar_update_(bool force_publish);
+  void radar_install_end_(bool ok, const char *msg);
+  void on_radar_version_(uint8_t version);
+#endif
 
   // Dedicated FreeRTOS task for the XMODEM transfer. Running in a task instead
   // of the cooperative main loop keeps the ACK→next-block round-trip as tight

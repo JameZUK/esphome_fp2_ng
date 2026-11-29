@@ -39,7 +39,8 @@ aqara_fp2:
 `radar_firmware_url` (HTTP or HTTPS) is only needed for Wi-Fi staging; it also
 builds the HTTP client in. The three buttons are diagnostic entities:
 
-- **Radar OTA Probe** sends WRITE 0x0127, waits up to 20 s for the XMODEM
+- **Radar OTA Probe** sends the stock trigger (WRITE 0x0127 until the radar
+  ACKs it, then a 10 ms reset pulse), waits up to 20 s for the XMODEM
   handshake (two `C` bytes 500 ms apart), then sends CAN three times and
   resets the radar. It sends no image data and logs `PROBE SUCCESS` or
   `NO XMODEM HANDSHAKE`. Low risk, not zero: 0x0127 sets the "OTA pending"
@@ -61,6 +62,126 @@ check in the chain.
 **Exclusion.** While staging, the probe or an OTA runs, the component refuses
 the other two buttons, **Reset Radar**, mode changes and telnet radar
 commands. Don't start an ESPHome OTA or power off during a transfer.
+
+## Update entity
+
+`radar_firmware_update` adds a Home Assistant firmware update entity for the
+radar. It compares the radar's build with the project's manifest and installs
+through the same path as the buttons.
+
+```yaml
+aqara_fp2:
+  radar_firmware_update:
+    name: "Radar Firmware"
+    # Defaults:
+    # manifest_url: https://raw.githubusercontent.com/JameZUK/esphome_fp2_ng/main/firmware/radar/manifest.json
+    # check_interval: 6h   # 10 min minimum
+```
+
+- **Installed version:** the build number in the radar's 0x0102 heartbeat. It
+  is the last field of Aqara's version string: `1.3.6_0003.0100` is ESP32 app
+  1.3.6 with radar build 100 ([radar-firmware-versions.md](radar-firmware-versions.md)).
+- **Latest version:** the manifest's `version`. It is fetched 60 s after boot,
+  then every `check_interval`, and when Home Assistant checks for updates. A
+  failed fetch is retried after 10 minutes. Until both versions are known the
+  entity shows as unknown, not up to date.
+- **Install:**
+  1. Downloads the manifest's image into `mcu_ota`. It refuses the file unless
+     its size and MD5 match the manifest and the [image check](#configuration)
+     passes. A failed download never touches the radar.
+  2. Runs the same transfer as **Trigger Radar OTA**.
+  3. Waits up to 2 minutes for the radar to restart and report the new build.
+
+  Progress shows in Home Assistant: download 0–30 %, transfer 30–95 %.
+- **Staging without installing:** with the entity configured and no
+  `radar_firmware_url`, **Stage Radar Firmware** stages the manifest's image
+  (with the MD5 check) and stops there.
+- **The warning above still applies:** Install overwrites the radar's live
+  firmware. Home Assistant only installs when someone presses Install or an
+  automation calls `update.install`.
+
+The manifest is a small JSON file. `version` (0–255), `url` (HTTP or HTTPS),
+`size` and `md5` are required. The other fields fill in the entity's title,
+summary and release notes link.
+
+```json
+{"radar": {"version": 99, "url": "https://…/radar_firmware.bin", "size": 2424849,
+           "md5": "70e066be4788e08e18fcf531e9022f6f", "title": "Aqara FP2 radar firmware",
+           "summary": "…", "release_url": "https://…"}}
+```
+
+The project's manifest, [`firmware/radar/manifest.json`](../firmware/radar/manifest.json),
+offers build 99: the stock image in `backup/radar_firmware.bin`. To offer a
+different image, point `manifest_url` at your own file.
+
+### Firmware from your Aqara account
+
+The **Aqara FP2** integration's **Aqara account** entry
+([home-assistant.md](home-assistant.md)) gets Aqara's current radar image for you, using your own Aqara account:
+
+1. You log in under **Settings → Devices & services → Add integration → Aqara
+   FP2 Firmware** (region, email or phone, password), then pick your FP2s.
+2. Every 6 hours it asks the Aqara cloud, as the Aqara Home app does, which
+   firmware it offers those FP2s.
+3. When the cloud offers a radar image (`zigbee` type) newer than the one it
+   has, it downloads the file from `cdn.aqara.com`. It keeps it only if the
+   size, MD5 and [image check](#configuration) all pass.
+4. It saves the file and a manifest in `<config>/aqara_fp2/`. Home
+   Assistant serves them on your LAN at `/aqara_fp2/firmware/`.
+
+Point the update entity at that manifest. The **Latest FP2 radar firmware**
+sensor shows the exact URL in its `manifest_url` attribute:
+
+```yaml
+aqara_fp2:
+  radar_firmware_update:
+    name: "Radar Firmware"
+    manifest_url: http://192.168.1.10:8123/aqara_fp2/firmware/radar_manifest.json
+```
+
+The FP2 then downloads only from Home Assistant, so it needs no internet
+access.
+
+- **The cloud only offers an update to a device whose stored version is older
+  than the latest, and the radar file only once the ESP32 app is current.**
+  - An FP2 on an older app is offered the app (`main`) alone. Its stored
+    version only changes when it installs the app.
+  - When the app's release has a radar build listed in the integration's
+    known files, the integration looks for that radar file in the app's CDN
+    folder.
+  - Once fetched, the image is kept, even after the offer disappears.
+- **Report as one build behind (experimental, opt-in):** under the
+  integration's **Configure**, tick offline FP2s in the second list.
+  - When such a device is offered only the app, the integration reports it to
+    Aqara as already on that app but one radar build behind. The cloud should
+    then offer the radar file.
+  - It uses the call the app makes for Bluetooth devices. The request format
+    is inferred, because the app hides that code, so it may be refused; any
+    error shows in the device's `report_error`.
+  - It changes only what Aqara has stored for that device. Online FP2s are
+    never reported.
+- **Import radar image:** the `aqara_fp2.import_radar_image` action
+  keeps a radar file from any Aqara URL, after the same checks.
+  - The build comes from the file name (`…_radar_V0100_…` is 100) or the
+    `build` field.
+  - Aqara's file names end with the MD5's last six hex digits, and that is
+    checked when present.
+- **What's stored:**
+  - the email or phone number;
+  - the password's MD5 (what the Aqara app sends when it logs in);
+  - the login token.
+
+  They sit in Home Assistant's config entry. If the login expires, the
+  integration logs in again; if that fails, Home Assistant asks for the
+  password.
+- **What's public on your network:** the files under `/aqara_fp2/firmware/`
+  need no login, because the FP2 can't log in. They are Aqara's firmware
+  files and a manifest with their checksums.
+- **Terms:** the integration signs its requests with the Aqara Home app's
+  embedded keys, like the public
+  [Aqara-Firmware-Query](https://github.com/absent42/Aqara-Firmware-Query)
+  tool. Aqara's terms may not allow that, and Aqara can change or block it at
+  any time. Use it only with your own account.
 
 ## Getting an image into `mcu_ota`
 
@@ -134,8 +255,10 @@ The component's side:
 
 1. Rounds the image up to whole 1 KB blocks (2,425,856 bytes, 2,369 blocks;
    the last block's tail is flash 0xFF).
-2. Sends WRITE 0x0127 = BOOL 1 once, without waiting for an ACK, and drains
-   the UART. Then waits up to 20 s for two `C` (0x43) bytes 500 ms apart.
+2. Drains the UART and sends WRITE 0x0127 = BOOL 1 as stock does: up to 3
+   times, 3 s apart, until the radar ACKs it with status 0. It then pulses
+   NRESET low for 10 ms and waits up to 20 s for two `C` (0x43) bytes 500 ms
+   apart. If two `C` bytes arrive before any ACK, it starts without the reset.
 3. Sends 1029-byte blocks `[STX 0x02][n][~n][1024 data][CRC hi][CRC lo]`, n
    from 1, wrapping after 255. The CRC is CRC-16/XMODEM (poly 0x1021, init 0)
    over the data, not the MODBUS CRC of normal frames. ACK (0x06) moves on; NAK
@@ -188,11 +311,13 @@ stock images pass, modified ones fail.
 
 ## Known issues
 
-- **The trigger handshake differs from stock (OPEN).** Stock repeats 0x0127,
-  waits for the radar's status-0 ACK, then pulses NRESET for 10 ms before
-  XMODEM. The component sends it once, ignores the ACK (its code assumes none
-  comes) and never pulses reset; it starts on the running app's `C`. Whether
-  stock's reset matters, or explains the slow transfer, needs a device test.
+- **The trigger now matches stock; its effect on speed is untested.** The
+  component repeats 0x0127 until the status-0 ACK, pulses NRESET for 10 ms
+  and starts on the restarted radar's `C`. In a probe on 2026-11-28 the
+  radar ACKed the first 0x0127 within about 70 ms and sent `C` about 9 s after
+  the reset, then about once a second. Whether this is faster than the
+  720 ms per block measured with the old trigger only a real transfer would
+  show.
 - **Slow and barely tested.** About 720 ms per block; stock is reported to be
   far faster (UNVERIFIED). Earlier builds aborted at about 18–22 % when the
   radar sent CAN. CAN is now ignored as in stock, but a full transfer hasn't

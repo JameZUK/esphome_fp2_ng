@@ -11,7 +11,8 @@ then **Configuration** and **Dashboard**. The rest is reference.
 | [configuration.md](configuration.md) | Look up a YAML option or entity, set up zones and grids, pick an operating mode, set up sleep monitoring |
 | [dashboard.md](dashboard.md) | Use the Lovelace card and its map editor, build a dashboard, call the map API |
 | [factory-data.md](factory-data.md) | Check or restore the per-unit calibration (`fctry` partition) |
-| [radar-ota.md](radar-ota.md) | Repair the radar's own firmware (experimental) |
+| [home-assistant.md](home-assistant.md) | Install the Aqara FP2 integration (it includes the card), keep long heat-map history, fetch radar firmware from your Aqara account |
+| [radar-ota.md](radar-ota.md) | Update or repair the radar's own firmware (experimental) |
 | [troubleshooting.md](troubleshooting.md) | Fix a symptom, or check the known limitations |
 
 ## How it works
@@ -21,6 +22,7 @@ then **Configuration** and **Dashboard**. The rest is reference.
 | [hardware.md](hardware.md) | Board, chips, GPIO map, flash layout, test points |
 | [protocol.md](protocol.md) | UART framing between the ESP32 and the radar, and the full SubID reference |
 | [firmware.md](firmware.md) | How the stock ESP32 app and the three radar images behave, and open questions |
+| [radar-firmware-versions.md](radar-firmware-versions.md) | Aqara version strings, known radar builds and their release notes |
 | [reverse-engineering.md](reverse-engineering.md) | Ghidra / pyghidra setup and method for checking claims against the firmware |
 | [radar-address-map.md](radar-address-map.md) | Converting old radar `FUN_` addresses to the current Ghidra programs |
 | [development.md](development.md) | Repo layout, building, adding an attribute, the card test page, scripts |

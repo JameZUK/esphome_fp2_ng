@@ -19,6 +19,12 @@ esphome_fp2_ng/
 │       ├── __init__.py          # accelerometer and light sensor schema
 │       ├── aqara_fp2_accel.h
 │       └── aqara_fp2_accel.cpp  # da218B and OPT3001 driver, orientation, lux calibration
+├── custom_components/
+│   └── aqara_fp2/               # HA integration: heat-map history, Aqara radar firmware;
+│                                # frontend/ holds a copy of card.js (keep them identical)
+├── firmware/radar/manifest.json # the update entity's default manifest
+├── tests/aqara_fp2/             # tests for that integration (pytest)
+├── .github/workflows/           # CI: hassfest, HACS validation, tests, card copy check
 ├── card.js                      # Lovelace card (HACS frontend plugin, see hacs.json)
 ├── fp2-card-test.html           # card test page with a fake Home Assistant and sensor
 ├── example_config.yaml          # reference ESPHome configuration
@@ -201,6 +207,21 @@ all 44 tests (the real-backup ones skip without a private full-flash backup):
 
 ```bash
 python3 -m unittest discover -s scripts -p 'test_*.py'
+```
+
+The Aqara FP2 integration's tests run against a mocked Aqara cloud
+and need `pytest-homeassistant-custom-component` (it brings Home Assistant):
+
+```bash
+pip install pytest-homeassistant-custom-component
+pytest tests/aqara_fp2
+```
+
+The integration serves its own copy of the card. After changing `card.js`,
+copy it across (CI fails while the two differ):
+
+```bash
+cp card.js custom_components/aqara_fp2/frontend/aqara-fp2-card.js
 ```
 
 ## Ideas and open work

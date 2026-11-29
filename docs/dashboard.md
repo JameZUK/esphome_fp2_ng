@@ -6,10 +6,16 @@ them. It's for anyone putting an FP2 on a dashboard or scripting its map.
 
 ## Install the card
 
-1. Go to **Settings → Marketplace → Add from link** (before Home Assistant
-   2026.11: HACS → **Frontend → Custom repositories**).
-2. Add `https://github.com/JameZUK/esphome_fp2_ng`, category **Dashboard**.
-3. Install it, then reload the browser.
+The card comes with the **Aqara FP2** integration: install that from HACS
+(category **Integration**) and the card is added to every dashboard
+([home-assistant.md](home-assistant.md#install)). The integration also keeps
+the long heat-map history.
+
+To install only the card, add `https://github.com/JameZUK/esphome_fp2_ng`
+under **Settings → Marketplace → Add from link** with the category
+**Dashboard** (before Home Assistant 2026.11: HACS → **Frontend → Custom
+repositories**), then reload the browser. Don't install both: the first copy
+the browser loads wins.
 
 The sensor also needs the two [API actions](#required-api-actions).
 
@@ -30,6 +36,7 @@ editor. The YAML options are:
 | `show_zone_labels` | `true` | Zone name tags on the map |
 | `show_zone_list` | `true` | Zone list under the map |
 | `display_mode` | `full` | `full`: the whole 7 m × 7 m grid. `zoomed`: crop to the cells that aren't excluded |
+| `heatmap_range` | `24h` | The heat map's first range: `1h`, `24h`, `7d`, `30d`, `90d`, `1y` or `all` |
 | `service_prefix` | found automatically | ESPHome node name for the map actions, e.g. `fp2_bedroom` |
 | `entities` | found automatically | Entity IDs by role, e.g. `{targets: sensor.x_targets}` |
 
@@ -66,6 +73,10 @@ that fails and there is more than one FP2, set `service_prefix`.
   on, and a banner says so when it is off and `auto_tracking` isn't set.
 - **Chips:** Occupied or Clear, people count, Motion and Fall detected (only
   while on), light level and mode. Tap a chip to open its entity.
+  - An amber **Radar 86 → 100** chip appears when the sensor's
+    [radar firmware update entity](radar-ota.md#update-entity) has a newer
+    build; during an update it shows the progress. Tapping it opens Home
+    Assistant's update dialog.
 - **Map:** 14 × 14 cells of 0.5 m, with the sensor at the top, its field of
   view and 1 m distance rings. Tap a legend item to hide or show a layer.
   - **Zones** are outlined, fill when occupied and show their people count.
@@ -80,13 +91,45 @@ that fails and there is more than one FP2, set `service_prefix`.
 
 ![Sleep Monitoring, light theme](../images/card-sleep-light.png)
 
+## Heat map
+
+The **heat map** button (next to the pencil) switches the map to where people
+spent time. It needs the sensor's `occupancy_heatmap` entity
+([configuration.md](configuration.md#occupancy-heat-map)).
+
+- **Filters**, in one row above the map:
+  - the range, from the last hour to all history;
+  - the time of day (mornings, afternoons, evenings, nights) and days
+    (weekdays or weekends), in Home Assistant's time zone;
+  - posture: all, standing, sitting or lying.
+- **Map:** 25 cm squares coloured by time spent, on a log scale so a desk used
+  all day and a doorway crossed in seconds both show. The scale under the map
+  gives the shortest and longest times.
+  - Zones, excluded areas, interference and entrances (drawn or learned) are
+    drawn as outlines over it, and their legend toggles still work.
+  - Hover over or tap a square for its time, where it is, its zone and the
+    split by posture.
+- **Table:** time per zone, and outside every zone, split by posture, plus
+  the three busiest spots.
+- **When:** a day-by-hour grid of time spent in the whole room or one zone,
+  with the busiest hour.
+
+Times are person-time: two people for an hour count as two hours.
+
+With the [Aqara FP2 integration's heat-map history](home-assistant.md#heat-map-history)
+the card asks the integration, and any range works. Without it, the card reads
+the recorder history of `occupancy_heatmap`, so it goes back only as far as
+the recorder keeps (its `keep_days`), and says where the history starts.
+
 ## Map editor
 
 ![Map editor](../images/card-editor.png)
 
 1. Tap the pencil. Live tracking turns on so you can see where people are.
 2. Pick a tab: **Zones**, **Excluded**, **Interference** or **Entrances**.
-3. On **Zones**, pick the zone and its **Sensitivity** (Low, Medium, High).
+3. On **Zones**, pick the zone, its **Name** and its **Sensitivity** (Low,
+   Medium, High). The name is saved on the sensor and shown on every
+   dashboard. Clear it to go back to the YAML name; entity names don't change.
 4. Drag on the map to paint. Starting on a painted cell erases.
 5. Press **Save** (it shows the number of changes), or **Cancel**.
 
@@ -102,8 +145,8 @@ that fails and there is more than one FP2, set `service_prefix`.
 - **Reset to YAML** (confirmed) forgets every grid saved on the sensor.
 
 Saved grids replace the YAML ones until that YAML grid changes
-([details](configuration.md#editing-grids-from-the-card)). Zones themselves
-(how many, their names and entities) come from the YAML. Without
+([details](configuration.md#editing-grids-from-the-card)). How many zones
+there are, and their entities, come from the YAML. Without
 `set_map_config`, **Save** and **Reset to YAML** are disabled; **YAML** works.
 
 ## Required API actions
@@ -164,27 +207,30 @@ user's 14 columns as they were.
 | `grid_col_offset` | `0` left corner, `1` wall, `2` right corner |
 | `left_right_reverse` | The YAML setting |
 | `posture_reports` | `true` when posture reports (0x0157) are on, so target records carry real postures |
+| `heatmap` | `true` when `occupancy_heatmap` is configured |
 | `edge_grid`, `exit_grid`, `interference_grid` | The live grids (all zeros if unset) |
 | `learned_exit_grid` | Entrances the radar learned itself, once it has sent them |
 | `overrides` | `{edge, exit, interference}`: `true` where a saved edit replaces the YAML grid |
-| `zones[]` | `index` (YAML position, from 0), `id` (radar zone ID), `label`, `sensitivity` (1–3), `grid`, `overridden`, `name` (presence entity name, for older cards), `entities` (`presence`, `motion`, `people`, `posture` friendly names) |
+| `zones[]` | `index` (YAML position, from 0), `id` (radar zone ID), `label` (the name shown), `yaml_label`, `label_overridden` (a name saved from the card), `sensitivity` (1–3), `grid`, `overridden`, `name` (presence entity name, for older cards), `entities` (`presence`, `motion`, `people`, `posture` friendly names) |
 
 ### `set_map_config` request
 
 One string variable, `config`, holding JSON. Every key is optional, but the
 request must change something. In a zone entry, `index` is required;
-`grid` and `sensitivity` (1 low, 2 medium, 3 high) are optional.
+`grid`, `sensitivity` (1 low, 2 medium, 3 high) and `label` are optional.
+A `label` of at most 31 bytes renames the zone; an empty one goes back to the
+YAML name. A rename alone doesn't resend the zone to the radar.
 
 ```json
 {
   "edge_grid": "<56 hex>",
   "exit_grid": "<56 hex>",
   "interference_grid": "<56 hex>",
-  "zones": [{ "index": 0, "grid": "<56 hex>", "sensitivity": 3 }]
+  "zones": [{ "index": 0, "grid": "<56 hex>", "sensitivity": 3, "label": "Reading chair" }]
 }
 ```
 
-`{"reset": true}` drops every saved edit. From **Developer tools → Actions**:
+`{"reset": true}` drops every saved edit, zone names included. From **Developer tools → Actions**:
 
 ```yaml
 action: esphome.fp2_bedroom_set_map_config

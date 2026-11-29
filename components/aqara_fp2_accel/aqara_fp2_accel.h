@@ -8,6 +8,7 @@
 #include <freertos/task.h>
 #include <freertos/semphr.h>
 #include <driver/i2c_master.h>
+#include <atomic>
 
 namespace esphome {
 namespace aqara_fp2_accel {
@@ -157,6 +158,16 @@ class AqaraFP2Accel : public Component {
   bool opt3001_initialized_{false};
   float lux_value_{0.0f};
   uint8_t opt3001_read_counter_{0};
+
+  // I2C error counters, written by the accel task and reported from loop().
+  // A NACK in the ESP-IDF i2c_master driver waits out the whole transfer
+  // timeout, so keep the timeout short (see I2C_XFER_TIMEOUT_MS).
+  std::atomic<uint32_t> i2c_accel_errors_{0};
+  std::atomic<uint32_t> i2c_light_errors_{0};
+  std::atomic<int32_t> i2c_last_error_{0};
+  uint32_t i2c_reported_accel_{0};
+  uint32_t i2c_reported_light_{0};
+  uint32_t i2c_last_report_ms_{0};
   sensor::Sensor *light_sensor_{nullptr};
 
   // Factory NVS lux calibration (two-range piecewise linear), all in lux.

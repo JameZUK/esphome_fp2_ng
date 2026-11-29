@@ -3,10 +3,11 @@ import json
 import esphome.codegen as cg
 import esphome.config_validation as cv
 from esphome import pins
-from esphome.components import binary_sensor, button, esp32, select, sensor, switch, uart
+from esphome.components import binary_sensor, button, esp32, select, sensor, switch, uart, update
 from esphome.components import text_sensor as text_sensor_
 from esphome.const import (
     CONF_DEVICE_CLASS,
+    DEVICE_CLASS_FIRMWARE,
     CONF_DEVICE_ID,
     CONF_DISABLED_BY_DEFAULT,
     CONF_ENTITY_CATEGORY,
@@ -31,13 +32,14 @@ from esphome.util import Registry
 from ..aqara_fp2_accel import AqaraFP2Accel
 
 DEPENDENCIES = ["uart", "api"]
-AUTO_LOAD = ["binary_sensor", "button", "select", "text_sensor", "sensor", "switch", "json"]
+AUTO_LOAD = ["binary_sensor", "button", "select", "text_sensor", "sensor", "switch", "json", "update"]
 # esp_http_client is needed for radar firmware OTA download
 CODEOWNERS = ["@JameZUK"]
 
 aqara_fp2_ns = cg.esphome_ns.namespace("aqara_fp2")
 FP2Component = aqara_fp2_ns.class_("FP2Component", cg.Component, uart.UARTDevice)
 FP2LocationSwitch = aqara_fp2_ns.class_("FP2LocationSwitch", switch.Switch)
+FP2RadarUpdate = aqara_fp2_ns.class_("FP2RadarUpdate", update.UpdateEntity)
 FP2OperatingModeSelect = aqara_fp2_ns.class_("FP2OperatingModeSelect", select.Select)
 FP2CalibrateEdgeButton = aqara_fp2_ns.class_("FP2CalibrateEdgeButton", button.Button)
 FP2CalibrateInterferenceButton = aqara_fp2_ns.class_("FP2CalibrateInterferenceButton", button.Button)
@@ -68,6 +70,14 @@ CONF_DEBUG_MODE = "debug_mode"
 CONF_EMULATE_STOCK = "emulate_stock"
 CONF_RADAR_RESET_PIN = "radar_reset_pin"
 CONF_RADAR_FIRMWARE_URL = "radar_firmware_url"
+CONF_RADAR_FIRMWARE_UPDATE = "radar_firmware_update"
+CONF_MANIFEST_URL = "manifest_url"
+CONF_CHECK_INTERVAL = "check_interval"
+# Radar firmware manifest: the latest image this project has verified, with
+# its version, URL, size and MD5 (docs/radar-ota.md#update-entity).
+DEFAULT_RADAR_MANIFEST_URL = (
+    "https://raw.githubusercontent.com/JameZUK/esphome_fp2_ng/main/firmware/radar/manifest.json"
+)
 CONF_PRESENCE_SENSITIVITY = "presence_sensitivity"
 CONF_FALL_DETECTION_SENSITIVITY = "fall_detection_sensitivity"
 CONF_PEOPLE_COUNTING_REPORT_ENABLE = "people_counting_report_enable"
@@ -77,6 +87,8 @@ CONF_DWELL_TIME_ENABLE = "dwell_time_enable"
 CONF_WALKING_DISTANCE_ENABLE = "walking_distance_enable"
 CONF_TARGET_TRACKING = "target_tracking"
 CONF_TARGET_TRACKING_INTERVAL = "target_tracking_interval"
+CONF_OCCUPANCY_HEATMAP = "occupancy_heatmap"
+CONF_HEATMAP_INTERVAL = "heatmap_interval"
 CONF_LOCATION_REPORT_SWITCH = "location_report_switch"
 CONF_RADAR_TEMPERATURE = "radar_temperature"
 CONF_PRESENCE = "presence"
@@ -274,6 +286,21 @@ CONFIG_SCHEMA = (
             cv.Optional(CONF_FALL_DETECTION_SENSITIVITY): cv.int_range(min=0, max=3),
             cv.Optional(CONF_RADAR_RESET_PIN): pins.gpio_output_pin_schema,
             cv.Optional(CONF_RADAR_FIRMWARE_URL): cv.url,
+            cv.Optional(CONF_RADAR_FIRMWARE_UPDATE): update.update_schema(
+                FP2RadarUpdate,
+                device_class=DEVICE_CLASS_FIRMWARE,
+                entity_category=ENTITY_CATEGORY_CONFIG,
+            ).extend(
+                {
+                    cv.Optional(CONF_MANIFEST_URL, default=DEFAULT_RADAR_MANIFEST_URL): cv.url,
+                    cv.Optional(
+                        CONF_CHECK_INTERVAL, default="6h"
+                    ): cv.All(
+                        cv.positive_time_period_milliseconds,
+                        cv.Range(min=cv.TimePeriod(minutes=10)),
+                    ),
+                }
+            ),
             cv.Optional(CONF_MOUNTING_POSITION, default="left_corner"): cv.enum(
                 MOUNTING_POSITIONS
             ),
@@ -287,6 +314,16 @@ CONFIG_SCHEMA = (
                 icon="mdi:target-account", entity_category=ENTITY_CATEGORY_DIAGNOSTIC
             ),
             cv.Optional(CONF_TARGET_TRACKING_INTERVAL, default="500ms"): cv.positive_time_period_milliseconds,
+            # Per-minute summaries of where people were and in which posture,
+            # recorded by Home Assistant for the card's heat map.
+            cv.Optional(CONF_OCCUPANCY_HEATMAP): text_sensor_.text_sensor_schema(
+                icon="mdi:blur",
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ),
+            cv.Optional(CONF_HEATMAP_INTERVAL, default="60s"): cv.All(
+                cv.positive_time_period_milliseconds,
+                cv.Range(min=cv.TimePeriod(seconds=10), max=cv.TimePeriod(minutes=10)),
+            ),
             cv.Optional(CONF_LOCATION_REPORT_SWITCH): switch.switch_schema(
                 FP2LocationSwitch,
                 icon="mdi:crosshairs-gps",
@@ -464,6 +501,7 @@ SENSOR_MAP = {
     CONF_RESET_ABSENCE: (button.new_button, "set_reset_absence_button"),
     CONF_REBOOT_SENSOR: (button.new_button, "set_reboot_sensor_button"),
     CONF_TARGET_TRACKING: (text_sensor_.new_text_sensor, "set_target_tracking_sensor"),
+    CONF_OCCUPANCY_HEATMAP: (text_sensor_.new_text_sensor, "set_occupancy_heatmap_sensor"),
 
     # Text config sensors
     "edge_label_grid_sensor": (text_sensor_.new_text_sensor, "set_edge_label_grid_sensor"),
@@ -527,15 +565,29 @@ async def to_code(config):
     if CONF_TELNET_PORT in config:
         cg.add(var.set_telnet_port(config[CONF_TELNET_PORT]))
 
+    if CONF_RADAR_FIRMWARE_URL in config or CONF_RADAR_FIRMWARE_UPDATE in config:
+        cg.add_define("USE_RADAR_FW_HTTP")
+        # ESPHome 2026.x leaves out esp_http_client, TLS and the certificate
+        # bundle unless a component asks; older releases always build them.
+        if hasattr(esp32, "request_http_client"):
+            esp32.request_http_client()
+        elif hasattr(esp32, "include_builtin_idf_component"):
+            esp32.include_builtin_idf_component("esp_http_client")
+        # HTTPS (e.g. GitHub raw) verifies the server with the mbedTLS bundle.
+        if hasattr(esp32, "require_certificate_bundle"):
+            esp32.require_certificate_bundle()
+        else:
+            esp32.add_idf_sdkconfig_option("CONFIG_MBEDTLS_CERTIFICATE_BUNDLE", True)
     if CONF_RADAR_FIRMWARE_URL in config:
         cg.add(var.set_radar_firmware_url(config[CONF_RADAR_FIRMWARE_URL]))
-        cg.add_define("USE_RADAR_FW_HTTP")
-        # ESPHome 2026.x excludes esp_http_client unless requested; older
-        # releases have no helper and always build it.
-        if hasattr(esp32, "include_builtin_idf_component"):
-            esp32.include_builtin_idf_component("esp_http_client")
-        # HTTPS via GitHub raw — needs mbedTLS certificate bundle
-        esp32.add_idf_sdkconfig_option("CONFIG_MBEDTLS_CERTIFICATE_BUNDLE", True)
+    if update_conf := config.get(CONF_RADAR_FIRMWARE_UPDATE):
+        cg.add_define("USE_FP2_RADAR_UPDATE")
+        upd = await update.new_update(update_conf)
+        cg.add(
+            var.set_radar_update(
+                upd, update_conf[CONF_MANIFEST_URL], update_conf[CONF_CHECK_INTERVAL]
+            )
+        )
 
     if CONF_RADAR_RESET_PIN in config:
         reset_pin = await cg.gpio_pin_expression(config[CONF_RADAR_RESET_PIN])
@@ -600,6 +652,7 @@ async def to_code(config):
 
     if CONF_TARGET_TRACKING_INTERVAL in config:
         cg.add(var.set_target_tracking_interval(config[CONF_TARGET_TRACKING_INTERVAL]))
+    cg.add(var.set_heatmap_interval(config[CONF_HEATMAP_INTERVAL]))
 
     # Generate map config JSON data at compile time
     map_config_data = {
