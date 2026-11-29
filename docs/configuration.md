@@ -164,11 +164,13 @@ copy it with the card editor's **YAML** button.
 | `reset_radar` | button | Pulses the radar reset line (500 ms) and re-runs init | Reset Radar |
 | `reboot_sensor` | button | Clean ESPHome reboot | — |
 | `radar_ota_probe` | button | Radar OTA repair: checks the update handshake, sends no image | — |
-| `radar_fw_stage` | button | Radar OTA repair: downloads `radar_firmware_url` into `mcu_ota` and verifies it | — |
+| `radar_fw_stage` | button | Radar OTA repair: downloads `radar_firmware_url` (else the manifest's image) into `mcu_ota` and verifies it | — |
 | `radar_ota` | button | Radar OTA repair: sends the staged image to the radar | — |
+| `radar_firmware_update` | update | Radar firmware update entity: the radar's build against the project's manifest; Install downloads, verifies and sends it. Options `manifest_url`, `check_interval` | Radar Firmware |
 
-`radar_ota` overwrites the radar's own firmware; switching modes never needs
-it. Read [radar-ota.md](radar-ota.md) before adding any of the three.
+`radar_ota` and the update entity's Install overwrite the radar's own
+firmware; switching modes never needs them. Read [radar-ota.md](radar-ota.md)
+before adding any of them.
 
 ## Zones and grids
 

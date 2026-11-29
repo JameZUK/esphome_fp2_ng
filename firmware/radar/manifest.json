@@ -1,0 +1,13 @@
+{
+  "model": "lumi.motion.agl001",
+  "radar": {
+    "version": 99,
+    "aqara_version": "1.3.3_0002.0099",
+    "title": "Aqara FP2 radar firmware",
+    "summary": "Radar build 99, from the mcu_ota partition of a stock FP2 on app 1.3.3. Experimental: a full transfer has not been tested end to end.",
+    "url": "https://raw.githubusercontent.com/JameZUK/esphome_fp2_ng/main/backup/radar_firmware.bin",
+    "size": 2424849,
+    "md5": "70e066be4788e08e18fcf531e9022f6f",
+    "release_url": "https://github.com/JameZUK/esphome_fp2_ng/blob/main/docs/radar-firmware-versions.md"
+  }
+}

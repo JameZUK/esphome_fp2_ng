@@ -23,6 +23,10 @@
 #ifdef USE_RADAR_FW_HTTP
 #include <esp_http_client.h>
 #include <esp_crt_bundle.h>
+#include <esp_rom_md5.h>
+#endif
+#ifdef USE_FP2_RADAR_UPDATE
+#include "esphome/components/json/json_util.h"
 #endif
 
 namespace esphome {
@@ -211,6 +215,15 @@ void FP2Component::setup() {
   }
 
   loop_task_handle_ = xTaskGetCurrentTaskHandle();
+
+#ifdef USE_FP2_RADAR_UPDATE
+  if (radar_update_ != nullptr) {
+    radar_update_->info().title = "Aqara FP2 radar firmware";
+    // First check once Wi-Fi has had time to come up, then on the interval.
+    this->set_timeout("fp2_radar_fw_first_check", 60000, [this]() { this->radar_update_check(); });
+    this->set_interval("fp2_radar_fw_check", radar_manifest_interval_ms_, [this]() { this->radar_update_check(); });
+  }
+#endif
 
   // GPIO Reset
   perform_reset_();
@@ -569,6 +582,11 @@ void FP2Component::loop() {
       operating_mode_published_ = true;
     }
   }
+
+#ifdef USE_FP2_RADAR_UPDATE
+  // Manifest results, install sequencing and progress. Doesn't touch the UART.
+  radar_update_loop_();
+#endif
 
   // During OTA, bypass normal protocol. If the dedicated transfer task is
   // running, keep the main loop completely out of the UART — otherwise drive
@@ -1407,6 +1425,9 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
                   radar_software_sensor_->publish_state(ver_str);
               }
           }
+#ifdef USE_FP2_RADAR_UPDATE
+          on_radar_version_(payload[3]);
+#endif
         }
       }
       break;
@@ -2740,13 +2761,15 @@ void FP2Component::fw_stage_task_entry_(void *arg) {
     ESP_LOGI(TAG, "Stage firmware: valid firmware already on flash (%" PRIu32 " bytes). Re-downloading...", existing);
   }
 
-  if (self->ota_download_firmware_()) {
+  bool ok = self->ota_download_firmware_();
+  if (ok) {
     uint32_t size = self->ota_detect_firmware_size_();
     ESP_LOGW(TAG, "Firmware staged: %" PRIu32 " bytes written to flash. Ready for OTA.", size);
   } else {
     ESP_LOGE(TAG, "Firmware staging failed");
   }
 
+  self->stage_ok_ = ok;
   self->fw_stage_task_running_ = false;
   ESP_LOGI(TAG, "Firmware staging task finished");
   vTaskDelete(nullptr);
@@ -2755,19 +2778,49 @@ void FP2Component::fw_stage_task_entry_(void *arg) {
 
 void FP2Component::trigger_radar_fw_stage() {
 #ifdef USE_RADAR_FW_HTTP
-  if (radar_firmware_url_.empty()) {
-    ESP_LOGE(TAG, "Stage firmware: no radar_firmware_url configured");
+  std::string url = radar_firmware_url_;
+  std::string md5;
+  uint32_t size = 0;
+#ifdef USE_FP2_RADAR_UPDATE
+  // Without a fixed radar_firmware_url, stage the manifest's image.
+  if (url.empty() && !manifest_fw_url_.empty()) {
+    url = manifest_fw_url_;
+    md5 = manifest_md5_;
+    size = manifest_size_;
+  }
+#endif
+  if (url.empty()) {
+    ESP_LOGE(TAG, "Stage firmware: no radar_firmware_url configured and no manifest loaded");
     return;
   }
+  start_fw_stage_(url, md5, size);
+#else
+  ESP_LOGE(TAG, "Stage firmware: HTTP download not available (radar_firmware_url not configured at build time)");
+#endif
+}
 
+bool FP2Component::start_fw_stage_(const std::string &url, const std::string &md5, uint32_t size) {
+#ifdef USE_RADAR_FW_HTTP
   if (fw_stage_task_running_) {
     ESP_LOGW(TAG, "Stage firmware: download already in progress, ignoring press");
-    return;
+    return false;
   }
   if (ota_transfer_task_running_ || ota_state_ != OtaState::IDLE) {
     ESP_LOGW(TAG, "Stage firmware: radar OTA/probe in progress — staging would erase the image being sent; ignoring");
-    return;
+    return false;
   }
+#ifdef USE_FP2_RADAR_UPDATE
+  if (manifest_task_running_) {
+    ESP_LOGW(TAG, "Stage firmware: firmware manifest check in progress, try again in a few seconds");
+    return false;
+  }
+#endif
+
+  stage_url_ = url;
+  stage_md5_ = md5;
+  stage_size_ = size;
+  stage_ok_ = false;
+  stage_progress_pct_ = 0;
 
   // Spawn a background task so the API task returns immediately and the
   // TLS handshake / HTTPS read loop doesn't starve the idle task.
@@ -2781,11 +2834,12 @@ void FP2Component::trigger_radar_fw_stage() {
   if (ok != pdPASS) {
     ESP_LOGE(TAG, "Stage firmware: failed to create download task");
     fw_stage_task_running_ = false;
-    return;
+    return false;
   }
   ESP_LOGI(TAG, "Stage firmware: download started in background task");
+  return true;
 #else
-  ESP_LOGE(TAG, "Stage firmware: HTTP download not available (radar_firmware_url not configured at build time)");
+  return false;
 #endif
 }
 
@@ -3027,15 +3081,15 @@ bool FP2Component::ota_download_firmware_() {
     ESP_LOGE(TAG, "OTA: mcu_ota partition not available (custom partition table required)");
     return false;
   }
-  if (radar_firmware_url_.empty()) {
-    ESP_LOGE(TAG, "OTA: no radar_firmware_url configured");
+  if (stage_url_.empty()) {
+    ESP_LOGE(TAG, "OTA: no firmware URL to download");
     return false;
   }
 
-  ESP_LOGI(TAG, "OTA: downloading firmware from %s", radar_firmware_url_.c_str());
+  ESP_LOGI(TAG, "OTA: downloading firmware from %s", stage_url_.c_str());
 
   esp_http_client_config_t config = {};
-  config.url = radar_firmware_url_.c_str();
+  config.url = stage_url_.c_str();
   config.timeout_ms = 30000;
   config.buffer_size = 4096;
   config.crt_bundle_attach = esp_crt_bundle_attach;  // HTTPS via mbedTLS cert bundle
@@ -3076,6 +3130,14 @@ bool FP2Component::ota_download_firmware_() {
     esp_http_client_cleanup(client);
     return false;
   }
+  // Checked before anything is erased, so a wrong file leaves the staged image alone.
+  if (stage_size_ != 0 && (uint32_t) content_length != stage_size_) {
+    ESP_LOGE(TAG, "OTA: server sent %d bytes, the manifest says %" PRIu32 " — not staging it", content_length,
+             stage_size_);
+    esp_http_client_close(client);
+    esp_http_client_cleanup(client);
+    return false;
+  }
 
   ESP_LOGI(TAG, "OTA: firmware size %d bytes, erasing the whole mcu_ota partition...", content_length);
 
@@ -3106,6 +3168,8 @@ bool FP2Component::ota_download_firmware_() {
   uint32_t written = 0;
   bool header_validated = false;
   int last_pct = -1;
+  md5_context_t md5_ctx;
+  esp_rom_md5_init(&md5_ctx);
 
   while (written < (uint32_t)content_length) {
     int to_read = std::min((int) buf.size(), content_length - (int) written);
@@ -3139,8 +3203,10 @@ bool FP2Component::ota_download_firmware_() {
       return false;
     }
 
+    esp_rom_md5_update(&md5_ctx, buf.data(), read);
     written += read;
     int pct = (int)(written * 100 / content_length);
+    stage_progress_pct_ = (uint8_t) pct;
     if (pct / 10 != last_pct / 10) {
       ESP_LOGI(TAG, "OTA: download %d%% (%" PRIu32 "/%d bytes)", pct, written, content_length);
       last_pct = pct;
@@ -3154,6 +3220,20 @@ bool FP2Component::ota_download_firmware_() {
 
   esp_http_client_close(client);
   esp_http_client_cleanup(client);
+
+  if (!stage_md5_.empty()) {
+    uint8_t digest[16];
+    esp_rom_md5_final(digest, &md5_ctx);
+    char hex[33];
+    for (int i = 0; i < 16; i++)
+      snprintf(hex + 2 * i, 3, "%02x", digest[i]);
+    if (!str_equals_case_insensitive(stage_md5_, std::string(hex))) {
+      ESP_LOGE(TAG, "OTA: MD5 mismatch (got %s, expected %s) — erasing the download", hex, stage_md5_.c_str());
+      esp_partition_erase_range(mcu_ota_partition_, 0, 4096);
+      return false;
+    }
+    ESP_LOGI(TAG, "OTA: MD5 OK (%s)", hex);
+  }
 
   // Verify the whole image (trailer + CRC32). If it doesn't verify, wipe the
   // first sector so nothing that looks like an image is left behind.
@@ -3275,6 +3355,307 @@ void FP2Component::ota_transfer_task_entry_(void *arg) {
   self->ota_transfer_task_running_ = false;
   vTaskDelete(nullptr);
 }
+
+#ifdef USE_FP2_RADAR_UPDATE
+// ---------------------------------------------------------------------------
+// Radar firmware update entity
+// ---------------------------------------------------------------------------
+
+void FP2RadarUpdate::perform(bool force) {
+  if (this->parent_ != nullptr)
+    this->parent_->radar_update_install(force);
+}
+
+void FP2RadarUpdate::check() {
+  if (this->parent_ != nullptr)
+    this->parent_->radar_update_check();
+}
+
+// Small HTTP(S) GET into a string (the manifest). Runs in a background task.
+bool FP2Component::http_get_small_(const std::string &url, std::string &out, size_t max_len) {
+  esp_http_client_config_t config = {};
+  config.url = url.c_str();
+  config.timeout_ms = 15000;
+  config.buffer_size = 2048;
+  config.crt_bundle_attach = esp_crt_bundle_attach;
+  esp_http_client_handle_t client = esp_http_client_init(&config);
+  if (client == nullptr)
+    return false;
+  bool ok = false;
+  out.clear();
+  if (esp_http_client_open(client, 0) != ESP_OK) {
+    ESP_LOGW(TAG, "Radar firmware check: cannot connect to %s", url.c_str());
+  } else {
+    int64_t len = esp_http_client_fetch_headers(client);
+    int status = esp_http_client_get_status_code(client);
+    if (status != 200) {
+      ESP_LOGW(TAG, "Radar firmware check: HTTP %d from %s", status, url.c_str());
+    } else if (len > (int64_t) max_len) {
+      ESP_LOGW(TAG, "Radar firmware check: manifest too large (%lld bytes)", (long long) len);
+    } else {
+      char buf[512];
+      ok = true;
+      while (true) {
+        int r = esp_http_client_read(client, buf, sizeof(buf));
+        if (r < 0 || out.size() + (size_t) r > max_len) {
+          ok = false;
+          break;
+        }
+        if (r == 0)
+          break;
+        out.append(buf, r);
+      }
+      if (out.empty())
+        ok = false;
+    }
+    esp_http_client_close(client);
+  }
+  esp_http_client_cleanup(client);
+  return ok;
+}
+
+void FP2Component::manifest_task_entry_(void *arg) {
+  auto *self = static_cast<FP2Component *>(arg);
+  std::string body;
+  bool ok = http_get_small_(self->radar_manifest_url_, body, 8192);
+  if (ok)
+    self->manifest_body_ = std::move(body);
+  self->manifest_fetch_ok_ = ok;
+  self->manifest_fetch_done_ = true;  // after the body: the main loop reads it on this flag
+  self->manifest_task_running_ = false;
+  vTaskDelete(nullptr);
+}
+
+void FP2Component::radar_update_check() {
+  if (radar_update_ == nullptr || radar_manifest_url_.empty())
+    return;
+  if (manifest_task_running_ || fw_stage_task_running_ || radar_install_phase_ != RadarInstallPhase::NONE) {
+    ESP_LOGD(TAG, "Radar firmware check skipped: a download or install is running");
+    return;
+  }
+  manifest_fetch_done_ = false;
+  manifest_task_running_ = true;
+  BaseType_t ok = xTaskCreate(&FP2Component::manifest_task_entry_, "fp2_fw_manifest", 8192, this,
+                              tskIDLE_PRIORITY + 1, nullptr);
+  if (ok != pdPASS) {
+    manifest_task_running_ = false;
+    ESP_LOGW(TAG, "Radar firmware check: failed to start the download task");
+    return;
+  }
+  ESP_LOGD(TAG, "Radar firmware check: fetching %s", radar_manifest_url_.c_str());
+}
+
+// Manifest format (firmware/radar/manifest.json in the repo):
+//   {"radar": {"version": 99, "url": "https://...", "size": 2424849,
+//              "md5": "<32 hex>", "title": "...", "summary": "...",
+//              "release_url": "https://..."}}
+void FP2Component::apply_radar_manifest_() {
+  JsonDocument doc = json::parse_json(manifest_body_);
+  manifest_body_.clear();
+  manifest_body_.shrink_to_fit();
+  JsonObjectConst radar = doc["radar"].as<JsonObjectConst>();
+  if (radar.isNull()) {
+    ESP_LOGW(TAG, "Radar firmware manifest: not JSON, or no \"radar\" object");
+    return;
+  }
+  int version = radar["version"] | -1;
+  const char *url = radar["url"] | "";
+  const char *md5 = radar["md5"] | "";
+  uint32_t size = radar["size"] | 0u;
+  bool url_ok = strncmp(url, "https://", 8) == 0 || strncmp(url, "http://", 7) == 0;
+  bool size_ok = size >= 1024 && (mcu_ota_partition_ == nullptr || size <= mcu_ota_partition_->size);
+  if (version < 0 || version > 255 || !url_ok || strlen(md5) != 32 || !size_ok) {
+    ESP_LOGW(TAG, "Radar firmware manifest rejected: it needs radar.version (0-255), an http(s) url, "
+             "a 32-character md5 and a size that fits mcu_ota");
+    return;
+  }
+  manifest_version_ = version;
+  manifest_fw_url_ = url;
+  manifest_md5_ = md5;
+  manifest_size_ = size;
+
+  auto &info = radar_update_->info();
+  info.latest_version = std::to_string(version);
+  info.firmware_url = manifest_fw_url_;
+  info.md5 = manifest_md5_;
+  info.summary = radar["summary"] | "";
+  info.release_url = radar["release_url"] | "";
+  const char *title = radar["title"] | "";
+  if (title[0] != '\0')
+    info.title = title;
+  ESP_LOGI(TAG, "Radar firmware manifest: latest build %d (%" PRIu32 " bytes); the radar runs build %d", version,
+           size, radar_version_);
+  refresh_radar_update_(true);
+}
+
+// Recomputes the entity state. Publishes once both versions are known (until
+// then Home Assistant shows the entity as unknown, not "up to date").
+void FP2Component::refresh_radar_update_(bool force_publish) {
+  if (radar_update_ == nullptr)
+    return;
+  auto &info = radar_update_->info();
+  std::string cur = radar_version_ >= 0 ? std::to_string(radar_version_) : "";
+  update::UpdateState st;
+  if (radar_install_phase_ != RadarInstallPhase::NONE) {
+    st = update::UPDATE_STATE_INSTALLING;
+  } else if (radar_version_ < 0 || manifest_version_ < 0) {
+    st = update::UPDATE_STATE_UNKNOWN;
+  } else if (manifest_version_ > radar_version_) {
+    st = update::UPDATE_STATE_AVAILABLE;
+  } else {
+    st = update::UPDATE_STATE_NO_UPDATE;
+  }
+  bool changed = force_publish || cur != info.current_version || st != radar_update_->state;
+  info.current_version = cur;
+  if (st != update::UPDATE_STATE_INSTALLING) {
+    info.has_progress = false;
+    info.progress = 0;
+  }
+  radar_update_->set_update_state(st);
+  if (changed && radar_version_ >= 0 && manifest_version_ >= 0)
+    radar_update_->publish_state();
+}
+
+void FP2Component::on_radar_version_(uint8_t version) {
+  if (radar_version_ == version)
+    return;
+  if (radar_version_ >= 0)
+    ESP_LOGI(TAG, "Radar firmware build changed: %d -> %u", radar_version_, version);
+  radar_version_ = version;
+  refresh_radar_update_(false);
+}
+
+void FP2Component::radar_update_install(bool force) {
+  if (radar_update_ == nullptr)
+    return;
+  if (radar_install_phase_ != RadarInstallPhase::NONE || radar_update_busy_()) {
+    ESP_LOGW(TAG, "Radar firmware update: another radar firmware operation is running");
+    return;
+  }
+  if (manifest_version_ < 0) {
+    ESP_LOGE(TAG, "Radar firmware update: no manifest loaded yet (check %s)", radar_manifest_url_.c_str());
+    return;
+  }
+  if (!force && radar_update_->state != update::UPDATE_STATE_AVAILABLE) {
+    ESP_LOGW(TAG, "Radar firmware update: the radar already runs build %d (latest %d); nothing to install",
+             radar_version_, manifest_version_);
+    return;
+  }
+  ESP_LOGW(TAG, "=== Radar firmware update: build %d -> %d. Keep the sensor powered until it finishes ===",
+           radar_version_, manifest_version_);
+  if (!start_fw_stage_(manifest_fw_url_, manifest_md5_, manifest_size_)) {
+    ESP_LOGE(TAG, "Radar firmware update: could not start the download");
+    return;
+  }
+  last_ota_result_ = 0;
+  radar_install_phase_ = RadarInstallPhase::STAGING;
+  radar_install_phase_start_ = millis();
+  radar_update_published_progress_ = -1.0f;
+  auto &info = radar_update_->info();
+  info.has_progress = true;
+  info.progress = 0;
+  refresh_radar_update_(true);
+}
+
+void FP2Component::radar_install_end_(bool ok, const char *msg) {
+  if (ok) {
+    ESP_LOGW(TAG, "=== Radar firmware update finished: %s ===", msg);
+  } else {
+    ESP_LOGE(TAG, "=== Radar firmware update failed: %s ===", msg);
+  }
+  radar_install_phase_ = RadarInstallPhase::NONE;
+  radar_update_published_progress_ = -1.0f;
+  refresh_radar_update_(true);
+}
+
+// Called every loop, before the OTA early-returns. Never touches the UART.
+void FP2Component::radar_update_loop_() {
+  if (radar_update_ == nullptr)
+    return;
+
+  if (manifest_fetch_done_) {
+    manifest_fetch_done_ = false;
+    if (manifest_fetch_ok_) {
+      apply_radar_manifest_();
+    } else {
+      ESP_LOGW(TAG, "Radar firmware check failed; retrying in 10 minutes");
+      this->set_timeout("fp2_radar_fw_retry", 10 * 60 * 1000, [this]() { this->radar_update_check(); });
+    }
+  }
+
+  // Progress: download 0-30 %, transfer 30-95 %, radar restart 95 %.
+  float progress = -1.0f;
+  switch (radar_install_phase_) {
+    case RadarInstallPhase::NONE:
+      return;
+
+    case RadarInstallPhase::STAGING:
+      if (fw_stage_task_running_) {
+        progress = stage_progress_pct_ * 0.30f;
+        break;
+      }
+      if (!stage_ok_) {
+        radar_install_end_(false, "the download failed or did not verify; the radar was not touched");
+        return;
+      }
+      ESP_LOGI(TAG, "Radar firmware update: image downloaded and verified, starting the transfer");
+      last_ota_result_ = 0;
+      trigger_radar_ota();
+      if (!ota_transfer_task_running_) {
+        radar_install_end_(false, "the transfer did not start; the radar was not touched");
+        return;
+      }
+      radar_install_phase_ = RadarInstallPhase::TRANSFERRING;
+      radar_install_phase_start_ = millis();
+      progress = 30.0f;
+      break;
+
+    case RadarInstallPhase::TRANSFERRING:
+      if (last_ota_result_ == 0) {
+        if (ota_firmware_size_ > 0)
+          progress = 30.0f + 65.0f * (float) ota_firmware_offset_ / (float) ota_firmware_size_;
+        break;
+      }
+      if (last_ota_result_ != 1) {
+        radar_install_end_(false, "the transfer failed and the radar was reset (see the log above)");
+        return;
+      }
+      radar_install_phase_ = RadarInstallPhase::RESTARTING;
+      radar_install_phase_start_ = millis();
+      progress = 95.0f;
+      break;
+
+    case RadarInstallPhase::RESTARTING:
+      // reset_protocol_state_() cleared the heartbeat time at the end of the
+      // transfer, so a non-zero value means the radar has restarted.
+      if (last_heartbeat_millis_ != 0) {
+        if (radar_version_ == manifest_version_) {
+          radar_install_end_(true, "the radar restarted on the new build");
+        } else {
+          char msg[96];
+          snprintf(msg, sizeof(msg), "the radar restarted but reports build %d, not %d", radar_version_,
+                   manifest_version_);
+          radar_install_end_(false, msg);
+        }
+        return;
+      }
+      if (millis() - radar_install_phase_start_ > 120000) {
+        radar_install_end_(false, "no radar heartbeat within 2 minutes of the transfer");
+        return;
+      }
+      progress = 95.0f;
+      break;
+  }
+
+  if (progress >= 0.0f && fabsf(progress - radar_update_published_progress_) >= 1.0f) {
+    auto &info = radar_update_->info();
+    info.has_progress = true;
+    info.progress = progress;
+    radar_update_published_progress_ = progress;
+    radar_update_->publish_state();
+  }
+}
+#endif  // USE_FP2_RADAR_UPDATE
 
 // ---------------------------------------------------------------------------
 // Reset / reboot helpers
@@ -3972,6 +4353,8 @@ void FP2Component::ota_loop_() {
 
     case OtaState::DONE: {
       bool success = !ota_probe_only_ && ota_transfer_ok_;
+      if (!ota_probe_only_)
+        last_ota_result_ = success ? 1 : 2;
       if (ota_probe_only_) {
         ESP_LOGW(TAG, "=== PROBE DONE: resetting radar to recover from bootloader ===");
         pulse_radar_reset_();

@@ -8,14 +8,20 @@
 #include "esphome/components/text_sensor/text_sensor.h"
 #include "esphome/components/uart/uart.h"
 #include "esphome/core/application.h"
+#include "esphome/core/defines.h"
 #include "esphome/core/component.h"
 #include "esphome/core/gpio.h"
 #include "esphome/core/preferences.h"
 
 #include "../aqara_fp2_accel/aqara_fp2_accel.h"
 
+#ifdef USE_FP2_RADAR_UPDATE
+#include "esphome/components/update/update_entity.h"
+#endif
+
 #include <ArduinoJson.h>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <deque>
 #include <string>
@@ -364,6 +370,24 @@ protected:
   FP2Component *parent_{nullptr};
 };
 
+#ifdef USE_FP2_RADAR_UPDATE
+// Home Assistant update entity for the radar firmware. Installed version: the
+// build number in the radar's 0x0102 heartbeat. Latest version: the project's
+// manifest (manifest_url). Install stages the image (size + MD5 checked) and
+// runs the same XMODEM transfer as the Trigger Radar OTA button.
+class FP2RadarUpdate : public update::UpdateEntity {
+public:
+  void set_parent(FP2Component *parent) { parent_ = parent; }
+  void perform(bool force) override;
+  void check() override;
+  update::UpdateInfo &info() { return this->update_info_; }
+  void set_update_state(update::UpdateState state) { this->state_ = state; }
+
+protected:
+  FP2Component *parent_{nullptr};
+};
+#endif
+
 class FP2ResetRadarButton : public button::Button {
 public:
   void set_parent(FP2Component *parent) { parent_ = parent; }
@@ -512,6 +536,16 @@ public:
   void trigger_reset_radar();
   void trigger_reboot_sensor();
   void set_radar_firmware_url(const std::string &url) { radar_firmware_url_ = url; }
+#ifdef USE_FP2_RADAR_UPDATE
+  void set_radar_update(FP2RadarUpdate *upd, const std::string &manifest_url, uint32_t check_interval_ms) {
+    radar_update_ = upd;
+    radar_manifest_url_ = manifest_url;
+    radar_manifest_interval_ms_ = check_interval_ms;
+    upd->set_parent(this);
+  }
+  void radar_update_check();
+  void radar_update_install(bool force);
+#endif
   void set_radar_fw_stage_button(FP2RadarFwStageButton *btn) {
     radar_fw_stage_button_ = btn;
     btn->set_parent(this);
@@ -942,8 +976,48 @@ protected:
     if (xTaskGetCurrentTaskHandle() == loop_task_handle_) App.feed_wdt();
   }
   void reset_protocol_state_();            // forget init/queue state; re-init on next heartbeat
+  // What the staging task downloads. Set before the task starts; md5 and size
+  // are checked when given (the update entity always gives both).
+  std::string stage_url_;
+  std::string stage_md5_;
+  uint32_t stage_size_{0};
+  volatile bool stage_ok_{false};
+  volatile uint8_t stage_progress_pct_{0};
+  bool start_fw_stage_(const std::string &url, const std::string &md5, uint32_t size);
   bool ota_download_firmware_();
+#ifdef USE_RADAR_FW_HTTP
+  static bool http_get_small_(const std::string &url, std::string &out, size_t max_len);
+#endif
   static uint16_t xmodem_crc16_(const uint8_t *data, size_t len);
+  // Result of the last real (non-probe) transfer: 0 none, 1 ok, 2 failed.
+  volatile uint8_t last_ota_result_{0};
+
+#ifdef USE_FP2_RADAR_UPDATE
+  FP2RadarUpdate *radar_update_{nullptr};
+  std::string radar_manifest_url_;
+  uint32_t radar_manifest_interval_ms_{6 * 60 * 60 * 1000};
+  int radar_version_{-1};                  // build number from the 0x0102 heartbeat
+  // Manifest fetch (background task; parsed on the main loop).
+  volatile bool manifest_task_running_{false};
+  std::atomic<bool> manifest_fetch_done_{false};  // set after manifest_body_ is written
+  std::atomic<bool> manifest_fetch_ok_{false};
+  std::string manifest_body_;
+  int manifest_version_{-1};
+  std::string manifest_fw_url_;
+  std::string manifest_md5_;
+  uint32_t manifest_size_{0};
+  // Install sequence driven from the main loop.
+  enum class RadarInstallPhase : uint8_t { NONE, STAGING, TRANSFERRING, RESTARTING };
+  RadarInstallPhase radar_install_phase_{RadarInstallPhase::NONE};
+  uint32_t radar_install_phase_start_{0};
+  float radar_update_published_progress_{-1.0f};
+  static void manifest_task_entry_(void *arg);
+  void radar_update_loop_();
+  void apply_radar_manifest_();
+  void refresh_radar_update_(bool force_publish);
+  void radar_install_end_(bool ok, const char *msg);
+  void on_radar_version_(uint8_t version);
+#endif
 
   // Dedicated FreeRTOS task for the XMODEM transfer. Running in a task instead
   // of the cooperative main loop keeps the ACK→next-block round-trip as tight
