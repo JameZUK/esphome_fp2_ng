@@ -25,6 +25,13 @@ Before v2.1.1 the component read the radar's zone codes wrongly: the "zone
 empty" code (0x08) switched zone motion, and with it zone presence, back on.
 Update to v2.1.1 ([protocol.md](protocol.md#presence-and-motion-reports)).
 
+### A zone turns occupied before anyone is in it
+v2.1.1 also counted the radar's approach and move-away codes (0x10, 0x20) as
+zone motion. The radar sends them for an area about 2 m around each zone, so
+walking towards a zone switched it on. Update to v2.1.2, which ignores them
+and turns them off on the radar
+([protocol.md](protocol.md#presence-and-motion-reports)).
+
 ### Presence stays on in an empty room
 - **Something moves** (fan, curtain, plant). With the room empty, press
   **Calibrate Interference**, or paint interference cells in the map editor.

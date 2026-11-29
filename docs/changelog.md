@@ -28,22 +28,9 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
-## Unreleased
-
-**Fixed**
-
-- ⚠ **A zone no longer turns occupied before anyone is in it**
-  ([#12](https://github.com/JameZUK/esphome_fp2_ng/issues/12)). v2.1.1 also
-  read the radar's 0x0115 codes 0x10 and 0x20 as zone motion. They are
-  approach and move-away events for an area about 2 m around the zone, so
-  walking towards a zone switched on its motion and presence. Zone motion now
-  follows only the entered (0x01, 0x04) and emptied (0x02, 0x08) codes, and
-  the component turns the approach/away events off (0x0153 = 0 per zone)
-  ([protocol.md](protocol.md#presence-and-motion-reports)).
-
 ## 2026-11-29
 
-Releases v2.1.0 and v2.1.1.
+Releases v2.1.0, v2.1.1 and v2.1.2.
 
 **Added**
 
@@ -76,6 +63,19 @@ Releases v2.1.0 and v2.1.1.
   - a **Radar 86 → 100** chip when the radar firmware is out of date.
 - [radar-firmware-versions.md](radar-firmware-versions.md): Aqara version
   strings, known radar builds, and release notes from 1.1.6 to 1.3.6.
+
+**Fixed**
+
+- ⚠ **A zone no longer turns occupied before anyone is in it** (v2.1.2)
+  ([#12](https://github.com/JameZUK/esphome_fp2_ng/issues/12)). v2.1.1 also
+  read the radar's 0x0115 codes 0x10 and 0x20 as zone motion. They are
+  approach and move-away events for an area about 2 m around the zone, so
+  walking towards a zone switched on its motion and presence. Zone motion now
+  follows only the entered (0x01, 0x04) and emptied (0x02, 0x08) codes, and
+  the component turns the approach/away events off (0x0153 = 0 per zone)
+  ([protocol.md](protocol.md#presence-and-motion-reports)). Checked on a
+  wall-mounted unit with radar build 100: the zone stays clear while someone
+  stands just outside it, and the radar no longer sends 0x10 or 0x20.
 
 **Changed**
 
