@@ -1,0 +1,4 @@
+out/
+bootstrap/.esphome/
+canary/build*/
+canary/sdkconfig

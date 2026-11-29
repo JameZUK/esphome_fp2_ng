@@ -1,0 +1,155 @@
+"""The migration steps, on one adapter, in one session.
+
+pair     the unit is in setup mode: join its open hotspot, send the pairing
+         datagram that points it at our own WPA2 hotspot, start that hotspot.
+deliver  the unit connects to the dispatcher, gets the push, downloads the
+         image and reboots into it. Keep the hotspot up until it has left:
+         a unit that loses the network before it commits the image keeps
+         stock (seen live: the first canary run).
+backup   deliver the canary (patched with our hotspot's details); it points
+         the boot back at stock first, joins our hotspot, posts its log and
+         serves the flash; download, verify, reboot it into stock.
+migrate  deliver the ESPHome bootstrap (or the user's own image); the
+         bootstrap opens its setup hotspot, where its captive portal takes
+         the user's Wi-Fi details.
+"""
+
+from __future__ import annotations
+
+import secrets
+import string
+import time
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+from . import backup as backup_mod
+from .espimage import patch_canary
+from .keys import SharedKeys
+from .net import HOTSPOT_IP, NetError, Wifi
+from .pairing import SETUP_AP_IP, SETUP_SSID_PREFIX, pairing_request, send_pairing
+from .server import Offer, Servers
+
+BOOTSTRAP_AP_SSID = "fp2-migrate-setup"  # payloads/bootstrap/fp2-bootstrap.yaml
+BOOTSTRAP_AP_IP = "192.168.4.1"  # ESPHome's soft-AP address
+SETUP_WAIT = 20 * 60
+
+
+class FlowError(Exception):
+    pass
+
+
+def _token(n: int) -> str:
+    return "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(n))
+
+
+def _wait(event, seconds: float, what: str) -> None:
+    if not event.wait(seconds):
+        raise FlowError(what)
+
+
+class Session:
+    def __init__(self, wifi: Wifi, keys: SharedKeys, workdir: Path, say=print):
+        self.wifi, self.keys, self.workdir, self.say = wifi, keys, workdir, say
+        self.hotspot_ssid = f"fp2-migrate-{_token(4).lower()}"
+        self.hotspot_psk = _token(16)
+        self.servers = Servers(keys, advertise=HOTSPOT_IP, log_path=workdir / "canary.log")
+        self.hotspot_up = False
+
+    def close(self) -> None:
+        self.servers.close()
+        self.wifi.down("hotspot")
+
+    # --- steps --------------------------------------------------------------------
+    def wait_setup(self, timeout: float = SETUP_WAIT) -> str:
+        if self.hotspot_up:
+            self.wifi.down("hotspot")
+            self.hotspot_up = False
+        self.say("Waiting for the FP2's setup hotspot (scanning every few seconds)...")
+        last = [0.0]
+
+        def tick(left: int) -> None:
+            if time.monotonic() - last[0] > 60:
+                self.say(f"  still waiting ({left // 60} min left)")
+                last[0] = time.monotonic()
+        ssid, chan = self.wifi.wait_for("^" + SETUP_SSID_PREFIX, timeout, tick)
+        self.say(f"Found {ssid} (channel {chan})")
+        return ssid
+
+    def pair(self, setup_ssid: str) -> None:
+        try:
+            ip, gw = self.wifi.join(setup_ssid, name="setup")
+        except NetError as err:
+            raise FlowError(f"couldn't join {setup_ssid}: {err}") from err
+        self.say(f"Joined it as {ip}; sending the pairing message")
+        reply = send_pairing(self.keys, pairing_request(self.hotspot_ssid, self.hotspot_psk, HOTSPOT_IP),
+                             gw or SETUP_AP_IP)
+        self.wifi.down("setup")
+        if not reply or reply.get("result") != "ok":
+            raise FlowError(f"the FP2 didn't accept the pairing message (reply: {reply})")
+        self.say(f"Paired (model {reply.get('model')}, mac {reply.get('mac')})")
+        self.wifi.hotspot(self.hotspot_ssid, self.hotspot_psk)
+        self.hotspot_up = True
+        self.say(f"Hotspot {self.hotspot_ssid} is up; waiting for the FP2 to join it")
+
+    def deliver(self, offer: Offer) -> None:
+        self.servers.set_offer(offer)
+        _wait(self.servers.connected, 150, "the FP2 joined no dispatcher within 150 s (it gives up and "
+              "returns to setup mode; check the firewall messages above)")
+        self.say(f"Pushed {offer.name}; the FP2 is downloading it")
+        _wait(self.servers.downloaded, 180, "the FP2 didn't finish downloading the image")
+        self.say("Downloaded. Keeping the hotspot up while the FP2 installs it...")
+        end = time.monotonic() + 180
+        while time.monotonic() < end and self.wifi.stations():
+            time.sleep(1)
+        if self.wifi.stations():
+            raise FlowError("the FP2 is still on the hotspot 3 minutes after the download")
+        self.say("The FP2 left the hotspot: it is rebooting into the new image")
+        time.sleep(15)
+
+    def backup(self, canary: bytes, outdir: Path) -> None:
+        image = patch_canary(canary, self.hotspot_ssid, self.hotspot_psk)
+        self.servers.canary_ip = None
+        self.servers.log_event.clear()
+        self.deliver(Offer(image, "fp2-backup-canary.bin"))
+        end = time.monotonic() + 120
+        while time.monotonic() < end and not (self.servers.canary_ip and
+                                               any("canary: ready" in ln for ln in self.servers.log_lines)):
+            self.servers.log_event.wait(2)
+            self.servers.log_event.clear()
+        if not self.servers.canary_ip:
+            raise FlowError("the backup canary never reported in. It points the boot back at stock "
+                            "before anything else, so the FP2 is on stock firmware again; see canary.log")
+        self.say(f"Backup canary is online at {self.servers.canary_ip}")
+        if backup_mod.run(self.servers.canary_ip, outdir, do_reboot=True, say=self.say) != 0:
+            raise FlowError("the backup didn't verify; the FP2 reboots into stock after 30 idle minutes, "
+                            "or unplug it and plug it back in")
+
+    def migrate(self, image: bytes, name: str, wifi_ssid: str | None, wifi_psk: str | None,
+                bootstrap: bool) -> None:
+        self.deliver(Offer(image, name))
+        self.wifi.down("hotspot")
+        self.hotspot_up = False
+        if not bootstrap:
+            self.say("Your image is installed; the FP2 boots it now.")
+            return
+        self.say(f"Waiting for the ESPHome bootstrap's hotspot {BOOTSTRAP_AP_SSID}...")
+        self.wifi.wait_for(f"^{BOOTSTRAP_AP_SSID}$", 120)
+        if not wifi_ssid:
+            self.say(f"ESPHome is running. Join {BOOTSTRAP_AP_SSID} from a phone and pick your Wi-Fi there.")
+            return
+        self.wifi.join(BOOTSTRAP_AP_SSID, name="bootstrap")
+        q = urllib.parse.urlencode({"ssid": wifi_ssid, "psk": wifi_psk or ""})
+        try:
+            urllib.request.urlopen(f"http://{BOOTSTRAP_AP_IP}/wifisave?{q}", timeout=15).read()
+        except OSError as err:
+            raise FlowError(f"couldn't give the bootstrap your Wi-Fi details: {err}") from err
+        self.wifi.down("bootstrap")
+        self.say(f"Gave the FP2 your Wi-Fi ({wifi_ssid}); checking it moves over...")
+        end = time.monotonic() + 90
+        while time.monotonic() < end:
+            if not any(s == BOOTSTRAP_AP_SSID for s, _, _ in self.wifi.fresh_scan()):
+                self.say(f"The FP2 joined {wifi_ssid} (its setup hotspot closed).")
+                return
+        raise FlowError(f"the FP2 still shows {BOOTSTRAP_AP_SSID} after 90 s: wrong Wi-Fi password, or "
+                        "the network is out of range. Join that hotspot from a phone to fix it.")

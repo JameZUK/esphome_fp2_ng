@@ -1,0 +1,73 @@
+# fp2-migrate: unit tests, and the two images it pushes (backup canary and
+# ESPHome bootstrap). On a published release the images and payloads.json
+# are attached to it, where fp2-migrate downloads them from.
+name: fp2-migrate
+
+on:
+  push:
+    paths: ["tools/fp2-migrate/**", "examples/fp2-migrated.yaml", ".github/workflows/fp2-migrate.yml"]
+  pull_request:
+    paths: ["tools/fp2-migrate/**", "examples/fp2-migrated.yaml", ".github/workflows/fp2-migrate.yml"]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install cryptography
+      - name: Unit tests
+        working-directory: tools/fp2-migrate
+        run: python -m unittest discover -s tests -v
+
+  payloads:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # gh release upload
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/esphome
+            ~/.platformio
+          key: esphome-2026.11.1-idf-5.5.6
+      - run: pip install esphome==2026.11.1 cryptography
+      - name: Build the bootstrap and the canary
+        run: tools/fp2-migrate/payloads/build.sh
+      - name: Check both images
+        working-directory: tools/fp2-migrate
+        run: |
+          python - <<'PY'
+          from fp2migrate import espimage
+          for f in ("payloads/out/fp2-backup-canary.bin", "payloads/out/fp2-bootstrap.bin"):
+              i = espimage.inspect(open(f, "rb").read())
+              assert not i.warnings(), (f, i.warnings())
+              print(f, i.project, i.version, i.size)
+          espimage.patch_canary(open("payloads/out/fp2-backup-canary.bin", "rb").read(), "fp2-migrate-ci", "ci-password-123")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fp2-migrate-payloads
+          path: |
+            tools/fp2-migrate/payloads/out/fp2-backup-canary.bin
+            tools/fp2-migrate/payloads/out/fp2-bootstrap.bin
+            tools/fp2-migrate/payloads/out/payloads.json
+      - name: Attach to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        working-directory: tools/fp2-migrate/payloads/out
+        run: gh release upload "$TAG" fp2-backup-canary.bin fp2-bootstrap.bin payloads.json --clobber
