@@ -49,6 +49,7 @@ struct FP2Zone : public Component {
   void set_names(const std::string &label, const std::string &presence, const std::string &motion,
                  const std::string &people, const std::string &posture) {
     this->label = label;
+    this->yaml_label = label;
     this->card_name = presence;
     this->motion_name = motion;
     this->people_name = people;
@@ -101,7 +102,10 @@ struct FP2Zone : public Component {
   esphome::sensor::Sensor *zone_people_count_sensor{nullptr};
   esphome::text_sensor::TextSensor *posture_sensor{nullptr};
   std::string card_name;  // presence entity's friendly name, for the Lovelace card
-  std::string label;
+  std::string label;           // shown on the card: yaml_label, or the name saved from the card
+  std::string yaml_label;
+  bool label_overridden{false};
+  ESPPreferenceObject label_pref;
   std::string motion_name;
   std::string people_name;
   std::string posture_name;
@@ -124,6 +128,12 @@ struct MapZonePref {
   uint32_t yaml_hash;
   GridMap grid;
   uint8_t sensitivity;
+};
+// A zone name set from the card. Kept separately from the grid (and when the
+// YAML grid changes); an empty name means "use the YAML one".
+static const size_t ZONE_LABEL_MAX = 31;  // bytes of UTF-8
+struct MapZoneLabelPref {
+  char label[ZONE_LABEL_MAX + 1];
 };
 
 enum class MapLayer : uint8_t { EDGE = 0, EXIT = 1, INTERFERENCE = 2 };
@@ -467,6 +477,8 @@ public:
   //              const std::vector<uint8_t> &grid, uint8_t sensitivity);
   void set_zones(const std::vector<FP2Zone*> &zones);
 
+  void set_occupancy_heatmap_sensor(text_sensor::TextSensor *sensor) { heatmap_sensor_ = sensor; }
+  void set_heatmap_interval(uint32_t ms) { heatmap_interval_ms_ = ms; }
   void set_target_tracking_sensor(text_sensor::TextSensor *sensor) {
     target_tracking_sensor_ = sensor;
   }
@@ -818,6 +830,34 @@ protected:
   bool location_reporting_active_{false};
   uint32_t target_tracking_interval_ms_{500};
   uint32_t last_target_publish_millis_{0};
+
+  // Occupancy heat map. Each 0x0117 frame adds the time since the previous
+  // frame to every target's 25 cm cell and posture; the totals go out on
+  // heatmap_sensor_ every heatmap_interval_ms_ (sooner if the list fills), as
+  // base64 of [version 1][seq u16][window s u8] then 3 bytes per entry:
+  // cell (10 bits) << 14 | posture (2 bits) << 12 | seconds (12 bits).
+  // Cell = row * 32 + col: col = (400 - x_cm) / 25 (0-31), row = y_cm / 25
+  // (0-27, the 7 m the card shows). Posture 0 unknown, 1 standing, 2 sitting,
+  // 3 lying. The sequence number keeps every summary a new state, so the
+  // recorder never merges two identical minutes.
+  struct HeatEntry {
+    uint16_t cell;
+    uint8_t posture;
+    uint32_t ms;
+  };
+  static const size_t HEATMAP_MAX_ENTRIES = 61;  // keeps the base64 within HA's 255-character state
+  static const uint32_t HEATMAP_MAX_GAP_MS = 1000;
+  text_sensor::TextSensor *heatmap_sensor_{nullptr};
+  uint32_t heatmap_interval_ms_{60000};
+  std::vector<HeatEntry> heat_entries_;
+  uint32_t heat_window_start_{0};
+  uint32_t heat_last_frame_{0};
+  uint16_t heat_seq_{0};
+  void heatmap_add_frame_(const std::vector<uint8_t> &payload);
+  void heatmap_flush_();
+  // Posture reports (0x0157) are on when a zone has a posture entity or the
+  // heat map is configured (it splits time by posture).
+  bool posture_reports_wanted_() const;
 
   // Grid text sensors
   text_sensor::TextSensor *edge_label_grid_sensor_{nullptr};

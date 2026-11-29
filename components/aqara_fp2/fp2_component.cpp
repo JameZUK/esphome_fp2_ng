@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cinttypes>
 #include "fp2_component.h"
 #include "esphome/components/api/api_server.h"
@@ -615,6 +616,11 @@ void FP2Component::loop() {
 
   check_radar_watchdog_();
 
+  // Close the heat-map window when the radar has gone quiet (it sends no
+  // 0x0117 frames once nobody is tracked).
+  if (heatmap_sensor_ != nullptr && !heat_entries_.empty() && millis() - heat_window_start_ >= heatmap_interval_ms_)
+    heatmap_flush_();
+
   // A frame that stops arriving mid-way (radar reset, line noise) must not
   // swallow the start of the next one: drop partial frames after 50 ms of
   // silence. At 890 kbaud a whole 4 KB frame takes ~46 ms.
@@ -783,13 +789,10 @@ void FP2Component::check_initialization_() {
     // ~30 min) and 0x0166 (new tracks): neither is a live count, so it stays
     // off. 0x0162 enables 0x0164 (live total) plus the 60 s peaks
     // 0x0165/0x0175, which are logged only.
-    bool want_posture = false;
-    for (auto *z : zones_) {
-      want_posture |= z->posture_sensor != nullptr;
-    }
+    bool want_posture = posture_reports_wanted_();
     bool want_totals = people_count_sensor_ != nullptr;
     if (disable_extended_reports_) {
-      want_posture = want_totals = false;
+      want_totals = false;
     }
     enqueue_command_(OpCode::WRITE, AttrId::PEOPLE_COUNT_REPORT_ENABLE, false);         // BOOL
     enqueue_command_(OpCode::WRITE, AttrId::PEOPLE_NUMBER_ENABLE, want_totals);        // BOOL
@@ -2063,6 +2066,9 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
     }
   }
 
+  if (heatmap_sensor_ != nullptr)
+    heatmap_add_frame_(payload);
+
   if (!this->location_reporting_active_) {
     return;
   }
@@ -2094,6 +2100,86 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
     last_target_publish_millis_ = now;
   }
 
+}
+
+bool FP2Component::posture_reports_wanted_() const {
+  if (disable_extended_reports_)
+    return false;
+  if (heatmap_sensor_ != nullptr)
+    return true;
+  for (auto *z : zones_)
+    if (z->posture_sensor != nullptr)
+      return true;
+  return false;
+}
+
+void FP2Component::heatmap_add_frame_(const std::vector<uint8_t> &payload) {
+  const uint32_t now = millis();
+  if (heat_entries_.empty() && heat_last_frame_ == 0)
+    heat_window_start_ = now;
+  // Time since the previous frame, credited to where people are now. Gaps
+  // (nobody tracked, so no frames) count as at most HEATMAP_MAX_GAP_MS.
+  uint32_t dt = heat_last_frame_ == 0 ? 0 : now - heat_last_frame_;
+  heat_last_frame_ = now;
+  if (dt > HEATMAP_MAX_GAP_MS)
+    dt = HEATMAP_MAX_GAP_MS;
+  if (dt == 0)
+    return;
+  const bool postures = posture_reports_wanted_();
+  const uint8_t n = payload[5];
+  for (int i = 0; i < n; i++) {
+    const size_t off = 6 + (size_t) i * 14;
+    if (off + 14 > payload.size())
+      break;
+    const int16_t x = (int16_t) (((uint16_t) payload[off + 1] << 8) | payload[off + 2]);
+    const int16_t y = (int16_t) (((uint16_t) payload[off + 3] << 8) | payload[off + 4]);
+    const int col = (400 - (int) x) / 25;
+    const int row = (int) y / 25;
+    if (400 - (int) x < 0 || (int) y < 0 || col >= 32 || row >= 28)
+      continue;  // outside the 8 m x 7 m area the card shows
+    const uint8_t raw = payload[off + 12];
+    const uint8_t posture = postures && raw >= 1 && raw <= 3 ? raw : 0;
+    const uint16_t cell = (uint16_t) (row * 32 + col);
+    auto it = std::find_if(heat_entries_.begin(), heat_entries_.end(),
+                           [&](const HeatEntry &e) { return e.cell == cell && e.posture == posture; });
+    if (it != heat_entries_.end()) {
+      it->ms += dt;
+      continue;
+    }
+    if (heat_entries_.size() >= HEATMAP_MAX_ENTRIES)
+      heatmap_flush_();  // list full: send what we have and start a new window
+    heat_entries_.push_back({cell, posture, dt});
+  }
+  if (!heat_entries_.empty() && now - heat_window_start_ >= heatmap_interval_ms_)
+    heatmap_flush_();
+}
+
+void FP2Component::heatmap_flush_() {
+  const uint32_t now = millis();
+  std::vector<uint8_t> buf;
+  buf.reserve(4 + 3 * heat_entries_.size());
+  const uint32_t window_s = (now - heat_window_start_ + 500) / 1000;
+  buf.push_back(1);  // format version
+  buf.push_back(heat_seq_ >> 8);
+  buf.push_back(heat_seq_ & 0xFF);
+  buf.push_back(window_s > 255 ? 255 : (uint8_t) window_s);
+  for (const auto &e : heat_entries_) {
+    uint32_t secs = (e.ms + 500) / 1000;
+    if (secs == 0)
+      continue;
+    if (secs > 4095)
+      secs = 4095;
+    const uint32_t w = ((uint32_t) e.cell << 14) | ((uint32_t) e.posture << 12) | secs;
+    buf.push_back((w >> 16) & 0xFF);
+    buf.push_back((w >> 8) & 0xFF);
+    buf.push_back(w & 0xFF);
+  }
+  heat_entries_.clear();
+  heat_window_start_ = now;
+  if (buf.size() > 4) {
+    heat_seq_++;
+    heatmap_sensor_->publish_state(base64_encode_(buf));
+  }
 }
 
 void FP2Component::handle_temperature_report_(const std::vector<uint8_t> &payload) {
@@ -2426,9 +2512,8 @@ void FP2Component::json_get_map_data(JsonObject root) {
   root["left_right_reverse"] = left_right_reverse_;
   // 0x0117 byte 12 only carries a real posture while posture reports
   // (0x0157) are on; otherwise the radar fills in a constant.
-  bool posture_reports = false;
-  for (auto *z : zones_) posture_reports |= z->posture_sensor != nullptr;
-  root["posture_reports"] = posture_reports && !disable_extended_reports_;
+  root["posture_reports"] = posture_reports_wanted_();
+  root["heatmap"] = heatmap_sensor_ != nullptr;
 
   // Live grids (an unset grid is reported as empty).
   static const char *const KEYS[3] = {"edge_grid", "exit_grid", "interference_grid"};
@@ -2448,6 +2533,8 @@ void FP2Component::json_get_map_data(JsonObject root) {
     zone_obj["index"] = (int) i;
     zone_obj["id"] = zone->id;
     zone_obj["label"] = zone->label;
+    zone_obj["yaml_label"] = zone->yaml_label;
+    zone_obj["label_overridden"] = zone->label_overridden;
     zone_obj["sensitivity"] = zone->sensitivity;
     zone_obj["grid"] = grid_to_hex_card_format(zone->grid);
     zone_obj["overridden"] = zone->overridden;
@@ -2513,6 +2600,17 @@ void FP2Component::load_map_overrides_() {
       } else {
         ESP_LOGI(TAG, "YAML %s grid changed: ignoring the one saved on the device", MAP_LAYER_NAMES[i]);
       }
+    }
+  }
+  for (FP2Zone *z : zones_) {
+    std::string label_key = "fp2_zone_label_" + std::to_string(z->id);
+    z->label_pref = global_preferences->make_preference<MapZoneLabelPref>(fnv1_hash(label_key.c_str()));
+    MapZoneLabelPref saved_label{};
+    if (z->label_pref.load(&saved_label) && saved_label.label[0] != '\0') {
+      saved_label.label[ZONE_LABEL_MAX] = '\0';
+      z->label = saved_label.label;
+      z->label_overridden = true;
+      ESP_LOGI(TAG, "Zone %u is named '%s' (saved from the card)", z->id, z->label.c_str());
     }
   }
   for (FP2Zone *z : zones_) {
@@ -2595,6 +2693,10 @@ void FP2Component::reset_map_to_yaml_() {
     z->overridden = false;
     MapZonePref cleared{};
     z->map_pref.save(&cleared);
+    z->label = z->yaml_label;
+    z->label_overridden = false;
+    MapZoneLabelPref no_label{};
+    z->label_pref.save(&no_label);
     send_zone_(z);
   }
   global_preferences->sync();
@@ -2619,7 +2721,9 @@ static bool parse_card_hex_grid(const char *hex, GridMap &out) {
 }
 
 // set_map_config: {"edge_grid": hex, "exit_grid": hex, "interference_grid": hex,
-//   "zones": [{"index": 0, "grid": hex, "sensitivity": 1-3}]} or {"reset": true}.
+//   "zones": [{"index": 0, "grid": hex, "sensitivity": 1-3, "label": "Desk"}]}
+// or {"reset": true}. Every zone field is optional; an empty label goes back
+// to the YAML name.
 // Everything is validated before anything changes. Responds with
 // {"success": bool, "error": "...", "map": <json_get_map_data>}.
 void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
@@ -2658,6 +2762,9 @@ void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
     bool set_grid;
     GridMap grid;
     uint8_t sensitivity;
+    bool set_sensitivity;
+    bool set_label;
+    std::string label;
   };
   std::vector<ZoneChange> zone_changes;
   JsonVariantConst zones_v = in["zones"];
@@ -2666,7 +2773,7 @@ void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
     for (JsonVariantConst z : zones_v.as<JsonArrayConst>()) {
       int idx = z["index"] | -1;
       if (idx < 0 || idx >= (int) zones_.size()) return fail("zone index out of range");
-      ZoneChange c{zones_[idx], false, {}, zones_[idx]->sensitivity};
+      ZoneChange c{zones_[idx], false, {}, zones_[idx]->sensitivity, false, false, {}};
       JsonVariantConst g = z["grid"];
       if (!g.isNull()) {
         if (!g.is<const char *>() || !parse_card_hex_grid(g.as<const char *>(), c.grid))
@@ -2678,6 +2785,19 @@ void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
         int sens = s | 0;
         if (sens < 1 || sens > 3) return fail("zone sensitivity must be 1 (low), 2 (medium) or 3 (high)");
         c.sensitivity = (uint8_t) sens;
+        c.set_sensitivity = true;
+      }
+      JsonVariantConst l = z["label"];
+      if (!l.isNull()) {
+        if (!l.is<const char *>()) return fail("zone labels must be strings");
+        std::string label = l.as<const char *>();
+        const size_t first = label.find_first_not_of(" \t");
+        label = first == std::string::npos ? "" : label.substr(first, label.find_last_not_of(" \t") - first + 1);
+        if (label.size() > ZONE_LABEL_MAX) return fail("zone labels can be at most 31 bytes");
+        for (char ch : label)
+          if ((unsigned char) ch < 0x20) return fail("zone labels can't contain control characters");
+        c.label = label;
+        c.set_label = true;
       }
       zone_changes.push_back(c);
     }
@@ -2699,6 +2819,18 @@ void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
     ESP_LOGI(TAG, "%s grid set from Home Assistant", MAP_LAYER_NAMES[i]);
   }
   for (auto &c : zone_changes) {
+    if (c.set_label) {
+      // An empty name, or the YAML one, clears the saved name.
+      MapZoneLabelPref p{};
+      if (!c.label.empty() && c.label != c.zone->yaml_label)
+        memcpy(p.label, c.label.data(), c.label.size());
+      c.zone->label_overridden = p.label[0] != '\0';
+      c.zone->label = c.zone->label_overridden ? c.label : c.zone->yaml_label;
+      c.zone->label_pref.save(&p);
+      ESP_LOGI(TAG, "Zone %u named '%s' from Home Assistant", c.zone->id, c.zone->label.c_str());
+    }
+    if (!c.set_grid && !c.set_sensitivity)
+      continue;  // a rename only: the radar's map is unchanged
     if (c.set_grid) {
       keep_far_rows(c.grid, c.zone->grid);
       c.zone->grid = c.grid;

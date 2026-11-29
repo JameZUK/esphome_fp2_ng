@@ -87,6 +87,8 @@ CONF_DWELL_TIME_ENABLE = "dwell_time_enable"
 CONF_WALKING_DISTANCE_ENABLE = "walking_distance_enable"
 CONF_TARGET_TRACKING = "target_tracking"
 CONF_TARGET_TRACKING_INTERVAL = "target_tracking_interval"
+CONF_OCCUPANCY_HEATMAP = "occupancy_heatmap"
+CONF_HEATMAP_INTERVAL = "heatmap_interval"
 CONF_LOCATION_REPORT_SWITCH = "location_report_switch"
 CONF_RADAR_TEMPERATURE = "radar_temperature"
 CONF_PRESENCE = "presence"
@@ -312,6 +314,16 @@ CONFIG_SCHEMA = (
                 icon="mdi:target-account", entity_category=ENTITY_CATEGORY_DIAGNOSTIC
             ),
             cv.Optional(CONF_TARGET_TRACKING_INTERVAL, default="500ms"): cv.positive_time_period_milliseconds,
+            # Per-minute summaries of where people were and in which posture,
+            # recorded by Home Assistant for the card's heat map.
+            cv.Optional(CONF_OCCUPANCY_HEATMAP): text_sensor_.text_sensor_schema(
+                icon="mdi:blur",
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ),
+            cv.Optional(CONF_HEATMAP_INTERVAL, default="60s"): cv.All(
+                cv.positive_time_period_milliseconds,
+                cv.Range(min=cv.TimePeriod(seconds=10), max=cv.TimePeriod(minutes=10)),
+            ),
             cv.Optional(CONF_LOCATION_REPORT_SWITCH): switch.switch_schema(
                 FP2LocationSwitch,
                 icon="mdi:crosshairs-gps",
@@ -489,6 +501,7 @@ SENSOR_MAP = {
     CONF_RESET_ABSENCE: (button.new_button, "set_reset_absence_button"),
     CONF_REBOOT_SENSOR: (button.new_button, "set_reboot_sensor_button"),
     CONF_TARGET_TRACKING: (text_sensor_.new_text_sensor, "set_target_tracking_sensor"),
+    CONF_OCCUPANCY_HEATMAP: (text_sensor_.new_text_sensor, "set_occupancy_heatmap_sensor"),
 
     # Text config sensors
     "edge_label_grid_sensor": (text_sensor_.new_text_sensor, "set_edge_label_grid_sensor"),
@@ -639,6 +652,7 @@ async def to_code(config):
 
     if CONF_TARGET_TRACKING_INTERVAL in config:
         cg.add(var.set_target_tracking_interval(config[CONF_TARGET_TRACKING_INTERVAL]))
+    cg.add(var.set_heatmap_interval(config[CONF_HEATMAP_INTERVAL]))
 
     # Generate map config JSON data at compile time
     map_config_data = {
