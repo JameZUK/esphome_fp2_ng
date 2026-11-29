@@ -64,6 +64,10 @@ Aqara doesn't publish firmware files. The routes, best first:
 3. **Dead ends:**
    - The official Open API's `query.ota.firmware` returns versions and notes,
      but no URLs.
+   - The Aqara Home app (6.1.5) has no endpoint that lists firmware by model
+     or returns version history. Its firmware queries take a DID, a home or
+     the whole account, and the server decides the offer from the version it
+     has stored.
    - The unit never asks the cloud for firmware, so emulating it only helps
      while the cloud is pushing an update.
 
