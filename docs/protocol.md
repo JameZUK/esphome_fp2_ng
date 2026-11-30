@@ -345,12 +345,13 @@ proximity check (`0x1c234`). FW1's frame loop (`0x7fa8`) checks the flags.
 | 0x0157 | `0x24a14` | cfg+0xb70 | Send 0x0154 (`0x22a78`) and run the posture classifier (`0x1d7b4`) that fills 0x0117 byte 12 | TRUE if any zone has a `posture` sensor, `primary_posture` or the heat map is configured |
 | 0x0158 | `0x232b8` | cfg+0xb74 | Send 0x0166 (`0x25368`) and fill the 0x0155 entries field (`0x156cc`) | TRUE if `new_tracks_count` or `people_entries` is configured |
 | 0x0162 | `0x23f10` | cfg+0xb80 | Send 0x0164 (`0x253c0`), 0x0165 and 0x0175 (`0x1f408`) | TRUE if `people_count` or `peak_people_count` is configured |
-| 0x0163 | `0x19164` | cfg+0xb81 | Filter pets and other non-humans: classification in 0x0117 byte 11, byte 12 = 0xFF, non-human tracks dropped before the presence, zone and count logic (`0x20a98`). It also saves 0x0111, forces it to 3 and sends a READ_RESPONSE 0x0111 = 3; FALSE restores the saved value. If 0x0111 is already 3, nothing is saved, so FALSE restores whatever was saved before. | FALSE at boot; `pet_filter_switch` turns it on (0x0111 sent just before TRUE and just after FALSE) |
+| 0x0163 | `0x19164` | cfg+0xb81 | Filter pets and other non-humans: classification in 0x0117 byte 11, byte 12 = 0xFF, non-human tracks dropped before the presence, zone and count logic (`0x20a98`). It also saves 0x0111, forces it to 3 and sends a READ_RESPONSE 0x0111 = 3; FALSE restores the saved value. If 0x0111 is already 3, nothing is saved, so FALSE restores whatever was saved before. | FALSE at boot; `pet_filter_switch` turns it on (0x0111 sent just before TRUE and just after FALSE, and not at init while it is on) |
 
 `disable_extended_reports: true` makes the component send all four FALSE.
 Presence and motion once went quiet with all four TRUE; the LIKELY cause is
 0x0163's sensitivity override. While 0x0163 = 1 in mode 3 the sensitivity is 3
-whatever you send, because 0x0111 other than 3 is refused. Send 0x0111 before
+whatever you send, because 0x0111 other than 3 is refused (CONFIRMED on build
+100: an ACK with status 1). The radar keeps 0x0163 across a reset. Send 0x0111 before
 0x0163 so the radar saves your value and restores it when 0x0163 goes FALSE.
 Outside mode 3 a 0x0111 sent after 0x0163 takes effect.
 

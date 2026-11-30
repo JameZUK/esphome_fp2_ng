@@ -843,13 +843,16 @@ void FP2Component::check_initialization_() {
     // / FW3 FUN_0002dd50. Sending 2 did nothing on a normal SIDE mount.
     enqueue_command_(OpCode::WRITE, AttrId::LEFT_RIGHT_REVERSE,
                      (uint8_t)(left_right_reverse_ ? 1 : 0));
-    // 0x0163 and 0x0111 interact (see set_pet_filter_enabled): with the
-    // filter off, turn it off before the sensitivity write so the radar takes
-    // the value; with it on, turn it on only after.
+    // 0x0163 and 0x0111 interact (see set_pet_filter_enabled). With the
+    // filter off, turn it off first so the radar takes the sensitivity (the
+    // radar keeps 0x0163 across a reset). With it on, the radar holds 3 and
+    // refuses any other 0x0111 (seen on build 100 as an ACK with status 1),
+    // so the sensitivity isn't sent; turning the filter off sends it again.
     const bool want_pet_filter = pet_filter_enabled_ && !disable_extended_reports_;
-    if (!want_pet_filter)
+    if (!want_pet_filter) {
       enqueue_command_(OpCode::WRITE, AttrId::TARGET_TYPE_ENABLE, false);                  // BOOL
-    enqueue_command_(OpCode::WRITE, AttrId::PRESENCE_DETECT_SENSITIVITY, global_presence_sensitivity_);
+      enqueue_command_(OpCode::WRITE, AttrId::PRESENCE_DETECT_SENSITIVITY, global_presence_sensitivity_);
+    }
     enqueue_command_(OpCode::WRITE, AttrId::CLOSING_SETTING, (uint8_t) 1);
     enqueue_command_(OpCode::WRITE, AttrId::FALL_SENSITIVITY, fall_detection_sensitivity_);
     // Report-enable BOOLs. In FW1 (write handlers FUN_0002496c/23210/23e68/
