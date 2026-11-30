@@ -30,6 +30,23 @@ Compared with upstream it:
 
 ## Unreleased
 
+**Added**
+
+- **Add zone in the card's map editor**
+  ([dashboard.md](dashboard.md#map-editor)). Before this, the Zones tab
+  showed only the zones in the YAML, with nothing saying so, and a second
+  desk painted there became part of the first desk's zone.
+  - **Add zone** draws a new zone, drawn dashed on the map. You name it and
+    paint it.
+  - **YAML** gives the zone and its four entities, indented for `zones:`, to
+    add after the existing zones and install. Zones and their entities are
+    built into the firmware, so the sensor can't store a new one.
+  - A new zone stays in the editor until the page reloads or the zone
+    arrives from the sensor. **Save** sends only the changes to the sensor's
+    own zones.
+  - The Zones tab now shows even before there's any zone, and its hint
+    says each zone is one area.
+
 **Fixed**
 
 - **The card finds a renamed device's map actions.** ESPHome names them after

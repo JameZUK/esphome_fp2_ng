@@ -25,6 +25,7 @@
 
 const CARD_VERSION = "2.3.0";
 const GRID = 14; // user grid: 14 x 14 cells of 0.5 m
+const MAX_ZONES = 30; // the radar's limit
 const TRAIL_MS = 12000;
 const TRAIL_POINTS = 40;
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -185,6 +186,32 @@ function cellsToHex(cells, off, orig) {
 
 const cellsToYaml = (cells) => cells.map((r) => r.map((v) => (v ? "X" : ".")).join("")).join("\n");
 
+// A zone added in the map editor, as YAML for the device config: the zone and
+// the four entities the card uses, indented to go under `zones:` after the
+// existing zones (a zone's radar ID is its position in the list). Names are
+// double-quoted (a JSON string is valid YAML); an ID can't start with a digit.
+function zoneYaml(label, cells, sensitivity) {
+  const name = label.trim() || "New Zone";
+  const slug = slugify(name) || "new";
+  const id = /^[a-z_]/.test(slug) ? `${slug}_zone` : `zone_${slug}`;
+  const q = (v) => JSON.stringify(v);
+  return [
+    `- id: ${id}`,
+    `  name: ${q(name)}`,
+    `  presence_sensitivity: ${["low", "medium", "high"][sensitivity - 1] || "medium"}`,
+    "  grid: |-",
+    cellsToYaml(cells).replace(/^/gm, "    "),
+    "  presence:",
+    `    name: ${q(`${name} Presence`)}`,
+    "  motion:",
+    `    name: ${q(`${name} Motion`)}`,
+    "  zone_people_count:",
+    `    name: ${q(`${name} People Count`)}`,
+    "  posture:",
+    `    name: ${q(`${name} Posture`)}`,
+  ].join("\n").replace(/^/gm, "    ");
+}
+
 // Path of unit squares for every set cell, the outline between set and unset
 // cells, and an X in every set cell.
 function cellsPath(cells) {
@@ -290,6 +317,10 @@ class AqaraFP2Card extends HTMLElement {
     this._lastUpdate = 0;
     this._pending = null;
     this._actionLookups = new Map(); // device id -> { pending } or { answered, prefix, at }
+    // Zones added in the map editor. The sensor can't store them (zones and
+    // their entities are built into the firmware), so they stay here until
+    // the page reloads or a zone with the same name arrives from the sensor.
+    this._draftZones = [];
     this._view = "live";
     this._heat = { range: "24h", filter: "all", tod: "all", days: "all", zone: "room", loading: false, error: null, data: null, key: null,
       fetchedAt: 0, lastSeen: null, hover: null, source: null, rows: null, rowsKey: null };
@@ -544,9 +575,12 @@ class AqaraFP2Card extends HTMLElement {
     return hexToCells(this._mapConfig?.[LAYERS[layer].key], this._off);
   }
 
-  _zoneModels() {
+  // withDrafts: also the editor's new zones, after the sensor's (the map and
+  // the zone picker; everything else uses only the sensor's zones).
+  _zoneModels(withDrafts) {
     const r = this._resolve();
     const src = this._mapConfig?.zones || [];
+    const drafts = withDrafts && this._edit ? this._edit.drafts : [];
     return src.map((z, i) => {
       const ents = r.zones[i] || {};
       const presence = this._state(ents.presence);
@@ -566,7 +600,20 @@ class AqaraFP2Card extends HTMLElement {
         posture: posture && !["none", "unknown", "unavailable"].includes(posture.state) ? posture.state : null,
         entities: ents,
       };
-    });
+    }).concat(drafts.map((d, j) => ({
+      index: null,
+      id: null,
+      draft: true,
+      label: d.label.trim() || "New zone",
+      color: ZONE_COLORS[(src.length + j) % ZONE_COLORS.length],
+      cells: d.cells,
+      sensitivity: d.sensitivity,
+      occupied: false,
+      motion: false,
+      people: null,
+      posture: null,
+      entities: {},
+    })));
   }
 
   _mode() {
@@ -728,7 +775,7 @@ class AqaraFP2Card extends HTMLElement {
 
   _renderStatic(force) {
     if (!this._els) return;
-    const zones = this._zoneModels();
+    const zones = this._zoneModels(true);
     const editing = !!this._edit;
     const heat = this._view === "heat" && !editing;
     const sig = JSON.stringify([
@@ -802,7 +849,7 @@ class AqaraFP2Card extends HTMLElement {
     if (this._layers.zones || active === "zones") {
       zones.forEach((z, i) => {
         const sel = editing && active === "zones" && this._edit.zone === i;
-        const cls = heat ? "zone heat-outline" : `zone${z.occupied ? " occupied" : ""}${editing && !sel ? " dimmed" : ""}${sel ? " selected" : ""}`;
+        const cls = heat ? "zone heat-outline" : `zone${z.occupied ? " occupied" : ""}${z.draft ? " draft" : ""}${editing && !sel ? " dimmed" : ""}${sel ? " selected" : ""}`;
         parts.push(sv("g", { class: cls, style: { "--zc": z.color } },
           sv("path", { class: "zone-fill", d: cellsPath(z.cells) }),
           sv("path", { class: "zone-line", d: outlinePath(z.cells) })));
@@ -1515,11 +1562,14 @@ class AqaraFP2Card extends HTMLElement {
       yamlLabel: z.yaml_label ?? "",
       canRename: "yaml_label" in z,
     }));
+    const names = new Set((this._mapConfig.zones || []).flatMap((z) => [z.label, z.yaml_label, z.name]).filter(Boolean).map((v) => v.trim().toLowerCase()));
+    this._draftZones = this._draftZones.filter((d) => !names.has(d.label.trim().toLowerCase()));
     this._edit = {
-      layer: zones.length ? "zones" : "edge",
+      layer: zones.length || this._draftZones.length ? "zones" : "edge",
       zone: 0,
       layers,
       zones,
+      drafts: this._draftZones,
       orig: {
         layers: Object.fromEntries(Object.entries(layers).map(([k, v]) => [k, cloneCells(v)])),
         zones: zones.map((z) => ({ cells: cloneCells(z.cells), sensitivity: z.sensitivity, label: z.label })),
@@ -1555,9 +1605,16 @@ class AqaraFP2Card extends HTMLElement {
     return { layers, zones, count: layers.length + zones.length };
   }
 
+  // The selected zone in the editor: one of the sensor's, or a new one.
+  _editZone() {
+    const e = this._edit;
+    return e.zone < e.zones.length ? e.zones[e.zone] : e.drafts[e.zone - e.zones.length] || null;
+  }
+
+  // The cells being painted, or null on the Zones tab with no zone yet.
   _activeCells() {
     const e = this._edit;
-    return e.layer === "zones" ? e.zones[e.zone].cells : e.layers[e.layer];
+    return e.layer === "zones" ? this._editZone()?.cells || null : e.layers[e.layer];
   }
 
   _renderEditor() {
@@ -1568,18 +1625,20 @@ class AqaraFP2Card extends HTMLElement {
       return;
     }
     el.hidden = false;
-    const zones = this._zoneModels();
+    const zones = this._zoneModels(true);
     const canSave = this._hasService("set_map_config");
     const ch = this._changes();
     const btn = (props, ...kids) => h("button", { class: "btn", ...props }, ...kids);
     const children = [];
 
-    const tabs = [["zones", "Zones"], ["edge", "Excluded"], ["interference", "Interference"], ["exit", "Entrances"]].filter(([k]) => k !== "zones" || zones.length);
+    const tabs = [["zones", "Zones"], ["edge", "Excluded"], ["interference", "Interference"], ["exit", "Entrances"]];
     children.push(h("div", { class: "segs", role: "tablist" },
       ...tabs.map(([k, label]) => h("button", { class: `seg${e.layer === k ? " active" : ""}`, role: "tab", "aria-selected": String(e.layer === k), dataset: { tab: k } }, icon(LAYERS[k].icon), label))));
 
     const hints = {
-      zones: "Drag on the map to paint the selected zone. Start on a painted cell to erase.",
+      zones: zones.length
+        ? "Drag on the map to paint the selected zone. Start on a painted cell to erase. Each zone is one area with its own entities: for another desk or area, use Add zone."
+        : "No zones yet. Use Add zone to draw one.",
       edge: "Cells the radar ignores, such as space outside the room or behind a wall. Leave empty to track everywhere.",
       interference: "Spots with moving objects (fans, curtains, plants) that cause false targets.",
       exit: "Doorways. People leaving through these cells are cleared faster.",
@@ -1588,11 +1647,15 @@ class AqaraFP2Card extends HTMLElement {
 
     if (e.layer === "zones") {
       children.push(h("div", { class: "zone-picker" },
-        ...zones.map((z, i) => h("button", { class: `zone-pick${e.zone === i ? " active" : ""}`, style: { "--zc": z.color }, dataset: { zone: String(i) } },
-          h("span", { class: "zone-dot" }), z.label, h("small", { text: `${countCells(z.cells)} cells` })))));
-      const ez = e.zones[e.zone];
-      if (ez?.canRename) {
-        const input = h("input", { type: "text", maxlength: 31, placeholder: ez.yamlLabel || "Zone name", "aria-label": "Zone name", spellcheck: "false" });
+        ...zones.map((z, i) => h("button", { class: `zone-pick${z.draft ? " draft" : ""}${e.zone === i ? " active" : ""}`, style: { "--zc": z.color }, dataset: { zone: String(i) } },
+          h("span", { class: "zone-dot" }), z.label, h("small", { text: z.draft ? `new, ${countCells(z.cells)} cells` : `${countCells(z.cells)} cells` }))),
+        h("button", { class: "zone-pick add", dataset: { act: "add-zone" }, disabled: zones.length >= MAX_ZONES,
+          title: zones.length >= MAX_ZONES ? `The radar takes at most ${MAX_ZONES} zones` : "Draw a new zone, then add it to the device's YAML" },
+          icon("mdi:plus"), "Add zone")));
+      const ez = this._editZone();
+      const isDraft = e.zone >= e.zones.length;
+      if (ez && (ez.canRename || isDraft)) {
+        const input = h("input", { type: "text", maxlength: 31, placeholder: isDraft ? "Name, e.g. Standing Desk" : ez.yamlLabel || "Zone name", "aria-label": "Zone name", spellcheck: "false" });
         input.value = ez.label;
         // Typing updates the Save button only; the map catches up on change,
         // so the field keeps focus.
@@ -1607,10 +1670,20 @@ class AqaraFP2Card extends HTMLElement {
         });
         children.push(h("div", { class: "row zone-name-row" }, h("span", { class: "row-label", text: "Name" }), input));
       }
-      const sens = ez?.sensitivity || 2;
-      children.push(h("div", { class: "row" }, h("span", { class: "row-label", text: "Sensitivity" }),
-        h("div", { class: "segs small" }, ...[[1, "Low"], [2, "Medium"], [3, "High"]].map(([v, l]) =>
-          h("button", { class: `seg${sens === v ? " active" : ""}`, dataset: { sens: String(v) } }, l)))));
+      if (ez) {
+        const sens = ez.sensitivity || 2;
+        children.push(h("div", { class: "row" }, h("span", { class: "row-label", text: "Sensitivity" }),
+          h("div", { class: "segs small" }, ...[[1, "Low"], [2, "Medium"], [3, "High"]].map(([v, l]) =>
+            h("button", { class: `seg${sens === v ? " active" : ""}`, dataset: { sens: String(v) } }, l)))));
+      }
+      if (isDraft && ez) {
+        children.push(h("div", { class: "note" },
+          h("div", {}, h("b", { text: "New zone. " }),
+            "Zones and their entities are built into the sensor's firmware, so this one can't be saved from here. Paint and name it, then press ",
+            h("b", { text: "YAML" }), " and add the result to the device's YAML under ", h("code", { text: "zones:" }),
+            ", after the existing zones. Install, and it appears here with its own entities."),
+          h("div", { class: "row" }, btn({ dataset: { act: "remove-zone" } }, icon("mdi:delete-outline"), "Remove this new zone"))));
+      }
     }
 
     const calib = {
@@ -1625,7 +1698,7 @@ class AqaraFP2Card extends HTMLElement {
     if (calib && this._state(calibEnt)) children.push(h("div", { class: "hint small", text: `Auto-detect: ${calib[1]} The result is saved on the sensor when it finishes.` }));
 
     if (e.yaml !== null) {
-      const ta = h("textarea", { class: "yaml", readonly: true, rows: 16, "aria-label": "Grid as YAML" });
+      const ta = h("textarea", { class: "yaml", readonly: true, rows: e.yaml.split("\n").length > 16 ? 24 : 16, "aria-label": "YAML" });
       ta.value = e.yaml;
       children.push(ta);
     }
@@ -1670,16 +1743,38 @@ class AqaraFP2Card extends HTMLElement {
       e.zone = Number(b.dataset.zone);
       e.yaml = null;
     } else if (b.dataset.sens) {
-      e.zones[e.zone].sensitivity = Number(b.dataset.sens);
+      const ez = this._editZone();
+      if (ez) ez.sensitivity = Number(b.dataset.sens);
     } else {
       switch (b.dataset.act) {
+        case "add-zone":
+          e.drafts.push({ cells: emptyCells(), sensitivity: 2, label: "" });
+          e.layer = "zones";
+          e.zone = e.zones.length + e.drafts.length - 1;
+          e.yaml = null;
+          break;
+        case "remove-zone":
+          if (e.zone >= e.zones.length) {
+            e.drafts.splice(e.zone - e.zones.length, 1);
+            e.zone = Math.max(0, Math.min(e.zone, e.zones.length + e.drafts.length - 1));
+            e.yaml = null;
+          }
+          break;
         case "clear":
-          this._activeCells().forEach((row) => row.fill(false));
+          this._activeCells()?.forEach((row) => row.fill(false));
           break;
         case "yaml": {
-          const name = e.layer === "zones" ? "grid" : LAYERS[e.layer].yaml;
-          e.yaml = `${name}: |-\n${cellsToYaml(this._activeCells()).replace(/^/gm, "  ")}`;
-          if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(e.yaml).then(() => this._toast("Copied the grid YAML"), () => {});
+          const cells = this._activeCells();
+          if (!cells) break;
+          const draft = e.layer === "zones" && e.zone >= e.zones.length ? this._editZone() : null;
+          if (draft) {
+            e.yaml = zoneYaml(draft.label, draft.cells, draft.sensitivity);
+          } else {
+            const name = e.layer === "zones" ? "grid" : LAYERS[e.layer].yaml;
+            e.yaml = `${name}: |-\n${cellsToYaml(cells).replace(/^/gm, "  ")}`;
+          }
+          if (navigator.clipboard && window.isSecureContext)
+            navigator.clipboard.writeText(e.yaml).then(() => this._toast(draft ? "Copied the new zone's YAML" : "Copied the grid YAML"), () => {});
           break;
         }
         case "calibrate": {
@@ -1725,6 +1820,7 @@ class AqaraFP2Card extends HTMLElement {
       const c = cellAt(ev);
       if (!c || !this._paint || !this._edit) return;
       const cells = this._activeCells();
+      if (!cells) return;
       const [x, y] = c;
       if (cells[y][x] !== this._paint.value) {
         cells[y][x] = this._paint.value;
@@ -1736,9 +1832,10 @@ class AqaraFP2Card extends HTMLElement {
     svg.addEventListener("pointerdown", (ev) => {
       if (!this._edit || this._edit.saving) return;
       const c = cellAt(ev);
-      if (!c) return;
+      const cells = this._activeCells();
+      if (!c || !cells) return;
       ev.preventDefault();
-      this._paint = { value: !this._activeCells()[c[1]][c[0]] };
+      this._paint = { value: !cells[c[1]][c[0]] };
       if (svg.setPointerCapture) svg.setPointerCapture(ev.pointerId);
       paint(ev);
     });
@@ -1924,6 +2021,12 @@ const STYLES = `
     background: var(--card-background-color); cursor: pointer; font-size: 0.85rem; }
   .zone-pick small { color: var(--fp2-text2); }
   .zone-pick.active { border-color: var(--zc); box-shadow: inset 0 0 0 1px var(--zc); }
+  .zone-pick.draft { border-style: dashed; }
+  .zone-pick.add { color: var(--primary-color); border-style: dashed; }
+  .zone-pick.add:disabled { color: var(--fp2-text2); cursor: default; }
+  .zone.draft .zone-line { stroke-dasharray: 0.18 0.12; }
+  .note { display: flex; flex-direction: column; gap: 6px; font-size: 0.85rem; line-height: 1.35; padding: 8px 10px; border-radius: 8px;
+    background: rgba(var(--rgb-primary-color, 3, 169, 244), 0.08); border: 1px solid rgba(var(--rgb-primary-color, 3, 169, 244), 0.25); }
   .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .row-label { font-size: 0.85rem; color: var(--fp2-text2); }
   .spacer { flex: 1; }

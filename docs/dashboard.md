@@ -162,8 +162,20 @@ the recorder keeps (its `keep_days`), and says where the history starts.
 3. On **Zones**, pick the zone, its **Name** and its **Sensitivity** (Low,
    Medium, High). The name is saved on the sensor and shown on every
    dashboard. Clear it to go back to the YAML name; entity names don't change.
-4. Drag on the map to paint. Starting on a painted cell erases.
+4. Drag on the map to paint. Starting on a painted cell erases. Each zone is
+   one area with its own entities: painting a second desk into the same zone
+   makes it part of that zone.
 5. Press **Save** (it shows the number of changes), or **Cancel**.
+
+**Add zone** (on **Zones**) draws a new zone, for example a second desk. Name
+it, paint it and press **YAML**. The card can't save it on the sensor:
+zones and their entities are built into the firmware. Instead it gives the zone
+and its four entities (presence, motion, people count and posture) as YAML,
+indented to go under `zones:` in the device's config. Add it **after** the
+existing zones, since a zone's radar ID is its position in the list, and
+install. The zone then appears in the card with its own entities. Until then it
+stays in the editor, drawn dashed and marked *new*, until the page is
+reloaded. **Remove this new zone** drops it. The radar takes at most 30 zones.
 
 - **Clear** empties the current zone or layer in the editor.
 - **YAML** shows the grid as YAML for your config, and copies it when Home
@@ -178,7 +190,8 @@ the recorder keeps (its `keep_days`), and says where the history starts.
 
 Saved grids replace the YAML ones until that YAML grid changes
 ([details](configuration.md#editing-grids-from-the-card)). How many zones
-there are, and their entities, come from the YAML. Without
+there are, and their entities, come from the YAML (Add zone writes that YAML
+for you). Without
 `set_map_config`, **Save** and **Reset to YAML** are disabled; **YAML** works.
 
 ## Required API actions
