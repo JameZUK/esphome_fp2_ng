@@ -85,6 +85,16 @@ working. The one default that changed is `pause_lux_on_led`.
 - `telnet_port` reserves its sockets with ESPHome (#26), so it can't run the
   device out of them.
 
+**Fixed**
+
+- **Accelerometer I2C errors.** The da218B's I2C watchdog was set to 1 ms
+  (stock's register 0x0F = 0x40), short enough to fire during a 6-byte read.
+  The chip then NACKed (`I2C bus is still busy` in the log, retried since
+  v2.1.1) or stopped mid-read, so the last bytes read as 0xFF. The component
+  now sets the watchdog to 50 ms. On the test unit, retries went from about 2
+  a minute to none in 11 minutes, and 0xFF reads from about 1 in 2,000 to none
+  in 18,000 samples. `i2c_errors` should now stay near 0.
+
 - **`example_config.yaml`** adds the optional entities it lacked: I2C
   Errors, Occupancy Heatmap, Reset Absence, the mounting and grid text
   sensors, a zone grid sensor, and ESPHome's Wi-Fi, uptime and version

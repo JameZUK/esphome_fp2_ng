@@ -143,6 +143,14 @@ read wasn't acknowledged (a NACK), almost always from the accelerometer. On
 the ESP32, ESP-IDF's I2C driver leaves the bus busy after a NACK. It waits out
 the 5 ms transfer timeout, logs this line and resets the bus.
 
+The cause was the accelerometer's own I2C watchdog. Stock sets it to 1 ms
+(register 0x0F = 0x40), and a 6-byte read can stall that long, so the chip
+reset its I2C side mid-read. That gave the NACKs, and also reads whose last
+bytes came back as 0xFF with no error, which showed as spikes and false
+Vibration. Since the release after v2.2.0 the component sets 50 ms (0x60). On
+the test unit that took the retries from about 2 a minute to none. If the
+line still shows up now and then, the rest below applies.
+
 - **Retried:** the component tries the read once more, so the sample is
   normally kept. Retried reads are a debug message, once a minute: `I2C
   transfers retried in the last minute`.
@@ -195,14 +203,6 @@ Open items need a device test before the behaviour changes.
   (open).** The setup form hides configured sensors by the entity ID saved at
   setup, so a renamed one is offered again. Picking it is refused
   (`already_configured`); the history itself follows the entity.
-- **Corrupt accelerometer reads reach `accel_x/y/z` and Vibration (open).**
-  About 1 read in 3,000 comes back with the Y and Z bytes as 0xFF (raw −1)
-  without the I2C driver reporting an error. The da218B stops driving the
-  bus partway through the 6-byte read. `accel_x/y/z` publish the single
-  sample, so it shows as a spike, and it can turn **Vibration** on for about
-  10 s. The raw stream carries it too. Orientation and tilt average 10
-  samples, so they barely move. Stock reads the registers one byte at a
-  time; whether that avoids it is untested.
 - **`fall_overtime` is deprecated:** it never triggers. `fall_overtime_period`
   has no effect: the radar rejects it, and a warning is logged.
 - **Radar temperature updates only at boot in Sleep Monitoring.** FW3 sends

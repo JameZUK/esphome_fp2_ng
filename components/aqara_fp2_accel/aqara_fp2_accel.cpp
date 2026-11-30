@@ -942,7 +942,15 @@ void AqaraFP2Accel::i2c_init_acc() {
     ESP_LOGW(TAG, "Failed to write to register 0x11");
   }
 
-  if (!i2c_write_reg(0x0f, 0x40)) {
+  // 0x0F (DA217 map): bit 6 wdt_en, bit 5 wdt_time (0 = 1 ms, 1 = 50 ms),
+  // bits 3:2 resolution (00 = 14 bit), bits 1:0 range (00 = +/-2 g). Stock
+  // writes 0x40: its I2C watchdog resets the chip's I2C interface if a
+  // transfer stalls for 1 ms. A 6-byte burst read can stall that long while
+  // the ESP32 refills the I2C controller, and the chip then NACKs or stops
+  // driving SDA mid-read (the rest reads 0xFF). 0x60 keeps the watchdog at
+  // 50 ms; on the office FP2 it took the retries from about 2 a minute to 0
+  // and the 0xFF reads from about 1 in 2,000 to none in 18,000.
+  if (!i2c_write_reg(0x0f, 0x60)) {
     ESP_LOGW(TAG, "Failed to write to register 0x0F");
   }
 

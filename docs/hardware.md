@@ -121,7 +121,12 @@ and EN. See [install.md](install.md).
 - I2C address 0x27 at 400 kHz; interrupt on GPIO34.
 - 12-bit ±2 g output (~1024 LSB/g).
 - Stock init (`0x400e8d5c`): writes 0x0E to register 0x11 and 0x40 to
-  register 0x0F.
+  register 0x0F. On MiraMEMS' DA217 register map, 0x0F = 0x40 is 14-bit
+  resolution, ±2 g and the I2C watchdog on at 1 ms; the component writes 0x60
+  (watchdog at 50 ms), because the 1 ms watchdog caused NACKs and corrupt
+  burst reads ([troubleshooting.md](troubleshooting.md#i2c-bus-is-still-busy-in-the-log)).
+  Neither sets the output data rate (0x10 reads 0x0F, an unused code on the
+  DA217 map); the chip delivers new samples at 100 Hz or faster.
 - Gives the orientation (0x0143) and tilt angle (0x0120) the radar asks for;
   values are in [protocol.md](protocol.md#reverse-reads). Per-unit corrections
   are in `fctry`.
