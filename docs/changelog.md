@@ -60,6 +60,9 @@ Compared with upstream it:
 
 **Fixed**
 
+- **The card's heat map listed unused spare zones** ("Zone Slot 1", "Zone
+  Slot 2") in its time-per-zone table, always empty. They are left out now,
+  as on the map, in the zone list and in the "When" menu.
 - **A unit migrated over the air reported no Ambient Light**, and one of its
   LEDs glowed faintly. The stock firmware dims its LEDs with PWM, and the
   migration reaches ESPHome through software restarts, which keep that PWM

@@ -1545,7 +1545,8 @@ class AqaraFP2Card extends HTMLElement {
       wrap.append(h("div", { class: "hint", text: this._heat.loading ? "Loading history…" : "No history loaded yet." }));
       return wrap;
     }
-    const rows = zones.map((z) => ({ label: z.label, color: z.color, per: [0, 0, 0, 0] }));
+    // Unused spare zones get rows too (zone indexes must line up), but aren't shown.
+    const rows = zones.map((z) => ({ label: z.label, color: z.color, unused: z.unused, per: [0, 0, 0, 0] }));
     const outside = { label: "Elsewhere", color: null, per: [0, 0, 0, 0] };
     const total = [0, 0, 0, 0];
     for (let i = 0; i < HEAT_CELLS; i++) {
@@ -1566,7 +1567,7 @@ class AqaraFP2Card extends HTMLElement {
     const sum = (r) => r.per.reduce((a, b) => a + b, 0);
     const table = h("table", { class: "heat-table" },
       h("thead", {}, h("tr", {}, h("th", { text: "Zone" }), h("th", { text: "Time" }), ...cols.map((p) => h("th", { text: p ? HEAT_POSTURE_NAMES[p][0].toUpperCase() + HEAT_POSTURE_NAMES[p].slice(1) : "Unknown" })))),
-      h("tbody", {}, ...[...rows, outside].filter((r) => sum(r) >= 1 || r !== outside).map((r) =>
+      h("tbody", {}, ...[...rows, outside].filter((r) => (r === outside ? sum(r) >= 1 : !r.unused)).map((r) =>
         h("tr", {},
           h("td", {}, r.color ? h("span", { class: "zone-dot", style: { "--zc": r.color } }) : null, r.label),
           h("td", { class: "num strong", text: fmt(sum(r)) }),
