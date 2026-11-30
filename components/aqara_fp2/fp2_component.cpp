@@ -2884,6 +2884,7 @@ void FP2Component::json_get_map_data(JsonObject root) {
     zone_obj["grid"] = grid_to_hex_card_format(zone->grid);
     zone_obj["grid_full"] = grid_to_hex_full_format(zone->grid);
     zone_obj["overridden"] = zone->overridden;
+    if (zone->slot) zone_obj["slot"] = zone->slot;  // a spare zone (zone_slots); unused while empty and unnamed
     // Friendly names of the zone's entities. "name" (the presence entity)
     // is kept for cards older than v2.
     if (!zone->card_name.empty()) zone_obj["name"] = zone->card_name;
@@ -2949,7 +2950,9 @@ void FP2Component::load_map_overrides_() {
     }
   }
   for (FP2Zone *z : zones_) {
-    std::string label_key = "fp2_zone_label_" + std::to_string(z->id);
+    // A slot's saved name and map follow the slot (its entities), not its position.
+    std::string label_key = z->slot ? "fp2_zone_slot_label_" + std::to_string(z->slot)
+                                    : "fp2_zone_label_" + std::to_string(z->id);
     z->label_pref = global_preferences->make_preference<MapZoneLabelPref>(fnv1_hash(label_key.c_str()));
     MapZoneLabelPref saved_label{};
     if (z->label_pref.load(&saved_label) && saved_label.label[0] != '\0') {
@@ -2960,7 +2963,7 @@ void FP2Component::load_map_overrides_() {
     }
   }
   for (FP2Zone *z : zones_) {
-    std::string key = "fp2_map_zone_" + std::to_string(z->id);
+    std::string key = z->slot ? "fp2_zone_slot_map_" + std::to_string(z->slot) : "fp2_map_zone_" + std::to_string(z->id);
     z->map_pref = global_preferences->make_preference<MapZonePref>(fnv1_hash(key.c_str()));
     MapZonePref saved{};
     if (z->map_pref.load(&saved) && saved.yaml_hash != 0) {

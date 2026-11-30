@@ -64,6 +64,7 @@ The full block is in [install.md](install.md#5-write-a-first-config).
 | `left_right_reverse` | bool | `false` | Mirror the map left to right (0x0122 = 1) |
 | `global_zone` | block | — | `presence_sensitivity` (`low`, `medium`, `high`; default `medium`; 0x0111) and the `presence` and `motion` entities |
 | `zones` | list, max 30 | — | Detection zones. See [Zones and grids](#zones-and-grids) |
+| `zone_slots` | 0–30 | 4 | Spare zones for the card's **Add zone**: zones added, named and deleted from the card with no YAML. See [Zones added from the card](#zones-added-from-the-card) |
 | `edge_grid` | grid | empty | Cells the radar ignores |
 | `interference_grid` | grid | empty | Spots with moving objects |
 | `exit_grid` | grid | empty | Entrances. Empty lets the radar learn them |
@@ -262,6 +263,37 @@ A zone's radar ID is its position in the list, from 1. `presence_sensitivity`
 is sent as 0x0151. `name` defaults to the presence entity's name without
 " Presence", then to the `id`, then to "Zone N".
 
+### Zones added from the card
+
+ESPHome creates a device's entities when the firmware is built, so a zone
+added in the card needs one built in advance. `zone_slots` (default 4) adds
+that many spare zones after the YAML zones.
+
+- **Each slot is a zone with no area.** Its presence, motion and people-count
+  entities, plus posture when posture reports are on, start **disabled** in
+  Home Assistant, so unused slots show nowhere.
+- **Add zone** in the card's map editor takes a free slot: name it, paint it
+  and press **Save** ([dashboard.md](dashboard.md#map-editor)).
+  - The sensor stores the area and the name; they survive reboots.
+  - The Aqara FP2 integration enables the slot's entities and names them
+    after the zone ("Standing Desk Presence", with entity IDs to match).
+    Home Assistant reloads the device about 30 s later and the entities
+    start reporting.
+- **Delete zone** frees the slot: its area and name are cleared on the
+  sensor and its entities are disabled again.
+- **Renaming** any zone in the card (YAML zones too) renames its entities
+  in Home Assistant. Entity IDs stay, so automations keep working.
+- **Entity names.** A slot's entities are named "Zone Slot 1 Presence" and
+  so on in the firmware. Home Assistant keeps that name as the entity's
+  original name, which is how the card and the integration find them after
+  any rename.
+- **Saved by slot number.** A slot's saved area and name follow the slot,
+  not its position, so adding a YAML zone later doesn't move them.
+- **Limits.** YAML zones plus slots can be at most 30. Without the Aqara FP2
+  integration the sensor still stores the zone, but you enable and name its
+  entities in Home Assistant yourself. `zone_slots: 0` turns the feature off;
+  **Add zone** then gives YAML to add instead.
+
 ### Grid types
 
 | Grid | Key | SubID | Set cells mean | If unset |
@@ -318,7 +350,8 @@ zone sensitivities on the sensor ([dashboard.md](dashboard.md#map-editor)).
   saved copy at the next boot, so the newest edit wins.
 - **Reset to YAML** in the editor forgets every saved grid.
 - The auto-detect and Clear buttons save their result the same way.
-- The number of zones, their IDs, names and entities always come from YAML.
+- Zones come from the YAML and from `zone_slots`; zones added in the card
+  use the slots ([Zones added from the card](#zones-added-from-the-card)).
 - The editor's **YAML** button shows a grid in YAML form for your config.
 - `get_map_config` keeps the 56-character (14-row) hex fields for the card
   and adds `full_rows: 20`, `full_cols: 16` and 80-character `*_full` hex

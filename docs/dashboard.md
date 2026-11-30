@@ -167,15 +167,20 @@ the recorder keeps (its `keep_days`), and says where the history starts.
    makes it part of that zone.
 5. Press **Save** (it shows the number of changes), or **Cancel**.
 
-**Add zone** (on **Zones**) draws a new zone, for example a second desk. Name
-it, paint it and press **YAML**. The card can't save it on the sensor:
-zones and their entities are built into the firmware. Instead it gives the zone
-and its four entities (presence, motion, people count and posture) as YAML,
-indented to go under `zones:` in the device's config. Add it **after** the
-existing zones, since a zone's radar ID is its position in the list, and
-install. The zone then appears in the card with its own entities. Until then it
-stays in the editor, drawn dashed and marked *new*, until the page is
-reloaded. **Remove this new zone** drops it. The radar takes at most 30 zones.
+**Add zone** (on **Zones**) adds a zone, for example a second desk: name it,
+paint its area and press **Save**. It uses one of the sensor's spare zones
+([`zone_slots`](configuration.md#zones-added-from-the-card), 4 by default).
+- The sensor stores the zone.
+- With the Aqara FP2 integration, its presence, motion and people-count
+  entities appear in Home Assistant under the zone's name within about a
+  minute.
+- **Delete zone** removes a zone added this way and disables its entities.
+- Renaming a zone renames its entities too; their entity IDs stay.
+
+With no spare zone left (or `zone_slots: 0`, or firmware older than this
+feature), **Add zone** draws the zone and **YAML** gives it, with its entities,
+to add under `zones:` after the existing zones and install. The radar takes at
+most 30 zones.
 
 - **Clear** empties the current zone or layer in the editor.
 - **YAML** shows the grid as YAML for your config, and copies it when Home
@@ -190,8 +195,7 @@ reloaded. **Remove this new zone** drops it. The radar takes at most 30 zones.
 
 Saved grids replace the YAML ones until that YAML grid changes
 ([details](configuration.md#editing-grids-from-the-card)). How many zones
-there are, and their entities, come from the YAML (Add zone writes that YAML
-for you). Without
+there are come from the YAML and `zone_slots`. Without
 `set_map_config`, **Save** and **Reset to YAML** are disabled; **YAML** works.
 
 ## Required API actions

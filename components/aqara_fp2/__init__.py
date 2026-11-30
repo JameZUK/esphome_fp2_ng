@@ -71,6 +71,10 @@ CONF_INTERFERENCE_GRID = "interference_grid"
 CONF_EXIT_GRID = "exit_grid"
 CONF_EDGE_GRID = "edge_grid"
 CONF_ZONES = "zones"
+CONF_ZONE_SLOTS = "zone_slots"
+CONF_SLOT = "slot"
+DEFAULT_ZONE_SLOTS = 4
+MAX_ZONES = 30  # zone IDs are 1..N and the radar accepts IDs up to 30 (0x0114)
 CONF_GRID = "grid"
 CONF_SENSITIVITY = "sensitivity"
 
@@ -298,6 +302,8 @@ ZONE_SCHEMA = (
     cv.Schema(
         {
             cv.GenerateID(CONF_ID): cv.declare_id(FP2Zone),
+            # Set by _expand_zone_slots for the spare zones; not for YAML zones.
+            cv.Optional(CONF_SLOT): cv.int_range(min=1, max=MAX_ZONES),
             # Label the Lovelace card shows for this zone (e.g. "Bed").
             # Defaults to the presence entity's name minus " Presence".
             cv.Optional(CONF_NAME): cv.string_strict,
@@ -377,7 +383,56 @@ _REPLACED_BY_DEBUG_PORT = (
 )
 
 
+def _expand_zone_slots(config):
+    """Spare zones the card can name and draw at runtime (zone_slots).
+
+    ESPHome creates a device's entities at build time, so a zone added from
+    the card needs one built in advance. Each slot is a zone with an empty
+    grid, after the YAML zones, whose entities start disabled in Home
+    Assistant; the card fills it in (set_map_config) and the Aqara FP2
+    integration enables and renames its entities.
+    """
+    if not isinstance(config, dict):
+        return config
+    config = dict(config)
+    count = cv.int_range(min=0, max=MAX_ZONES)(config.get(CONF_ZONE_SLOTS, DEFAULT_ZONE_SLOTS))
+    config[CONF_ZONE_SLOTS] = count
+    zones = list(cv.ensure_list(lambda v: v)(config.get(CONF_ZONES) or []))
+    if any(isinstance(z, dict) and CONF_SLOT in z for z in zones):
+        raise cv.Invalid(f"'{CONF_SLOT}' is set by {CONF_ZONE_SLOTS}; remove it from the zone", [CONF_ZONES])
+    if len(zones) + count > MAX_ZONES:
+        raise cv.Invalid(
+            f"{len(zones)} YAML zone(s) plus {CONF_ZONE_SLOTS}: {count} make {len(zones) + count}, more than the "
+            f"radar's {MAX_ZONES}; lower {CONF_ZONE_SLOTS}", [CONF_ZONE_SLOTS])
+    # Posture only if something already turns posture reports on (0x0157),
+    # so the slots don't change what the radar sends.
+    posture = (CONF_OCCUPANCY_HEATMAP in config or CONF_PRIMARY_POSTURE in config
+               or any(isinstance(z, dict) and CONF_POSTURE in z for z in zones))
+    empty = "\n".join(["." * 14] * 14)
+    for k in range(1, count + 1):
+        name = f"Zone Slot {k}"
+
+        def ent(suffix, name=name):
+            return {CONF_NAME: f"{name} {suffix}", "disabled_by_default": True}
+
+        slot = {
+            CONF_SLOT: k,
+            CONF_NAME: name,
+            CONF_GRID: empty,
+            CONF_PRESENCE: ent("Presence"),
+            CONF_MOTION: ent("Motion"),
+            CONF_ZONE_PEOPLE_COUNT: ent("People Count"),
+        }
+        if posture:
+            slot[CONF_POSTURE] = ent("Posture")
+        zones.append(slot)
+    if zones:
+        config[CONF_ZONES] = zones
+    return config
+
+
 CONFIG_SCHEMA = cv.All(
+    _expand_zone_slots,
     cv.Schema(
         {
             cv.GenerateID(): cv.declare_id(FP2Component),
@@ -522,7 +577,9 @@ CONFIG_SCHEMA = cv.All(
 
             cv.Optional(CONF_GLOBAL_ZONE): ZONE_BASE_SCHEMA,
             # Zone IDs are 1..N and the radar accepts IDs up to 30 (0x0114).
-            cv.Optional(CONF_ZONES): cv.All(cv.ensure_list(ZONE_SCHEMA), cv.Length(max=30)),
+            cv.Optional(CONF_ZONES): cv.All(cv.ensure_list(ZONE_SCHEMA), cv.Length(max=MAX_ZONES)),
+            # Spare zones for the card's Add zone (see _expand_zone_slots).
+            cv.Optional(CONF_ZONE_SLOTS, default=DEFAULT_ZONE_SLOTS): cv.int_range(min=0, max=MAX_ZONES),
 
             cv.Optional(CONF_RADAR_SOFTWARE_VERSION): text_sensor_.text_sensor_schema(
                 entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
@@ -755,6 +812,8 @@ async def to_code(config):
             # friendly names (to find them in HA). Pass them at codegen:
             # EntityBase::get_name() differs across ESPHome releases.
             cg.add(var.set_names(*zone_card_names(zone_conf, i)))
+            if CONF_SLOT in zone_conf:
+                cg.add(var.set_slot(zone_conf[CONF_SLOT]))
 
             zones.append(var)
 

@@ -32,20 +32,25 @@ Compared with upstream it:
 
 **Added**
 
-- **Add zone in the card's map editor**
-  ([dashboard.md](dashboard.md#map-editor)). Before this, the Zones tab
-  showed only the zones in the YAML, with nothing saying so, and a second
-  desk painted there became part of the first desk's zone.
-  - **Add zone** draws a new zone, drawn dashed on the map. You name it and
-    paint it.
-  - **YAML** gives the zone and its four entities, indented for `zones:`, to
-    add after the existing zones and install. Zones and their entities are
-    built into the firmware, so the sensor can't store a new one.
-  - A new zone stays in the editor until the page reloads or the zone
-    arrives from the sensor. **Save** sends only the changes to the sensor's
-    own zones.
-  - The Zones tab now shows even before there's any zone, and its hint
-    says each zone is one area.
+- **Add zones from the card** ([dashboard.md](dashboard.md#map-editor),
+  [configuration.md](configuration.md#zones-added-from-the-card)). Before this,
+  the Zones tab showed only the zones in the YAML, with nothing saying so, and
+  a second desk painted there became part of the first desk's zone.
+  - **Add zone** takes one of the sensor's spare zones: name it, paint it,
+    **Save**. The sensor stores it. With the Aqara FP2 integration, its
+    entities are enabled and named after the zone in Home Assistant. No YAML.
+  - **Spare zones:** new `zone_slots` option, 4 by default. Each spare zone
+    is built into the firmware with its entities disabled until used,
+    because ESPHome can't create entities at runtime.
+  - **Delete zone** frees a spare zone and disables its entities again.
+  - **Renaming** a zone in the card renames its entities in Home Assistant;
+    entity IDs stay. Zone entities are found by their YAML names, so a zone
+    still highlights after its entities are renamed.
+  - New integration commands `aqara_fp2/zone_entities` and
+    `aqara_fp2/name_zone` (admin) do the Home Assistant side.
+  - With no spare zone left, **Add zone** draws the zone and gives its YAML.
+  - The Zones tab now shows even with no zones yet, and its hint says each
+    zone is one area.
 
 **Fixed**
 

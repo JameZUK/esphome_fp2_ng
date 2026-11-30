@@ -74,6 +74,8 @@ struct FP2Zone : public Component {
   }
 
   void set_card_name(const std::string &name) { this->card_name = name; }
+  // A spare zone from zone_slots (1..N), filled in from the card; 0 for a YAML zone.
+  void set_slot(uint8_t slot) { this->slot = slot; }
   void set_posture_sensor(text_sensor::TextSensor *sensor) {
     this->posture_sensor = sensor;
   }
@@ -106,6 +108,7 @@ struct FP2Zone : public Component {
   }
 
   uint8_t id;
+  uint8_t slot{0};
   esphome::binary_sensor::BinarySensor *presence_sensor{nullptr};
   esphome::binary_sensor::BinarySensor *motion_sensor{nullptr};
   esphome::binary_sensor::BinarySensor *approach_sensor{nullptr};

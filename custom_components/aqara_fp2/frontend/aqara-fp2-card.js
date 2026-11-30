@@ -317,6 +317,9 @@ class AqaraFP2Card extends HTMLElement {
     this._lastUpdate = 0;
     this._pending = null;
     this._actionLookups = new Map(); // device id -> { pending } or { answered, prefix, at }
+    // The device's entities by the name the YAML gave them, from the Aqara FP2
+    // integration: zone entities stay found after a rename in Home Assistant.
+    this._zoneEntities = new Map(); // device id -> { pending, entities } or { entities, at }
     // Zones added in the map editor. The sensor can't store them (zones and
     // their entities are built into the firmware), so they stay here until
     // the page reloads or a zone with the same name arrives from the sensor.
@@ -413,9 +416,13 @@ class AqaraFP2Card extends HTMLElement {
       roles[role] = cfg.entities?.[role] || find(domain, suffixes) || (legacyBase ? `${domain}.${legacyBase}_${suffixes[0]}` : null);
     }
 
-    // Zone entities: match the friendly names the sensor reports.
+    // Zone entities: the names the sensor reports are the YAML names. The
+    // integration maps them to entity IDs; without it, match friendly names.
+    const yamlNamed = deviceId ? this._zoneEntities.get(deviceId)?.entities : null;
     const byName = (domain, name) => {
       if (!name) return null;
+      const known = yamlNamed?.[name]?.entity_id;
+      if (known && known.startsWith(`${domain}.`)) return known;
       const lname = name.toLowerCase();
       const slug = slugify(name);
       return (
@@ -497,6 +504,31 @@ class AqaraFP2Card extends HTMLElement {
     return true;
   }
 
+  // Asks the integration for the device's entities by YAML name (again when
+  // force is set, after each map fetch and after naming a zone's entities).
+  _lookupZoneEntities(deviceId, force) {
+    if (!deviceId || !this._hass.callWS) return;
+    const known = this._zoneEntities.get(deviceId);
+    if (known && (known.pending || !force)) return;
+    this._zoneEntities.set(deviceId, { pending: true, entities: known?.entities || null });
+    this._hass
+      .callWS({ type: "aqara_fp2/zone_entities", device_id: deviceId })
+      .then(
+        (res) => res?.entities || null,
+        () => known?.entities || null
+      )
+      .then((entities) => {
+        this._zoneEntities.set(deviceId, { entities, at: Date.now() });
+        this._resolved = null;
+        if (this._built) this._update(true);
+      });
+  }
+
+  // A spare zone (zone_slots) is in use once it has cells or its own name.
+  _slotInUse(ez) {
+    return !!ez.adding || countCells(ez.cells) > 0 || (!!ez.label.trim() && ez.label.trim() !== ez.yamlLabel);
+  }
+
   // Drops an answer older than maxAge so the next fetch asks again: the node
   // may have been renamed while the card is open.
   _forgetLookup(deviceId, maxAge) {
@@ -527,6 +559,7 @@ class AqaraFP2Card extends HTMLElement {
       this._mapConfig = res?.response || {};
       this._mapError = null;
       this._resolved = null;
+      this._lookupZoneEntities(r.deviceId, true);
       this._renderStatic(true);
       this._update();
     } catch (e) {
@@ -583,6 +616,10 @@ class AqaraFP2Card extends HTMLElement {
     const drafts = withDrafts && this._edit ? this._edit.drafts : [];
     return src.map((z, i) => {
       const ents = r.zones[i] || {};
+      const ez = this._edit?.zones[i];
+      const zcells = ez ? ez.cells : hexToCells(z.grid, this._off);
+      // An unused spare zone: hidden everywhere until Add zone takes it.
+      const unused = !!z.slot && (ez ? !this._slotInUse(ez) : !countCells(zcells) && !z.label_overridden);
       const presence = this._state(ents.presence);
       const people = this._state(ents.people);
       const posture = this._state(ents.posture);
@@ -590,9 +627,11 @@ class AqaraFP2Card extends HTMLElement {
       return {
         index: z.index ?? i,
         id: z.id,
-        label: (this._edit && this._edit.zones[i]?.label.trim()) || z.label || (z.name || "").replace(/ (Presence|Occupancy)$/i, "") || `Zone ${i + 1}`,
+        label: (ez?.adding && (ez.label.trim() || "New zone")) || (ez && ez.label.trim()) || z.label || (z.name || "").replace(/ (Presence|Occupancy)$/i, "") || `Zone ${i + 1}`,
         color: ZONE_COLORS[i % ZONE_COLORS.length],
-        cells: this._edit ? this._edit.zones[i].cells : hexToCells(z.grid, this._off),
+        slot: z.slot || 0,
+        unused,
+        cells: zcells,
         sensitivity: this._edit ? this._edit.zones[i].sensitivity : z.sensitivity || 2,
         occupied: presence?.state === "on",
         motion: motion?.state === "on",
@@ -848,6 +887,7 @@ class AqaraFP2Card extends HTMLElement {
     }
     if (this._layers.zones || active === "zones") {
       zones.forEach((z, i) => {
+        if (z.unused) return;
         const sel = editing && active === "zones" && this._edit.zone === i;
         const cls = heat ? "zone heat-outline" : `zone${z.occupied ? " occupied" : ""}${z.draft ? " draft" : ""}${editing && !sel ? " dimmed" : ""}${sel ? " selected" : ""}`;
         parts.push(sv("g", { class: cls, style: { "--zc": z.color } },
@@ -1105,8 +1145,8 @@ class AqaraFP2Card extends HTMLElement {
         stat(st("sleep_state"), "mdi:sleep", "Sleep"),
         stat(st("heart_rate"), "mdi:heart-pulse", "Heart rate", "bpm"),
         stat(st("respiration"), "mdi:lungs", "Breathing", "/min")));
-    } else if (this._config.show_zone_list !== false && zones.length) {
-      panel.push(h("div", { class: "zones" }, ...zones.map((z) => {
+    } else if (this._config.show_zone_list !== false && zones.some((z) => !z.unused)) {
+      panel.push(h("div", { class: "zones" }, ...zones.filter((z) => !z.unused).map((z) => {
         const ent = z.entities.presence || z.entities.people;
         const detail = [];
         if (z.people) detail.push(`${z.people} ${z.people === 1 ? "person" : "people"}`);
@@ -1479,7 +1519,7 @@ class AqaraFP2Card extends HTMLElement {
     svg.addEventListener("pointerleave", () => (tip.hidden = true));
 
     const zoneSel = h("select", { class: "sel", dataset: { heat: "zone" }, "aria-label": "Area" },
-      h("option", { value: "room", text: "Whole room" }), ...zones.map((z, i) => h("option", { value: String(i), text: z.label })));
+      h("option", { value: "room", text: "Whole room" }), ...zones.map((z, i) => (z.unused ? null : h("option", { value: String(i), text: z.label }))).filter(Boolean));
     zoneSel.value = this._heat.zone;
     const chart = h("div", { class: "when-chart" }, svg, tip);
     return h("div", { class: "when" },
@@ -1561,18 +1601,22 @@ class AqaraFP2Card extends HTMLElement {
       label: z.label || "",
       yamlLabel: z.yaml_label ?? "",
       canRename: "yaml_label" in z,
+      slot: z.slot || 0,
+      names: Object.values(z.entities || {}).filter(Boolean), // YAML names of its entities
+      adding: false,
     }));
     const names = new Set((this._mapConfig.zones || []).flatMap((z) => [z.label, z.yaml_label, z.name]).filter(Boolean).map((v) => v.trim().toLowerCase()));
     this._draftZones = this._draftZones.filter((d) => !names.has(d.label.trim().toLowerCase()));
+    const firstInUse = zones.findIndex((z) => !z.slot || this._slotInUse(z));
     this._edit = {
       layer: zones.length || this._draftZones.length ? "zones" : "edge",
-      zone: 0,
+      zone: firstInUse,
       layers,
       zones,
       drafts: this._draftZones,
       orig: {
         layers: Object.fromEntries(Object.entries(layers).map(([k, v]) => [k, cloneCells(v)])),
-        zones: zones.map((z) => ({ cells: cloneCells(z.cells), sensitivity: z.sensitivity, label: z.label })),
+        zones: zones.map((z) => ({ cells: cloneCells(z.cells), sensitivity: z.sensitivity, label: z.label, inUse: !z.slot || this._slotInUse(z) })),
       },
       rev: 0,
       saving: false,
@@ -1636,7 +1680,7 @@ class AqaraFP2Card extends HTMLElement {
       ...tabs.map(([k, label]) => h("button", { class: `seg${e.layer === k ? " active" : ""}`, role: "tab", "aria-selected": String(e.layer === k), dataset: { tab: k } }, icon(LAYERS[k].icon), label))));
 
     const hints = {
-      zones: zones.length
+      zones: zones.some((z) => !z.unused)
         ? "Drag on the map to paint the selected zone. Start on a painted cell to erase. Each zone is one area with its own entities: for another desk or area, use Add zone."
         : "No zones yet. Use Add zone to draw one.",
       edge: "Cells the radar ignores, such as space outside the room or behind a wall. Leave empty to track everywhere.",
@@ -1646,16 +1690,18 @@ class AqaraFP2Card extends HTMLElement {
     children.push(h("div", { class: "hint", text: hints[e.layer] }));
 
     if (e.layer === "zones") {
+      const freeSlot = e.zones.findIndex((z) => z.slot && !this._slotInUse(z));
+      const full = freeSlot < 0 && zones.length >= MAX_ZONES;
       children.push(h("div", { class: "zone-picker" },
-        ...zones.map((z, i) => h("button", { class: `zone-pick${z.draft ? " draft" : ""}${e.zone === i ? " active" : ""}`, style: { "--zc": z.color }, dataset: { zone: String(i) } },
-          h("span", { class: "zone-dot" }), z.label, h("small", { text: z.draft ? `new, ${countCells(z.cells)} cells` : `${countCells(z.cells)} cells` }))),
-        h("button", { class: "zone-pick add", dataset: { act: "add-zone" }, disabled: zones.length >= MAX_ZONES,
-          title: zones.length >= MAX_ZONES ? `The radar takes at most ${MAX_ZONES} zones` : "Draw a new zone, then add it to the device's YAML" },
+        ...zones.map((z, i) => (z.unused ? null : h("button", { class: `zone-pick${z.draft ? " draft" : ""}${e.zone === i ? " active" : ""}`, style: { "--zc": z.color }, dataset: { zone: String(i) } },
+          h("span", { class: "zone-dot" }), z.label, h("small", { text: z.draft || e.zones[i]?.adding ? `new, ${countCells(z.cells)} cells` : `${countCells(z.cells)} cells` })))).filter(Boolean),
+        h("button", { class: "zone-pick add", dataset: { act: "add-zone" }, disabled: full,
+          title: full ? `The radar takes at most ${MAX_ZONES} zones` : "Draw and name a new zone" },
           icon("mdi:plus"), "Add zone")));
       const ez = this._editZone();
       const isDraft = e.zone >= e.zones.length;
       if (ez && (ez.canRename || isDraft)) {
-        const input = h("input", { type: "text", maxlength: 31, placeholder: isDraft ? "Name, e.g. Standing Desk" : ez.yamlLabel || "Zone name", "aria-label": "Zone name", spellcheck: "false" });
+        const input = h("input", { type: "text", maxlength: 31, placeholder: isDraft || ez.adding ? "Name, e.g. Standing Desk" : ez.yamlLabel || "Zone name", "aria-label": "Zone name", spellcheck: "false" });
         input.value = ez.label;
         // Typing updates the Save button only; the map catches up on change,
         // so the field keeps focus.
@@ -1676,10 +1722,19 @@ class AqaraFP2Card extends HTMLElement {
           h("div", { class: "segs small" }, ...[[1, "Low"], [2, "Medium"], [3, "High"]].map(([v, l]) =>
             h("button", { class: `seg${sens === v ? " active" : ""}`, dataset: { sens: String(v) } }, l)))));
       }
+      if (ez && ez.adding) {
+        children.push(h("div", { class: "note" },
+          h("div", {}, h("b", { text: "New zone. " }), "Name it and paint its area, then press ", h("b", { text: "Save" }),
+            ". It is stored on the sensor, and its presence, motion and people-count entities are added to Home Assistant under that name."),
+          h("div", { class: "row" }, btn({ dataset: { act: "cancel-add" } }, icon("mdi:close"), "Don't add this zone"))));
+      } else if (ez && !isDraft && ez.slot) {
+        children.push(h("div", { class: "row" }, btn({ dataset: { act: "delete-zone" }, title: "Remove this zone from the sensor; its entities are disabled in Home Assistant" },
+          icon("mdi:delete-outline"), "Delete zone")));
+      }
       if (isDraft && ez) {
         children.push(h("div", { class: "note" },
           h("div", {}, h("b", { text: "New zone. " }),
-            "Zones and their entities are built into the sensor's firmware, so this one can't be saved from here. Paint and name it, then press ",
+            "This sensor has no spare zone left (zone_slots in its YAML), so this one can't be saved from here. Paint and name it, then press ",
             h("b", { text: "YAML" }), " and add the result to the device's YAML under ", h("code", { text: "zones:" }),
             ", after the existing zones. Install, and it appears here with its own entities."),
           h("div", { class: "row" }, btn({ dataset: { act: "remove-zone" } }, icon("mdi:delete-outline"), "Remove this new zone"))));
@@ -1747,12 +1802,35 @@ class AqaraFP2Card extends HTMLElement {
       if (ez) ez.sensitivity = Number(b.dataset.sens);
     } else {
       switch (b.dataset.act) {
-        case "add-zone":
-          e.drafts.push({ cells: emptyCells(), sensitivity: 2, label: "" });
+        case "add-zone": {
+          // A spare zone if there is one; otherwise a YAML draft.
+          const free = e.zones.findIndex((z) => z.slot && !this._slotInUse(z));
+          if (free >= 0) {
+            Object.assign(e.zones[free], { adding: true, label: "", cells: emptyCells() });
+            e.zone = free;
+          } else {
+            e.drafts.push({ cells: emptyCells(), sensitivity: 2, label: "" });
+            e.zone = e.zones.length + e.drafts.length - 1;
+          }
           e.layer = "zones";
-          e.zone = e.zones.length + e.drafts.length - 1;
+          e.yaml = null;
+          e.error = null;
+          break;
+        }
+        case "cancel-add":
+        case "delete-zone": {
+          const ez = this._editZone();
+          if (!ez || !ez.slot) break;
+          // Empty and unnamed: the slot is free again. A cancelled add goes back
+          // to how it was (no change to save); a deletion is saved with Save.
+          const oz = e.orig.zones[e.zone];
+          if (b.dataset.act === "cancel-add") Object.assign(ez, { adding: false, label: oz.label, cells: cloneCells(oz.cells) });
+          else Object.assign(ez, { adding: false, label: "", cells: emptyCells() });
+          const first = e.zones.findIndex((z) => !z.slot || this._slotInUse(z));
+          e.zone = first >= 0 ? first : 0;
           e.yaml = null;
           break;
+        }
         case "remove-zone":
           if (e.zone >= e.zones.length) {
             e.drafts.splice(e.zone - e.zones.length, 1);
@@ -1849,6 +1927,45 @@ class AqaraFP2Card extends HTMLElement {
     svg.addEventListener("pointercancel", end);
   }
 
+  // What the saved edit means for each zone's Home Assistant entities: a spare
+  // zone taken (name, enable, entity IDs after the name), freed (names back,
+  // disabled), or any zone renamed (names only: entity IDs stay, so
+  // automations keep working).
+  _zoneNaming(e) {
+    const out = [];
+    for (const i of this._changes().zones) {
+      const ez = e.zones[i], oz = e.orig.zones[i];
+      const base = { yamlLabel: ez.yamlLabel, names: ez.names };
+      const inUse = !ez.slot || this._slotInUse(ez);
+      if (ez.slot && !oz.inUse && inUse) out.push({ ...base, label: ez.label.trim(), enabled: true, renameIds: true });
+      else if (ez.slot && oz.inUse && !inUse) out.push({ ...base, label: null, enabled: false });
+      else if (inUse && ez.label.trim() !== oz.label) out.push({ ...base, label: ez.label.trim() || null });
+    }
+    return out.filter((n) => n.names.length);
+  }
+
+  async _nameZones(deviceId, naming) {
+    if (!deviceId || !this._hass.callWS) return;
+    let failed = null;
+    for (const n of naming) {
+      try {
+        await this._hass.callWS({
+          type: "aqara_fp2/name_zone", device_id: deviceId, yaml_label: n.yamlLabel, names: n.names, label: n.label,
+          ...(n.enabled === undefined ? {} : { enabled: n.enabled }), rename_entity_ids: !!n.renameIds,
+        });
+      } catch (err) {
+        failed = err;
+      }
+    }
+    this._lookupZoneEntities(deviceId, true);
+    if (failed?.code === "unknown_command")
+      this._toast("Saved on the sensor. To name and enable the zone's entities automatically, install the Aqara FP2 integration; or do it in Home Assistant.");
+    else if (failed?.code === "unauthorized") this._toast("Saved on the sensor. Naming its entities in Home Assistant needs an administrator.");
+    else if (failed) this._toast(`Saved on the sensor, but its entities weren't renamed: ${failed.message || failed}`);
+    else if (naming.some((n) => n.enabled === true)) this._toast("Zone added. Its entities appear in Home Assistant within a minute.");
+    else if (naming.some((n) => n.enabled === false)) this._toast("Zone deleted. Its entities are disabled in Home Assistant.");
+  }
+
   async _save(reset) {
     const e = this._edit;
     const r = this._resolve();
@@ -1870,6 +1987,12 @@ class AqaraFP2Card extends HTMLElement {
           if (ez.label.trim() !== oz.label) out.label = ez.label.trim();
           return out;
         });
+      const unfinished = e.zones.find((z) => z.adding && (!z.label.trim() || !countCells(z.cells)));
+      if (unfinished) {
+        e.error = "Name the new zone and paint its area, or press Don't add this zone.";
+        this._renderEditor();
+        return;
+      }
       const long = (payload.zones || []).find((z) => z.label && new TextEncoder().encode(z.label).length > 31);
       if (long) {
         e.error = `"${long.label}" is too long: zone names can be at most 31 bytes.`;
@@ -1885,12 +2008,14 @@ class AqaraFP2Card extends HTMLElement {
       const res = await this._hass.callService("esphome", `${r.servicePrefix}_set_map_config`, { config: JSON.stringify(payload) }, undefined, false, true);
       const out = res?.response || {};
       if (!out.success) throw new Error(out.error || "the sensor didn't accept the map");
+      const naming = reset ? [] : this._zoneNaming(e);
       this._mapConfig = out.map || null;
       this._resolved = null;
       this._edit = null;
       this._els.editor.hidden = true;
       this._panelSig = null;
       this._toast(reset ? "Map reset to the YAML grids" : "Map saved to the sensor");
+      if (naming.length) this._nameZones(r.deviceId, naming);
       if (!this._mapConfig) this._fetchMap();
       this._renderStatic(true);
       this._renderPanels();
