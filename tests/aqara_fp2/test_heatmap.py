@@ -374,3 +374,47 @@ async def test_card_is_served(hass: HomeAssistant, hass_client_no_auth, stub_hea
     resp = await client.get(url)
     assert resp.status == 200 and "aqara-fp2-card" in await resp.text()
 
+
+
+# ---------- repeats from reconnects and restarts ----------
+
+
+async def test_reconnect_repeat_not_counted(hass: HomeAssistant, fp2_entity, freezer) -> None:
+    """An ESPHome reconnect (or the reload after a zone's entities are enabled)
+    sends the current summary again with a new last_updated: counted once."""
+    freezer.move_to("2026-11-10 12:00:00+00:00")
+    entry = heat_entry(fp2_entity)
+    archive = await setup_entry(hass, entry)
+    a = summary(5, [(10, 2, 60)])
+    assert await archive.async_add_state(State(HEAT, a, last_updated=dt_util.parse_datetime("2026-11-10T12:01:00+00:00")))
+    assert not await archive.async_add_state(State(HEAT, "unavailable", last_updated=dt_util.parse_datetime("2026-11-10T12:01:30+00:00")))
+    assert not await archive.async_add_state(State(HEAT, a, last_updated=dt_util.parse_datetime("2026-11-10T12:01:40+00:00")))
+    assert await archive.async_add_state(State(HEAT, summary(6, [(10, 2, 60)]), last_updated=dt_util.parse_datetime("2026-11-10T12:02:00+00:00")))
+    assert (await archive.async_query(None, None, None, None, None))["cells"] == [[10, 2, 120]]
+
+    # A restart (here a reload) keeps the last summary, so its repeat isn't counted either.
+    await archive.async_save_now()
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    archive = entry.runtime_data
+    assert not await archive.async_add_state(
+        State(HEAT, summary(6, [(10, 2, 60)]), last_updated=dt_util.parse_datetime("2026-11-10T12:05:00+00:00")))
+    assert (await archive.async_query(None, None, None, None, None))["cells"] == [[10, 2, 120]]
+
+
+async def test_long_backfill_keeps_every_month(hass: HomeAssistant, fp2_entity, freezer) -> None:
+    """More months than the cache holds: none are evicted before they are saved,
+    and a reconnect's repeat in the recorder is counted once."""
+    freezer.move_to("2026-11-10 12:00:00+00:00")
+    history = []
+    for i, month in enumerate((3, 5, 7, 9)):
+        when = datetime(2026, month, 2, 9, 1, tzinfo=UTC)
+        history.append(State(HEAT, summary(i, [(i + 1, 2, 60)]), last_updated=when))
+    history.insert(1, State(HEAT, history[0].state, last_updated=datetime(2026, 3, 2, 9, 1, 30, tzinfo=UTC)))
+    with patch("custom_components.aqara_fp2.heatmap.MONTH_CACHE", 2):
+        archive = await setup_entry(hass, heat_entry(fp2_entity), history=history)
+        cells = (await archive.async_query(None, None, None, None, None))["cells"]
+    assert cells == [[1, 2, 60], [2, 2, 60], [3, 2, 60], [4, 2, 60]]
+    for month in ("2026-03", "2026-05", "2026-07", "2026-09"):
+        saved = await archive._month_store(month).async_load()
+        assert saved and saved["hours"], month
