@@ -1104,7 +1104,7 @@ protected:
   uint32_t post_ota_reset_deadline_{0};    // after a good OTA: reset only if no heartbeat by then
   // Per-radar-boot init bookkeeping (reset whenever the radar restarts).
   bool reinit_done_{false};                // the 45 s re-init has run for this boot
-  bool first_temp_seen_{false};            // first 0x0128 of this boot (radar fully up)
+  uint8_t heartbeats_this_boot_{0};        // heartbeats since the radar restarted (init waits for 2)
   uint32_t first_heartbeat_millis_{0};     // first heartbeat of this boot
   bool awaiting_mode_restart_{false};      // WORK_MODE queued; ignore old-firmware heartbeats
   bool boot_states_published_{false};      // "no occupancy" states published for this boot

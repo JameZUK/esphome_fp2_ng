@@ -536,7 +536,7 @@ bool FP2Component::set_operating_mode(const std::string &mode) {
   // ACKed, heartbeats still come from the old firmware; don't init against it.
   awaiting_mode_restart_ = true;
   reinit_done_ = false;
-  first_temp_seen_ = false;
+  heartbeats_this_boot_ = 0;
   first_heartbeat_millis_ = 0;
 
   // For Fall + Positioning, location reporting is enabled during init.
@@ -808,9 +808,10 @@ void FP2Component::check_sleep_quiet_timeout_() {
 }
 
 void FP2Component::check_initialization_() {
-  // Send init on first heartbeat, then re-send 45 seconds later
-  // (radar ACKs commands during boot but doesn't apply them). Both are per
-  // RADAR boot: reset_protocol_state_() and mode changes re-arm them.
+  // Send init once the radar's frame loop runs (its second heartbeat since it
+  // restarted, see the heartbeat handler), then again 45 s after its first
+  // heartbeat. Both are per RADAR boot: reset_protocol_state_() and mode
+  // changes re-arm them.
   if (awaiting_mode_restart_) {
     return;  // WORK_MODE not acknowledged yet: heartbeats are from the old firmware
   }
@@ -821,17 +822,14 @@ void FP2Component::check_initialization_() {
     publish_radar_state_("Re-init");
     reinit_done_ = true;
     init_done_ = false;
-    diag_acks = 0;
-    diag_drops = 0;
-    diag_init_at = 0;
     // Fall through to init code below
   }
 
   if (init_done_)
     return;
 
-  if (last_heartbeat_millis_ == 0)
-    return;
+  if (heartbeats_this_boot_ < 2)
+    return;  // the radar is still booting
 
   // Full init runs in every mode. FW3 (sleep/vitals) needs the same set of
   // attributes FW1/FW2 need: grids, presence/motion enable, LOCATION_REPORT_ENABLE
@@ -840,6 +838,8 @@ void FP2Component::check_initialization_() {
   // FW3 to locate the bed region. Without these FW3 boots with empty config
   // and DSS never locks onto a target, so vitals frames never emit.
 
+  diag_acks = 0;
+  diag_drops = 0;
   diag_init_at = millis();
   diag_init_used_ready = reinit_done_;
   ESP_LOGI(TAG, "Init firing: uptime=%" PRIu32 " reinit=%d heartbeat=%" PRIu32 "",
@@ -1093,9 +1093,9 @@ void FP2Component::check_initialization_() {
     // suppress the global/sleep OFF publishes so the 45 s re-init doesn't
     // flatten the state we just asserted. Other sensors (zones, motion,
     // people count, fall) still reset normally.
-    // Only on the FIRST init of a radar boot. Re-inits (45 s, first
-    // temperature) happen while the room may be occupied; publishing
-    // "empty" then would flap presence off for a few seconds.
+    // Only on the FIRST init of a radar boot. The 45 s re-init happens while
+    // the room may be occupied; publishing "empty" then would flap presence
+    // off for a few seconds.
     if (!boot_states_published_) {
       boot_states_published_ = true;
       const bool have_fresh_vitals =
@@ -1477,7 +1477,7 @@ void FP2Component::handle_ack_(AttrId attr_id, const std::vector<uint8_t> &paylo
       awaiting_mode_restart_ = false;
       last_heartbeat_millis_ = 0;
       first_heartbeat_millis_ = 0;
-      first_temp_seen_ = false;   // a 0x0128 from the old firmware mustn't use this up
+      heartbeats_this_boot_ = 0;  // heartbeats from the old firmware don't count
       reinit_done_ = false;
       boot_states_published_ = false;
       init_done_ = false;
@@ -1513,8 +1513,20 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
   // Process specific report types
   switch (attr_id) {
     case AttrId::RADAR_SW_VERSION:  // Heartbeat
-      if (last_heartbeat_millis_ == 0) {
-        ESP_LOGI(TAG, "First heartbeat at uptime=%u ms", (unsigned) millis());
+      // After a restart the radar sends one heartbeat from its boot code,
+      // about 0.3 s after reset, before its init task has finished (FW1
+      // 0x3a4e). From then on heartbeats come only from its per-frame
+      // function (every 8 frames in FW1, 10 in FW2, 15 in FW3), so the second
+      // one means the frame loop runs and init can go out. Writes sent
+      // straight after the boot heartbeat ran into a second or so in which
+      // the radar ignored every frame (2026-11-30).
+      if (heartbeats_this_boot_ < 255) {
+        heartbeats_this_boot_++;
+      }
+      if (heartbeats_this_boot_ == 1) {
+        ESP_LOGI(TAG, "First heartbeat at uptime=%u ms: radar booting", (unsigned) millis());
+      } else if (heartbeats_this_boot_ == 2) {
+        ESP_LOGI(TAG, "Radar frame loop running at uptime=%u ms", (unsigned) millis());
       }
       if (first_heartbeat_millis_ == 0) {
         first_heartbeat_millis_ = millis();
@@ -2151,23 +2163,9 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
       handle_location_tracking_report_(payload);
       break;
 
-    case AttrId::TEMPERATURE: {
-      // Temperature reports only arrive after radar finishes booting (~38s).
-      // If init already fired during boot (commands ACKed but not applied),
-      // re-run init now that the radar is truly ready.
-      if (!first_temp_seen_) {
-        first_temp_seen_ = true;
-        radar_ready_ = true;
-        ESP_LOGI(TAG, "First temperature at uptime=%" PRIu32 " — radar boot complete", millis());
-        if (init_done_) {
-          ESP_LOGI(TAG, "Re-init: resending config commands to fully-booted radar");
-          init_done_ = false;
-          diag_acks = 0;
-          diag_drops = 0;
-          diag_init_at = 0;
-        }
-      }
-    }
+    case AttrId::TEMPERATURE:
+      // No init trigger here: only FW1 reports 0x0128 early (frame 8). FW2
+      // reports it every 300 frames and FW3 only answers READs of it.
       handle_temperature_report_(payload);
       break;
 
@@ -4198,7 +4196,7 @@ void FP2Component::pulse_radar_reset_() {
 }
 
 // Forget everything the ESP believes about the radar's state, so init runs
-// again on the radar's next heartbeat.
+// again once the restarted radar is running (check_initialization_()).
 void FP2Component::reset_protocol_state_() {
   init_done_ = false;
   radar_ready_ = false;
@@ -4207,7 +4205,7 @@ void FP2Component::reset_protocol_state_() {
   command_queue_.clear();
   waiting_for_ack_attr_id_ = AttrId::INVALID;
   reinit_done_ = false;
-  first_temp_seen_ = false;
+  heartbeats_this_boot_ = 0;
   first_heartbeat_millis_ = 0;
   awaiting_mode_restart_ = false;
   boot_states_published_ = false;

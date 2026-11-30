@@ -471,10 +471,11 @@ mode except Fall Detection, whatever **Report Targets** says.
 
 ## Radar init and watchdog
 
-- **Init.** The radar acknowledges commands while it boots (about 38 s) but
-  doesn't apply them. The component sends its settings at the first
-  heartbeat, again 45 s later, and again at the first temperature report. It
-  publishes "no occupancy" states only once per radar boot.
+- **Init.** The radar's first heartbeat after a reset comes from its boot
+  code, before it is ready. The component sends its settings at the next
+  heartbeat, once the radar is running (about 3 s after a reset), and again
+  45 s later. It publishes "no occupancy" states only once per radar boot
+  ([protocol.md](protocol.md#component)).
 - **After flashing,** target tracking starts at once, but presence reports
   can take a few minutes.
 - **Watchdog.** If no radar frame arrives for 60 s, the component resets the

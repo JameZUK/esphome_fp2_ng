@@ -529,10 +529,31 @@ for it. The component doesn't send it.
 - **Boot** (FW1 `0xa500`): the radar loads its RX phase calibration, pushes
   sensitivity to the DSS, sends the two reverse reads (0x0120, 0x0143) and
   starts reporting. It needs nothing else from the ESP.
+- **Boot timeline** (FW1 build 100, one unit, 11 resets on 2026-11-30; times
+  from NRESET release):
+  - about 0.3 s: one 0x0102 heartbeat, then a 0x0116 work-mode REPORT
+    (seen in the debug log), from the boot code (`0x3a4e`, `0x3a54`), while
+    the init task is still running;
+  - about 1.45 s: the reverse reads 0x0120 and 0x0143, the end of the init
+    task;
+  - about 2.8 s: frame 8, the first heartbeat from the per-frame function
+    (`0x7fa8`), with 0x0128 and another 0x0143 read. Heartbeats then come
+    every 8 frames.
+- **Unresponsive second** (OBSERVED, cause unknown): in 3 of 5 resets where
+  the ESP had written during the boot (from the 0.3 s heartbeat), the radar
+  dropped every frame for about 1.05 s, once straight after the reverse reads
+  and twice about 60 ms after frame 8. The frames were lost, not delayed: three
+  sends of a WRITE got one ACK. With no writes before frame 8, 5 resets showed
+  no such gap, nor did any burst sent while the radar was running.
 - **Persistence:** each config handler compares the new value with the stored
   one and saves only on a change, 30 frames later. The whole 3000-byte block
   goes to QSPI 0x31000 (`0x21310`); grids have their own save flags. Re-sending
   identical values writes no flash. 0x0112 is saved with the block.
+  - The zone block (0x500 bytes at 0x32000, `0x20960`) is saved 31 frames
+    after the last change (about 4.65 s in FW1), and the other grid blocks a
+    frame apart after that. A reset during a save leaves a bad CRC: the next
+    boot reports `app flash Area check fail` on 0x0201 (seen once, a reset
+    4.65 s after a zone change). The component's init sends the zones again.
 - **Frame period:** FW3 70 ms (CONFIRMED); FW1 150 ms (LIKELY).
 
 ### Stock ESP32 (CONFIRMED)
@@ -549,8 +570,12 @@ for it. The component doesn't send it.
 ### Component
 
 1. Hold NRESET low for 500 ms, release it, wait 1 s and flush the UART.
-2. Wait for the first 0x0102. After a mode change, first wait for the ACK of
-   the WORK_MODE WRITE: until then heartbeats come from the old image.
+2. Wait for the radar's second 0x0102 since it restarted. The first comes
+   from its boot code, later ones from its per-frame function, so the second
+   means the radar is running (FW1 frame 8, about 2.8 s after a reset). After
+   a mode change, first wait for the ACK of the WORK_MODE WRITE: until then
+   heartbeats come from the old image. At ESP boot the flush in step 1 drops
+   the boot heartbeat, so init waits for the second per-frame one.
 3. Send the init burst, one WRITE at a time:
    1. Settings: 0x0105, 0x0122, 0x0111, 0x0106, 0x0123,
       0x0158, 0x0162, 0x0163, 0x0157, 0x0112, 0x0170, 0x0172, 0x0173, then
@@ -561,8 +586,11 @@ for it. The component doesn't send it.
    3. Per zone 0x0114 and 0x0151, then 0x0202, then 0x0153 per zone.
    4. READs of 0x0102, 0x0116, 0x0128 and 0x0101.
 4. Publish "no occupancy" states, on the first init of each radar boot only.
-5. Send the whole burst again on the first 0x0128 of each radar boot and 45 s
-   after its first heartbeat. Both re-arm on every radar reset or mode change.
+5. Send the whole burst again 45 s after the radar's first heartbeat. This
+   re-arms on every radar reset or mode change. A third burst, on the first
+   0x0128 of each boot, was dropped on 2026-11-30: only FW1 reports 0x0128
+   early (frame 8); FW2 reports it every 300 frames and FW3 only answers READs
+   of it.
 
 Stock does send a startup burst, so whether FW3 needs the `emulate_stock` skip
 is OPEN. The component never sends READs of 0x0112 or 0x0156 (the READ

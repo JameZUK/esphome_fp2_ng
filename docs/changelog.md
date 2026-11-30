@@ -60,6 +60,18 @@ Compared with upstream it:
 
 **Fixed**
 
+- **Init waits until the radar is running.** After a radar reset the
+  component sent its settings on the first heartbeat, which the radar sends
+  from its boot code about 0.3 s in, and again on the first temperature report.
+  - In 3 of 5 resets the radar then ignored every frame for about a second,
+    and WRITEs needed retries (`### TIMEOUT RETRY`).
+  - The settings now go out on the second heartbeat, the first from the
+    radar's running frame loop (about 3 s after a reset), and again 45 s later
+    as before. 5 resets in a row needed no retries
+    ([protocol.md](protocol.md#startup)).
+  - The burst on the first temperature report is gone. Only Zone Detection's
+    radar image sends that report early; Fall Detection's sends it every 300
+    frames and Sleep Monitoring's never sends it on its own.
 - **The card finds a renamed device's map actions.** ESPHome names them after
   the node name, which the card used to guess from the device name. After a
   rename that guess found nothing and the card showed the `get_map_config`
