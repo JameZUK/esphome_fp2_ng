@@ -159,8 +159,10 @@ All CONFIRMED:
   samples to discard, and when the LED comes on it also empties the
   10-sample buffer. The lux value holds while the LED is lit. After the LED
   goes off, it changes only once 10 samples have been discarded and the
-  buffer has refilled, about 2 s. The component doesn't pause, so a lit
-  status LED raises the reading.
+  buffer has refilled, about 2 s. The component does the same by default
+  (`pause_lux_on_led: true`): it checks GPIO14, GPIO26 and GPIO27 in
+  hardware, holds the value while any is lit and reads again 1.8 s after
+  they turn off.
 - **Per-sample processing** (`FUN_400e8238`, CONFIRMED, all in whole lux):
 
 ```
@@ -448,7 +450,6 @@ fallback and the component's repair tool are in [radar-ota.md](radar-ota.md).
 | Radar OTA trigger | CONFIRMED in stock | The component sends 0x0127 once and pulses no reset before waiting for `C` |
 | Radar OTA speed and erase | OPEN | The component takes about 720 ms per block against well under 50 ms for stock; the radar's receiver and erase routine are not located |
 | `emulate_stock` | OPEN | Stock sends a startup burst too; re-test Sleep Monitoring without the option |
-| Lux and LED | CONFIRMED in stock | Stock pauses lux sampling while the LED is lit; the component doesn't |
 | 0x0163 and silent presence | LIKELY | 0x0163's sensitivity override is the suspected cause of presence going quiet with all report-enables on; the component keeps it FALSE |
 | Report-enable gating in FW2/FW3 | OPEN | Traced in FW1 only |
 | Work mode 5 | LIKELY | Ceiling-mount variant of FW1 |

@@ -86,8 +86,9 @@ The full block is in [install.md](install.md#5-write-a-first-config).
 
 Options marked "not sent" are written to the radar only when set; zero counts
 as unset. `aqara_fp2_accel` takes `update_interval` (default `100ms`, the
-accelerometer sample period) and the `light_sensor` and `i2c_errors`
-entities.
+accelerometer sample period), `pause_lux_on_led` (default `true`, pause
+OPT3001 sampling while any onboard LED on GPIO14/26/27 is lit and for 1.8 s
+afterwards), and the `light_sensor` and `i2c_errors` entities.
 
 ## Entities
 
@@ -113,8 +114,10 @@ entities can have any names.
 | `orientation_sensor` | text_sensor (diagnostic) | accelerometer | `UP`, `SIDE`, `DOWN` and tilted variants, as reported to the radar (0x0143) | Sensor Orientation |
 
 Light uses the unit's factory calibration when `fctry` is intact
-([factory-data.md](factory-data.md)). The status LED shares the sensor's
-window and raises the reading in a dark room; turn it off for clean readings.
+([factory-data.md](factory-data.md)). Because the onboard LED shares the front
+window with the OPT3001, `pause_lux_on_led` (on by default) pauses lux
+sampling while GPIO14, GPIO26 or GPIO27 is lit and for 1.8 s afterwards,
+holding the last clean value until a fresh 800 ms conversion finishes.
 
 ### Occupancy heat map
 

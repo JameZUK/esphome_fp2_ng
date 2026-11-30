@@ -123,12 +123,16 @@ off doesn't: someone lying still after a fall can drop out of presence.
 
 ## Light sensor and accelerometer
 
-### Ambient Light spikes right after boot, or reads high in the dark
-The status LED shares the front window with the light sensor. ESPHome's
-status LED blinks while the device connects, and a lit LED raises the reading.
-The stock firmware pauses lux sampling while the LED is on; this component
-doesn't yet. Ignore readings from the first minute after boot, and keep the
-Status LED off when you need clean readings.
+### Ambient Light stays unknown at boot, or pauses while the LED is on
+The onboard RGB LED (GPIO14, GPIO26, GPIO27) shares the front window with the
+OPT3001 light sensor, so a lit LED raises the reading. By default
+(`pause_lux_on_led: true`), the component pauses lux sampling while any of
+those LEDs is active — including `status_led` blinks during boot — and waits
+1.8 s after they turn off before reading again. At boot, the sensor waits for
+the first clean reading rather than publishing `0.0 lx`; once running, it holds
+the last clean value until the LED turns off and settles. Set
+`pause_lux_on_led: false` under `aqara_fp2_accel` if you prefer unfiltered
+readings while the LED is on.
 
 ### Lux uses `stock built-in defaults`, or `Calibration X/Y/Z: 0`
 The factory calibration didn't load. See [factory-data.md](factory-data.md).
@@ -213,4 +217,3 @@ Open items need a device test before the behaviour changes.
   ([protocol.md](protocol.md#posture-classifier-fw1)). Setting
   `presence_sensitivity` to high made it worse in a test. Before v2.1.3 the
   component showed standing as sitting and sitting as standing.
-- **Lux sampling** isn't paused while the status LED is on (see above).

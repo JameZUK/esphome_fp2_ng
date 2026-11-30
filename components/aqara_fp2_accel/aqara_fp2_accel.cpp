@@ -5,6 +5,9 @@
 #include <cmath>
 #include <nvs_flash.h>
 #include <nvs.h>
+#include <soc/gpio_sig_map.h>
+#include <soc/gpio_struct.h>
+#include <soc/ledc_struct.h>
 
 namespace esphome {
 namespace aqara_fp2_accel {
@@ -21,6 +24,80 @@ static const int I2C_READ_ATTEMPTS = 2;
 // Same SDA/SCL glitch filter (APB cycles) the legacy driver, and so the stock
 // firmware, applies by default. Zero-initialised it would be off.
 static const uint8_t I2C_GLITCH_IGNORE_CNT = 7;
+
+// Onboard RGB LED pins on the Aqara FP2 (blue, red, green), all active low.
+// All three are < 32 so they live in GPIO.out / GPIO.enable.
+static constexpr uint8_t FP2_LED_PINS[3] = {14, 26, 27};
+
+// Inspect ESP32 GPIO matrix and LEDC peripheral registers directly so LED
+// state is detected regardless of how a user configures the pins (status_led,
+// gpio output/switch, or ledc PWM light) and without pulling esp_driver_ledc
+// into builds that do not configure LEDC.
+static bool is_active_low_led_pin_on(uint8_t pin) {
+  if (pin >= 32) {
+    return false;
+  }
+  const uint32_t mask = 1U << pin;
+  const uint32_t func_sel = GPIO.func_out_sel_cfg[pin].func_sel;
+  const bool inv = GPIO.func_out_sel_cfg[pin].inv_sel != 0;
+  const bool oen_sel = GPIO.func_out_sel_cfg[pin].oen_sel != 0;
+  const bool oen_inv = GPIO.func_out_sel_cfg[pin].oen_inv_sel != 0;
+
+  // Case 1: Plain GPIO output (e.g. status_led, gpio output/switch).
+  if (func_sel == SIG_GPIO_OUT_IDX) {
+    const bool output_enabled = ((GPIO.enable & mask) != 0) ^ oen_inv;
+    if (!output_enabled) {
+      return false;
+    }
+    const bool high = ((GPIO.out & mask) != 0) ^ inv;
+    return !high;
+  }
+
+  // Case 2: LEDC PWM output (high-speed or low-speed channel 0..7).
+  uint32_t speed_mode = 0;
+  uint32_t channel = 0;
+  if (func_sel >= LEDC_HS_SIG_OUT0_IDX && func_sel <= LEDC_HS_SIG_OUT7_IDX) {
+    speed_mode = 0;
+    channel = func_sel - LEDC_HS_SIG_OUT0_IDX;
+  } else if (func_sel >= LEDC_LS_SIG_OUT0_IDX && func_sel <= LEDC_LS_SIG_OUT7_IDX) {
+    speed_mode = 1;
+    channel = func_sel - LEDC_LS_SIG_OUT0_IDX;
+  } else {
+    return false;
+  }
+
+  if (oen_sel) {
+    const bool output_enabled = ((GPIO.enable & mask) != 0) ^ oen_inv;
+    if (!output_enabled) {
+      return false;
+    }
+  }
+
+  const volatile auto &ch = LEDC.channel_group[speed_mode].channel[channel];
+  if (ch.conf0.sig_out_en == 0) {
+    // Channel stopped (e.g. ledc_stop): pin is held at idle_lv before inv_sel.
+    const bool high = (ch.conf0.idle_lv != 0) ^ inv;
+    return !high;
+  }
+
+  const uint32_t timer_sel = ch.conf0.timer_sel;
+  const uint32_t res_bits = LEDC.timer_group[speed_mode].timer[timer_sel].conf.duty_resolution;
+  if (res_bits == 0 || res_bits > 20) {
+    return false;
+  }
+
+  // ESP32 LEDC stores duty in 25-bit fixed point with 4 fractional dithering
+  // bits, so 100% duty is 1 << (res_bits + 4). When a non-fade update is still
+  // waiting for the next PWM cycle to latch (duty_start=1, duty_scale=0, e.g.
+  // immediately after LEDCOutput::setup()), read the pending duty register;
+  // otherwise read the live duty_rd register (which also tracks hardware fades).
+  const uint32_t full_duty = 1U << (res_bits + 4);
+  const uint32_t duty_raw =
+      (ch.conf1.duty_start != 0 && ch.conf1.duty_scale == 0)
+          ? ch.duty.duty
+          : ch.duty_rd.duty_read;
+  return inv ? (duty_raw > 0) : (duty_raw < full_duty);
+}
 
 bool AqaraFP2Accel::i2c_init_bus() {
   ESP_LOGI(TAG, "Initializing I2C bus on port %d (SDA=%d, SCL=%d, freq=%" PRIu32 " Hz)",
@@ -190,6 +267,39 @@ float AqaraFP2Accel::get_lux() const {
   return value;
 }
 
+bool AqaraFP2Accel::has_lux() const {
+  if (mutex_ == nullptr) return false;
+  xSemaphoreTake(mutex_, portMAX_DELAY);
+  bool valid = lux_valid_;
+  xSemaphoreGive(mutex_);
+  return valid;
+}
+
+bool AqaraFP2Accel::is_any_led_on_() const {
+  for (uint8_t pin : FP2_LED_PINS) {
+    if (is_active_low_led_pin_on(pin)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool AqaraFP2Accel::update_lux_led_gate_() {
+  if (!pause_lux_on_led_) {
+    return false;
+  }
+  if (mutex_ != nullptr) {
+    xSemaphoreTake(mutex_, portMAX_DELAY);
+  }
+  // Sample LED hardware and millis() inside the mutex so timestamps across
+  // loop() and accel_task_ stay strictly monotonic.
+  bool paused = lux_led_gate_.update(is_any_led_on_(), millis());
+  if (mutex_ != nullptr) {
+    xSemaphoreGive(mutex_);
+  }
+  return paused;
+}
+
 void AqaraFP2Accel::load_factory_calibration_() {
   // Never erase or reformat fctry on error: it also holds the unit's HomeKit
   // identity and serial, which can only come back from the user's backup.
@@ -289,6 +399,12 @@ void AqaraFP2Accel::setup() {
     return;
   }
 
+  // Seed LED blanking state before the task starts so an LED lit during boot
+  // is already tracked.
+  if (opt3001_initialized_) {
+    update_lux_led_gate_();
+  }
+
   // Create FreeRTOS task for I2C operations
   task_running_ = true;
   BaseType_t result = xTaskCreate(
@@ -344,13 +460,34 @@ void AqaraFP2Accel::loop() {
     }
   }
 
+  // Update LED blanking state at main-loop cadence (~16 ms) so short
+  // status_led blinks are caught on the same thread that toggles them.
+  if (opt3001_initialized_) {
+    bool lux_paused = update_lux_led_gate_();
+    if (lux_paused != lux_paused_logged_) {
+      lux_paused_logged_ = lux_paused;
+      ESP_LOGD(TAG, "OPT3001: %s lux sampling (onboard LED %s)",
+               lux_paused ? "pausing" : "resuming",
+               lux_paused ? "active/settling" : "clear");
+    }
+  }
+
   // Publish lux from main loop (sensor publish is not thread-safe)
   if (opt3001_initialized_ && light_sensor_ != nullptr) {
-    float lux = get_lux();
-    // Only publish on meaningful change (>5% or crossing zero)
-    float last = light_sensor_->get_raw_state();
-    if (std::isnan(last) || std::abs(lux - last) > (last * 0.05f + 0.5f)) {
-      light_sensor_->publish_state(lux);
+    float lux = 0.0f;
+    bool valid = false;
+    if (mutex_ != nullptr) {
+      xSemaphoreTake(mutex_, portMAX_DELAY);
+      lux = lux_value_;
+      valid = lux_valid_;
+      xSemaphoreGive(mutex_);
+    }
+    if (valid) {
+      // Only publish on meaningful change (>5% or crossing zero)
+      float last = light_sensor_->get_raw_state();
+      if (std::isnan(last) || std::abs(lux - last) > (last * 0.05f + 0.5f)) {
+        light_sensor_->publish_state(lux);
+      }
     }
   }
 }
@@ -370,15 +507,22 @@ void AqaraFP2Accel::task_loop_() {
     // Yield between I2C devices to let the bus settle on single-core ESP32
     vTaskDelay(pdMS_TO_TICKS(5));
 
-    // Read OPT3001 light sensor every 10th cycle (~1s at 100ms interval)
+    // Read OPT3001 light sensor every 10th cycle (~1s at 100ms interval),
+    // pausing while any onboard LED is lit or settling.
     if (opt3001_initialized_) {
-      opt3001_read_counter_++;
-      if (opt3001_read_counter_ >= 10) {
+      bool lux_paused = update_lux_led_gate_();
+      if (opt3001_read_counter_ < 10) {
+        opt3001_read_counter_++;
+      }
+      if (opt3001_read_counter_ >= 10 && !lux_paused) {
         opt3001_read_counter_ = 0;
         float lux = 0.0f;
-        if (opt3001_read_lux_(&lux)) {
+        // Re-check after the I2C read so a sample contaminated mid-read is
+        // discarded instead of published.
+        if (opt3001_read_lux_(&lux) && !update_lux_led_gate_()) {
           if (mutex_ != nullptr) xSemaphoreTake(mutex_, portMAX_DELAY);
           lux_value_ = lux;
+          lux_valid_ = true;
           if (mutex_ != nullptr) xSemaphoreGive(mutex_);
         }
       }
@@ -429,6 +573,7 @@ void AqaraFP2Accel::dump_config() {
   ESP_LOGCONFIG(TAG, "  Calibration Y: %d", accel_corr_y_);
   ESP_LOGCONFIG(TAG, "  Calibration Z: %d", accel_corr_z_);
   ESP_LOGCONFIG(TAG, "  OPT3001 Light Sensor: %s", opt3001_initialized_ ? "YES" : "NO");
+  ESP_LOGCONFIG(TAG, "  Pause Lux on LED: %s", pause_lux_on_led_ ? "YES" : "NO");
   ESP_LOGCONFIG(TAG, "  Lux Calibration: %s",
                 (lux_low_valid_ || lux_high_valid_) ? "factory NVS" : "stock built-in defaults");
   if (lux_low_valid_)
