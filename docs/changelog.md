@@ -28,6 +28,55 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
+## Unreleased
+
+Examples and docs, and one debug log line. No entity, setting or behaviour
+changed, so existing configs and dashboards keep working.
+
+**Changed**
+
+- **`example_config.yaml`** adds the optional entities it lacked: I2C
+  Errors, Occupancy Heatmap, Reset Absence, the mounting and grid text
+  sensors, a zone grid sensor, and ESPHome's Wi-Fi, uptime and version
+  diagnostics. Comments say what the node name sets and show `use_address:`
+  for uploading by name. The radar update and repair entities stay opt-in
+  ([radar-ota.md](radar-ota.md)).
+- **`examples/fp2-migrated.yaml`** gets the same entities, without the zone
+  grid sensor (it has no zones), and the five sleep entities. A unit adopted
+  with the v2.2.0 bootstrap uses the v2.2.0 copy of this file; it gets the
+  new entities once its `packages:` line points at a later release.
+- **`examples/fp2-dashboard.yaml`** is rewritten as one sections view with
+  every entity of `example_config.yaml`, and new **Last 24 hours**,
+  **Radar and firmware**, **Network** and **Device** sections. Sleep and Fall
+  now always show, each with a note on when it reports; the file's header
+  says how to hide them again. The calibrate, clear, Reset Absence, restart
+  and reboot buttons ask for confirmation.
+- `LICENSE` is the standard MIT text again, so GitHub and HACS identify it.
+  The note on the parts still from upstream moved to `NOTICE`
+  ([#30](https://github.com/JameZUK/esphome_fp2_ng/pull/30)).
+- The 0x0155 debug log gives dwell in seconds, and labels zone 0 as the
+  whole room. It used to call the value frames.
+
+**Docs**
+
+- **New [naming.md](naming.md):** what the node name and friendly name set,
+  connecting Home Assistant by name rather than IP address, and renaming a
+  unit in use, step by step.
+- [dashboard.md](dashboard.md) and [troubleshooting.md](troubleshooting.md):
+  when the card needs `service_prefix` after a rename.
+- [troubleshooting.md](troubleshooting.md#known-limitations-and-open-issues):
+  two open problems found while renaming units. With several FP2s, the card
+  can't find a renamed unit's map actions. Heat-map history setup offers an
+  already-configured sensor again.
+- [protocol.md](protocol.md#people-counting), checked against the FW1 code:
+  0x0155 dwell is in seconds, zone 0 is the whole room (its dwell counts time
+  outside zones twice), and a zone is reported only when its counts aren't
+  zero; 0x0166 is sent only when it isn't zero. While the pet filter (0x0163)
+  is on in Zone Detection, the radar refuses any presence sensitivity but
+  high; send 0x0111 first and the radar restores it when the filter goes off.
+- [firmware.md](firmware.md#light-sensor-opt3001): stock's lux value holds
+  while the LED is lit and moves about 2 s after it goes off.
+
 ## 2026-11-29
 
 Releases v2.1.0, v2.1.1, v2.1.2, v2.1.3 and v2.2.0.
@@ -36,9 +85,8 @@ Releases v2.1.0, v2.1.1, v2.1.2, v2.1.3 and v2.2.0.
 
 - **Over-the-air migration from stock: `fp2-migrate`** (v2.2.0;
   `tools/fp2-migrate`, [ota-migration.md](ota-migration.md)). **Lightly
-  tested.** A Linux tool
-  that moves a stock FP2 to ESPHome without opening the case. It pairs the
-  unit to its own hotspot, backs up the whole flash with a canary firmware
+  tested.** A Linux tool that moves a stock FP2 to ESPHome without opening
+  the case. It pairs the unit to its own hotspot, backs up the whole flash with a canary firmware
   that points the boot back at stock first, then installs an ESPHome
   bootstrap and gives it your Wi-Fi. You adopt the unit in the ESPHome
   Device Builder. Aqara's pairing key is read from a stock app image (by
@@ -49,13 +97,13 @@ Releases v2.1.0, v2.1.1, v2.1.2, v2.1.3 and v2.2.0.
   is adopted with (no `partitions:`; it keeps the stock table).
 - **`i2c_errors` sensor** (v2.1.1) on `aqara_fp2_accel` (diagnostic,
   optional): failed I2C transfers since boot, updated at most once a minute.
-- **Radar firmware update entity** (`radar_firmware_update`). It shows the
+- **Radar firmware update entity** (v2.1.0; `radar_firmware_update`). It shows the
   radar's build (from the 0x0102 heartbeat) against the project's manifest,
   `firmware/radar/manifest.json`. Install downloads the image, checks its
   size, MD5 and trailer CRC, then runs the radar transfer with progress
   ([radar-ota.md](radar-ota.md#update-entity)). Experimental, like the
   transfer itself.
-- **Aqara FP2 integration** (`custom_components/aqara_fp2`), installable from
+- **Aqara FP2 integration** (v2.1.0; `custom_components/aqara_fp2`), installable from
   HACS as an **Integration** ([home-assistant.md](home-assistant.md)). It
   ships the card and adds it to every dashboard, and has two kinds of entry:
   - **Heat-map history** per FP2: keeps the sensor's occupancy summaries as
@@ -65,16 +113,16 @@ Releases v2.1.0, v2.1.1, v2.1.2, v2.1.3 and v2.2.0.
     FP2s and keeps it on Home Assistant, checked by size, MD5 and CRC, with a
     manifest the update entity reads
     ([radar-ota.md](radar-ota.md#firmware-from-your-aqara-account)).
-- **Occupancy heat map** (`occupancy_heatmap`): the sensor publishes, once a
+- **Occupancy heat map** (v2.1.0; `occupancy_heatmap`): the sensor publishes, once a
   minute, how long people spent in each 25 cm square and posture
   ([configuration.md](configuration.md#occupancy-heat-map)).
-- **Card 2.1** ([dashboard.md](dashboard.md#heat-map)):
+- **Card 2.1** (v2.1.0; [dashboard.md](dashboard.md#heat-map)):
   - a heat-map view with ranges up to all history, time-of-day, weekday and
     posture filters, a time-per-zone table, the busiest spots and a
     day-by-hour "when" chart;
   - zone names that can be changed in the editor and are saved on the sensor;
   - a **Radar 86 → 100** chip when the radar firmware is out of date.
-- [radar-firmware-versions.md](radar-firmware-versions.md): Aqara version
+- [radar-firmware-versions.md](radar-firmware-versions.md) (v2.1.0): Aqara version
   strings, known radar builds, and release notes from 1.1.6 to 1.3.6.
 
 **Fixed**
@@ -131,24 +179,24 @@ Releases v2.1.0, v2.1.1, v2.1.2, v2.1.3 and v2.2.0.
   block ([radar-ota.md](radar-ota.md#tested)). The docs no longer call it
   untested, and the boot log says `Radar OTA: enabled` instead of
   `EXPERIMENTAL (untested)`.
-- ⚠ **`hacs.json` is set up for the Integration category.** To get the
+- ⚠ **`hacs.json` is set up for the Integration category** (v2.1.0). To get the
   integration, add the repository as an **Integration**. If you installed the
   card alone (Dashboard), remove that copy, because the integration ships the
   card. The card-only install still works. While both are installed, Home
   Assistant shows a repair naming the extra copy, and the browser console
   warns if an older copy loaded first.
-- **Radar build 100** (Aqara 1.3.6) is protocol-compatible with the component.
+- **Radar build 100** (Aqara 1.3.6; v2.1.0) is protocol-compatible with the component.
   It no longer learns entrances or measures the ceiling height in Fall
   Detection
   ([radar-firmware-versions.md](radar-firmware-versions.md#build-100-compared-with-99)).
-- **The radar OTA trigger matches stock.** 0x0127 is repeated up to three
+- **The radar OTA trigger matches stock** (v2.1.0). 0x0127 is repeated up to three
   times until the radar ACKs it, NRESET is pulsed for 10 ms, and XMODEM starts
   on the restarted radar's `C`. Probe-tested: the radar ACKed within about
   70 ms and sent `C` about 9 s after the reset.
-- **Stage Radar Firmware** stages the manifest's image (MD5-checked) when the
+- **Stage Radar Firmware** (v2.1.0) stages the manifest's image (MD5-checked) when the
   update entity is configured and `radar_firmware_url` isn't. Staging now
   checks the download's size before it erases `mcu_ota`.
-- **I2C (light sensor and accelerometer):** 20 ms transfer timeout instead
+- **I2C (light sensor and accelerometer)** (v2.1.0): 20 ms transfer timeout instead
   of 1 s, glitch filter 7 as in stock, and a once-a-minute warning with
   read-error counts when there were any.
 
@@ -163,9 +211,18 @@ Releases v2.1.0, v2.1.1, v2.1.2, v2.1.3 and v2.2.0.
   `presence_sensitivity` to high made it worse in a test.
 - `overhead_height` has no effect in Zone Detection (v2.1.3): FW1 stores it
   but never reads it.
-- The TI LZSS decoder description now covers two-byte extended lengths; the
+- The TI LZSS decoder description (v2.1.3) now covers two-byte extended lengths; the
   earlier description corrupted FW1 `.data` after offset 0xaca5 (the 0x0115
   code table at 0xab28 was unaffected).
+- **README** (v2.2.0; [#20](https://github.com/JameZUK/esphome_fp2_ng/pull/20)):
+  a logo, a tagline, the no-disassembly route first in the quick start, and
+  new screenshots.
+- [dashboard.md](dashboard.md) (v2.2.0): setting the card's width with
+  `grid_options` in a sections dashboard
+  ([#21](https://github.com/JameZUK/esphome_fp2_ng/pull/21)).
+- The licence notice (v2.2.0) says which parts the MIT License doesn't cover:
+  those still from upstream, which has no licence
+  ([#22](https://github.com/JameZUK/esphome_fp2_ng/pull/22)).
 
 ## 2026-11-28
 

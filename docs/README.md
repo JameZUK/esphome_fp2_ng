@@ -11,6 +11,7 @@ then **Configuration** and **Dashboard**. The rest is reference.
 | [ota-migration.md](ota-migration.md) | Move a stock FP2 to ESPHome over the air, without opening the case (`fp2-migrate`, Linux) |
 | [configuration.md](configuration.md) | Look up a YAML option or entity, set up zones and grids, pick an operating mode, set up sleep monitoring |
 | [dashboard.md](dashboard.md) | Use the Lovelace card and its map editor, build a dashboard, call the map API |
+| [naming.md](naming.md) | Choose a unit's names, have Home Assistant connect by name rather than IP, rename a unit that is in use |
 | [factory-data.md](factory-data.md) | Check or restore the per-unit calibration (`fctry` partition) |
 | [home-assistant.md](home-assistant.md) | Install the Aqara FP2 integration (it includes the card), keep long heat-map history, fetch radar firmware from your Aqara account |
 | [radar-ota.md](radar-ota.md) | Update or repair the radar's own firmware |

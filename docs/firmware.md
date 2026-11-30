@@ -152,14 +152,21 @@ All CONFIRMED:
 
 - **Init** (`FUN_400e8d24`): config `0xC610` (auto-range, 100 ms,
   continuous). The component uses `0xCE10` (800 ms, continuous).
-- **LED interlock** (CONFIRMED): `led.c` callback `FUN_400de620` →
-  `FUN_400e80c0` stops lux sampling while the status LED is lit. The
-  component doesn't, so a lit status LED raises the reading.
+- **LED interlock** (CONFIRMED): the lux task (`FUN_400e8c78`) runs every
+  100 ms and reads the sensor (`FUN_400e8c60`) only while the status LED is
+  off. On every LED change, `led.c` callback `FUN_400de620` →
+  `FUN_400e8e74` → `FUN_400e80f0` → `FUN_400e80c0` restarts the count of
+  samples to discard, and when the LED comes on it also empties the
+  10-sample buffer. The lux value holds while the LED is lit. After the LED
+  goes off, it changes only once 10 samples have been discarded and the
+  buffer has refilled, about 2 s. The component doesn't pause, so a lit
+  status LED raises the reading.
 - **Per-sample processing** (`FUN_400e8238`, CONFIRMED, all in whole lux):
 
 ```
 raw = (uint)(2^E * R) * 0.01                      // reg 0, truncated to whole lux
-// first 10 samples after boot discarded; then a 10-entry ring buffer:
+// the first 10 samples after boot or an LED change are discarded; then a 10-entry
+// ring buffer, emptied when the LED comes on, must fill before x changes:
 x = (>= 3 non-zero) ? (sum - max - min) / (n - 2) : sum / n
 low_ok  = lux_low_max  != 0 && low_k  > 0          // k = int16 / 1000.0, b = int16 / 10.0
 high_ok = lux_high_max != 0 && high_k > 0
