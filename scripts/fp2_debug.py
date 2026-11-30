@@ -68,6 +68,29 @@ def key_from_secrets(path: str, name: str) -> str:
     raise DebugPortError(f"{name} not found in {path}")
 
 
+def add_key_arguments(parser: argparse.ArgumentParser) -> None:
+    """The key options every debug-port tool takes."""
+    key = parser.add_mutually_exclusive_group()
+    key.add_argument("--key", help="base64 key (visible in the process list; prefer --key-file)")
+    key.add_argument("--key-file", help="file holding the base64 key")
+    key.add_argument("--secrets", help="secrets.yaml to read the key from")
+    parser.add_argument("--secret", default="api_encryption_key", help="name in --secrets (default: %(default)s)")
+
+
+def key_from_arguments(args) -> bytes:
+    """The key from --key, --key-file, --secrets or $FP2_DEBUG_KEY."""
+    if args.key:
+        return decode_key(args.key)
+    if args.key_file:
+        with open(args.key_file, encoding="utf-8") as f:
+            return decode_key(f.read())
+    if args.secrets:
+        return decode_key(key_from_secrets(args.secrets, args.secret))
+    if os.environ.get("FP2_DEBUG_KEY"):
+        return decode_key(os.environ["FP2_DEBUG_KEY"])
+    raise DebugPortError("give the key with --key-file, --secrets, --key or $FP2_DEBUG_KEY")
+
+
 class DebugClient:
     """One authenticated connection to the debug port."""
 
@@ -265,11 +288,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("host")
     ap.add_argument("--port", type=int, default=DEFAULT_PORT)
-    key = ap.add_mutually_exclusive_group()
-    key.add_argument("--key", help="base64 key (visible in the process list; prefer --key-file)")
-    key.add_argument("--key-file", help="file holding the base64 key")
-    key.add_argument("--secrets", help="secrets.yaml to read the key from")
-    ap.add_argument("--secret", default="api_encryption_key", help="name in --secrets (default: %(default)s)")
+    add_key_arguments(ap)
     ap.add_argument("--channels", type=lambda s: [c for c in s.split(",") if c],
                     help=f"exact set to receive, from {', '.join(CHANNELS)} (default: targets,events)")
     ap.add_argument("--cmd", action="append", help="send a command line, e.g. STATUS (repeatable)")
@@ -278,17 +297,7 @@ def main(argv=None) -> int:
     ap.add_argument("--bridge", metavar="HOST:PORT", help="plain-text local bridge for old telnet scripts")
     args = ap.parse_args(argv)
     try:
-        if args.key:
-            psk = decode_key(args.key)
-        elif args.key_file:
-            with open(args.key_file, encoding="utf-8") as f:
-                psk = decode_key(f.read())
-        elif args.secrets:
-            psk = decode_key(key_from_secrets(args.secrets, args.secret))
-        elif os.environ.get("FP2_DEBUG_KEY"):
-            psk = decode_key(os.environ["FP2_DEBUG_KEY"])
-        else:
-            ap.error("give the key with --key-file, --secrets, --key or $FP2_DEBUG_KEY")
+        psk = key_from_arguments(args)
         for ch in args.channels or []:
             if ch not in CHANNELS:
                 ap.error(f"unknown channel {ch!r}; channels are {', '.join(CHANNELS)}")
@@ -308,6 +317,10 @@ def main(argv=None) -> int:
         return 2
     except KeyboardInterrupt:
         return 130
+    except BrokenPipeError:
+        # Output piped into something that stopped reading (| head): exit quietly.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 0
 
 
 if __name__ == "__main__":
