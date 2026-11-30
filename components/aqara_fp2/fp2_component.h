@@ -76,6 +76,9 @@ struct FP2Zone : public Component {
   void set_posture_sensor(text_sensor::TextSensor *sensor) {
     this->posture_sensor = sensor;
   }
+  void set_approach_sensor(binary_sensor::BinarySensor *sensor) {
+    this->approach_sensor = sensor;
+  }
 
   void publish_presence(bool state) {
     if (this->presence_sensor != nullptr) {
@@ -89,6 +92,12 @@ struct FP2Zone : public Component {
     }
   }
 
+  void publish_approach(bool state) {
+    if (this->approach_sensor != nullptr) {
+      this->approach_sensor->publish_state(state);
+    }
+  }
+
   void publish_map(const std::string &map_hex) {
     if (this->map_sensor != nullptr) {
       this->map_sensor->publish_state(map_hex);
@@ -98,6 +107,7 @@ struct FP2Zone : public Component {
   uint8_t id;
   esphome::binary_sensor::BinarySensor *presence_sensor{nullptr};
   esphome::binary_sensor::BinarySensor *motion_sensor{nullptr};
+  esphome::binary_sensor::BinarySensor *approach_sensor{nullptr};
   esphome::text_sensor::TextSensor *map_sensor{nullptr};
   esphome::sensor::Sensor *zone_people_count_sensor{nullptr};
   esphome::text_sensor::TextSensor *posture_sensor{nullptr};
@@ -282,6 +292,15 @@ struct FP2Command {
 };
 
 class FP2LocationSwitch : public switch_::Switch {
+public:
+  void set_parent(FP2Component *parent) { parent_ = parent; }
+
+protected:
+  void write_state(bool state) override;
+  FP2Component *parent_{nullptr};
+};
+
+class FP2PetFilterSwitch : public switch_::Switch {
 public:
   void set_parent(FP2Component *parent) { parent_ = parent; }
 
@@ -489,6 +508,10 @@ public:
     location_report_switch_ = sw;
     sw->set_parent(this);
   }
+  void set_pet_filter_switch(FP2PetFilterSwitch *sw) {
+    pet_filter_switch_ = sw;
+    sw->set_parent(this);
+  }
   void set_operating_mode_select(FP2OperatingModeSelect *sel) {
     operating_mode_select_ = sel;
     sel->set_parent(this);
@@ -645,12 +668,43 @@ public:
   void set_walking_distance_sensor(sensor::Sensor *sensor) {
       walking_distance_sensor_ = sensor;
   }
+  void set_max_target_speed_sensor(sensor::Sensor *sensor) {
+      max_target_speed_sensor_ = sensor;
+  }
+  void set_max_target_snr_sensor(sensor::Sensor *sensor) {
+      max_target_snr_sensor_ = sensor;
+  }
+  void set_primary_posture_sensor(text_sensor::TextSensor *sensor) {
+      primary_posture_sensor_ = sensor;
+  }
+  void set_peak_people_count_sensor(sensor::Sensor *sensor) {
+      peak_people_count_sensor_ = sensor;
+  }
+  void set_new_tracks_count_sensor(sensor::Sensor *sensor) {
+      new_tracks_count_sensor_ = sensor;
+  }
+  void set_people_entries_sensor(sensor::Sensor *sensor) {
+      people_entries_sensor_ = sensor;
+  }
+  void set_dwell_time_sensor(sensor::Sensor *sensor) {
+      dwell_time_sensor_ = sensor;
+  }
+  void set_proximity_event_sensor(text_sensor::TextSensor *sensor) {
+      proximity_event_sensor_ = sensor;
+  }
+  void set_sleep_event_sensor(sensor::Sensor *sensor) {
+      sleep_event_sensor_ = sensor;
+  }
+  void set_debug_log_sensor(text_sensor::TextSensor *sensor) {
+      debug_log_sensor_ = sensor;
+  }
 
   void set_fp2_accel(aqara_fp2_accel::AqaraFP2Accel *accel) {
       fp2_accel_ = accel;
   }
 
   void set_location_reporting_enabled(bool enabled);
+  void set_pet_filter_enabled(bool enabled);
 
   // Grid format conversion
   std::string grid_to_hex_card_format(const GridMap &grid);
@@ -781,6 +835,8 @@ protected:
   std::vector<FP2Zone*> zones_;
   text_sensor::TextSensor *target_tracking_sensor_{nullptr};
   FP2LocationSwitch *location_report_switch_{nullptr};
+  FP2PetFilterSwitch *pet_filter_switch_{nullptr};
+  bool pet_filter_enabled_{false};
   FP2OperatingModeSelect *operating_mode_select_{nullptr};
   bool sleep_mode_active_{false};
   // True when the saved mode is "Fall Detection" (index 1). False for
@@ -831,6 +887,7 @@ protected:
   bool location_reporting_active_{false};
   uint32_t target_tracking_interval_ms_{500};
   uint32_t last_target_publish_millis_{0};
+  uint32_t last_speed_snr_publish_millis_{0};
 
   // Occupancy heat map. Each 0x0117 frame adds the time since the previous
   // frame to every target's 25 cm cell and posture; the totals go out on
@@ -881,6 +938,16 @@ protected:
   sensor::Sensor *respiration_rate_sensor_{nullptr};
   sensor::Sensor *heart_rate_dev_sensor_{nullptr};
   sensor::Sensor *walking_distance_sensor_{nullptr};
+  sensor::Sensor *max_target_speed_sensor_{nullptr};
+  sensor::Sensor *max_target_snr_sensor_{nullptr};
+  text_sensor::TextSensor *primary_posture_sensor_{nullptr};
+  sensor::Sensor *peak_people_count_sensor_{nullptr};
+  sensor::Sensor *new_tracks_count_sensor_{nullptr};
+  sensor::Sensor *people_entries_sensor_{nullptr};
+  sensor::Sensor *dwell_time_sensor_{nullptr};
+  text_sensor::TextSensor *proximity_event_sensor_{nullptr};
+  sensor::Sensor *sleep_event_sensor_{nullptr};
+  text_sensor::TextSensor *debug_log_sensor_{nullptr};
 
   // Rolling HR window for deviation (std dev) calculation. The radar emits
   // HR every ~6s via SubID 0x0159; 10 samples ≈ 60s of data.

@@ -59,6 +59,18 @@ static const char *posture_name(uint8_t raw) {
   }
 }
 
+static std::string proximity_event_name(uint8_t state) {
+  switch (state) {
+    case 0: return "present";
+    case 1: return "none";
+    case 2:
+    case 4: return "motion";
+    case 6: return "receding";
+    case 7: return "approaching";
+    default: return "code_" + std::to_string(state);
+  }
+}
+
 // Standard base64 (RFC 4648, with padding). Kept local because ESPHome
 // 2026.x removed esphome::base64_encode() from core/helpers.h.
 static std::string base64_encode_(const std::vector<uint8_t> &in) {
@@ -167,6 +179,7 @@ void FP2Component::publish_mode_scoped_sensor_reset_(uint8_t scene_mode) {
     if (heart_rate_sensor_ != nullptr)       heart_rate_sensor_->publish_state(NAN);
     if (respiration_rate_sensor_ != nullptr) respiration_rate_sensor_->publish_state(NAN);
     if (heart_rate_dev_sensor_ != nullptr)   heart_rate_dev_sensor_->publish_state(NAN);
+    if (sleep_event_sensor_ != nullptr)      sleep_event_sensor_->publish_state(NAN);
     hr_window_.clear();
     last_vitals_millis_ = 0;
   }
@@ -182,12 +195,21 @@ void FP2Component::publish_mode_scoped_sensor_reset_(uint8_t scene_mode) {
     for (auto &z : zones_) {
       z->publish_presence(false);
       z->publish_motion(false);
+      z->publish_approach(false);
       if (z->posture_sensor != nullptr)          z->posture_sensor->publish_state("none");
       if (z->zone_people_count_sensor != nullptr) z->zone_people_count_sensor->publish_state(0);
     }
     if (global_motion_sensor_ != nullptr)     global_motion_sensor_->publish_state(false);
     if (people_count_sensor_ != nullptr)      people_count_sensor_->publish_state(0);
+    if (peak_people_count_sensor_ != nullptr) peak_people_count_sensor_->publish_state(0);
+    if (new_tracks_count_sensor_ != nullptr)  new_tracks_count_sensor_->publish_state(0);
+    if (people_entries_sensor_ != nullptr)    people_entries_sensor_->publish_state(NAN);
+    if (dwell_time_sensor_ != nullptr)        dwell_time_sensor_->publish_state(NAN);
     if (walking_distance_sensor_ != nullptr)  walking_distance_sensor_->publish_state(NAN);
+    if (max_target_speed_sensor_ != nullptr)  max_target_speed_sensor_->publish_state(NAN);
+    if (max_target_snr_sensor_ != nullptr)    max_target_snr_sensor_->publish_state(NAN);
+    if (primary_posture_sensor_ != nullptr)   primary_posture_sensor_->publish_state("none");
+    if (proximity_event_sensor_ != nullptr)   proximity_event_sensor_->publish_state("none");
     if (target_tracking_sensor_ != nullptr)   target_tracking_sensor_->publish_state(EMPTY_TARGET_FRAME);
   }
 }
@@ -276,6 +298,11 @@ void FP2Component::perform_reset_() {
     // Device usually starts with it OFF.
     this->location_report_switch_->publish_state(false);
   }
+  if (this->pet_filter_switch_ != nullptr) {
+    // Always OFF at boot so 0x0163 never silently suppresses presence.
+    this->pet_filter_enabled_ = false;
+    this->pet_filter_switch_->publish_state(false);
+  }
 }
 
 void FP2Component::set_location_reporting_enabled(bool enabled) {
@@ -291,6 +318,23 @@ void FP2Component::set_location_reporting_enabled(bool enabled) {
 void FP2LocationSwitch::write_state(bool state) {
   if (this->parent_ != nullptr) {
     this->parent_->set_location_reporting_enabled(state);
+  }
+  this->publish_state(state);
+}
+
+void FP2Component::set_pet_filter_enabled(bool enabled) {
+  this->pet_filter_enabled_ = enabled;
+  if (init_done_ && !disable_extended_reports_) {
+    // 0x0163 (TARGET_TYPE_ENABLE) forces 0x0111 sensitivity to 3 internally;
+    // re-write 0x0111 immediately after so configured global sensitivity holds.
+    enqueue_command_(OpCode::WRITE, AttrId::TARGET_TYPE_ENABLE, enabled);
+    enqueue_command_(OpCode::WRITE, AttrId::PRESENCE_DETECT_SENSITIVITY, global_presence_sensitivity_);
+  }
+}
+
+void FP2PetFilterSwitch::write_state(bool state) {
+  if (this->parent_ != nullptr) {
+    this->parent_->set_pet_filter_enabled(state);
   }
   this->publish_state(state);
 }
@@ -803,14 +847,22 @@ void FP2Component::check_initialization_() {
     // off. 0x0162 enables 0x0164 (live total) plus the 60 s peaks
     // 0x0165/0x0175, which are logged only.
     bool want_posture = posture_reports_wanted_();
-    bool want_totals = people_count_sensor_ != nullptr;
+    bool want_totals = (people_count_sensor_ != nullptr || peak_people_count_sensor_ != nullptr);
+    bool want_counting = (new_tracks_count_sensor_ != nullptr || people_entries_sensor_ != nullptr);
+    bool want_pet_filter = pet_filter_enabled_;
     if (disable_extended_reports_) {
       want_totals = false;
+      want_counting = false;
+      want_pet_filter = false;
     }
-    enqueue_command_(OpCode::WRITE, AttrId::PEOPLE_COUNT_REPORT_ENABLE, false);         // BOOL
-    enqueue_command_(OpCode::WRITE, AttrId::PEOPLE_NUMBER_ENABLE, want_totals);        // BOOL
-    enqueue_command_(OpCode::WRITE, AttrId::TARGET_TYPE_ENABLE, false);                              // BOOL
-    enqueue_command_(OpCode::WRITE, AttrId::POSTURE_REPORT_ENABLE, want_posture);                    // BOOL
+    enqueue_command_(OpCode::WRITE, AttrId::PEOPLE_COUNT_REPORT_ENABLE, want_counting);  // BOOL
+    enqueue_command_(OpCode::WRITE, AttrId::PEOPLE_NUMBER_ENABLE, want_totals);          // BOOL
+    enqueue_command_(OpCode::WRITE, AttrId::TARGET_TYPE_ENABLE, want_pet_filter);        // BOOL
+    if (want_pet_filter) {
+      // 0x0163 overrides 0x0111 to 3 internally; restore configured global sensitivity.
+      enqueue_command_(OpCode::WRITE, AttrId::PRESENCE_DETECT_SENSITIVITY, global_presence_sensitivity_);
+    }
+    enqueue_command_(OpCode::WRITE, AttrId::POSTURE_REPORT_ENABLE, want_posture);        // BOOL
     // SLEEP_REPORT_ENABLE isn't part of init; set_operating_mode() sends it.
     //
     // LOCATION_REPORT_ENABLE (0x0112) — gates the 0x0117 target stream.
@@ -824,7 +876,8 @@ void FP2Component::check_initialization_() {
     enqueue_command_(OpCode::WRITE, AttrId::LOCATION_REPORT_ENABLE,
                      !fall_only_mode_active_);  // BOOL
     enqueue_command_(OpCode::WRITE, AttrId::WALL_CORNER_POS, mounting_position_);
-    enqueue_command_(OpCode::WRITE, AttrId::DWELL_TIME_ENABLE, (uint8_t)(dwell_time_enable_ ? 1 : 0));
+    enqueue_command_(OpCode::WRITE, AttrId::DWELL_TIME_ENABLE,
+                     (uint8_t)((dwell_time_enable_ || dwell_time_sensor_ != nullptr) ? 1 : 0));
     enqueue_command_(OpCode::WRITE, AttrId::WALK_DISTANCE_ENABLE,
                      (uint8_t)(walking_distance_sensor_ != nullptr ? 1 : 0));
     // THERMO_EN (0x0138) is the radar's *thermograph* (heat-map) switch, not
@@ -943,8 +996,12 @@ void FP2Component::check_initialization_() {
     // occupancy. The handler (FW1 FUN_00022e70) stores value == 0 in
     // cfg+0xb01+id and saves only on a change; new zones start with the
     // events on.
+    // 0x0153 per zone: enable (1) only for zones with zone_approach configured;
+    // keep 0 for all other zones so 0x0115 approach/away (0x10/0x20) events do
+    // not fire outside the zone unnecessarily.
     for (const auto &zone : zones_) {
-        enqueue_command_(OpCode::WRITE, AttrId::ZONE_CLOSE_AWAY_ENABLE, (uint16_t)(zone->id << 8));
+        uint16_t val = static_cast<uint16_t>((zone->id << 8) | (zone->approach_sensor != nullptr ? 1 : 0));
+        enqueue_command_(OpCode::WRITE, AttrId::ZONE_CLOSE_AWAY_ENABLE, val);
     }
 
 
@@ -1005,6 +1062,7 @@ void FP2Component::check_initialization_() {
       for (const auto &zone : zones_) {
         zone->publish_presence(false);
         zone->publish_motion(false);
+        zone->publish_approach(false);
         if (zone->posture_sensor != nullptr) {
           zone->posture_sensor->publish_state("none");
         }
@@ -1015,6 +1073,10 @@ void FP2Component::check_initialization_() {
       }
       if (global_motion_sensor_ != nullptr) global_motion_sensor_->publish_state(false);
       if (people_count_sensor_ != nullptr) people_count_sensor_->publish_state(0);
+      if (max_target_speed_sensor_ != nullptr) max_target_speed_sensor_->publish_state(0.0f);
+      if (max_target_snr_sensor_ != nullptr) max_target_snr_sensor_->publish_state(0.0f);
+      if (primary_posture_sensor_ != nullptr) primary_posture_sensor_->publish_state("none");
+      if (proximity_event_sensor_ != nullptr) proximity_event_sensor_->publish_state("none");
       if (fall_detection_sensor_ != nullptr) fall_detection_sensor_->publish_state(false);
       if (!have_fresh_vitals) {
         if (sleep_state_sensor_ != nullptr) sleep_state_sensor_->publish_state("none");
@@ -1463,13 +1525,26 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
         break;
 
     case AttrId::DEBUG_LOG:
-        // 0x0201 — Debug log string from radar MCU (only when debug_mode enabled)
-        if (debug_mode_ && payload.size() >= 5 && payload[2] == 0x05) {
+        // 0x0201 — Debug log string from radar MCU
+        if ((debug_mode_ || debug_log_sensor_ != nullptr) &&
+            payload.size() >= 5 && payload[2] == 0x05) {
             // STRING type: [SubID 2B] [Type 0x05] [Len_HI] [Len_LO] [chars...]
             uint16_t str_len = (payload[3] << 8) | payload[4];
             if (payload.size() >= 5 + str_len) {
                 std::string msg(payload.begin() + 5, payload.begin() + 5 + str_len);
-                ESP_LOGW(TAG, "[RADAR] %s", msg.c_str());
+                while (!msg.empty() && msg.back() == '\0') {
+                    msg.pop_back();
+                }
+                if (debug_mode_) {
+                    ESP_LOGW(TAG, "[RADAR] %s", msg.c_str());
+                }
+                if (debug_log_sensor_ != nullptr) {
+                    if (msg.size() > 255) {
+                        debug_log_sensor_->publish_state(msg.substr(0, 255));
+                    } else {
+                        debug_log_sensor_->publish_state(msg);
+                    }
+                }
             }
         }
         break;
@@ -1506,10 +1581,16 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
               case 0x02:  // last person leaving
               case 0x08:  // zone empty
                 break;
-              case 0x10:  // a target came near the zone (may be outside it)
-              case 0x20:  // a target moved away from it
+              case 0x10:  // a target came near the zone (approach margin)
+              case 0x20:  // a target moved away from the zone
                 known = false;
-                ESP_LOGD(TAG, "Zone %u: approach/away event 0x%02X, ignored", zone_id, state);
+                for (auto &z : zones_) {
+                  if (z->id == zone_id) {
+                    z->publish_approach(state == 0x10);
+                    break;
+                  }
+                }
+                ESP_LOGD(TAG, "Zone %u: approach/away event 0x%02X", zone_id, state);
                 break;
               default:
                 known = false;
@@ -1539,6 +1620,12 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
             bool active = state == 0 || state == 2 || state == 4 || state == 6 || state == 7;
             if (global_motion_sensor_ != nullptr) {
                 global_motion_sensor_->publish_state(active);
+            }
+            if (proximity_event_sensor_ != nullptr) {
+                std::string ev = proximity_event_name(state);
+                if (!proximity_event_sensor_->has_state() || proximity_event_sensor_->state != ev) {
+                    proximity_event_sensor_->publish_state(ev);
+                }
             }
             ESP_LOGD(TAG, "Global motion report: state=%u active=%s", state, active ? "yes" : "no");
         }
@@ -1578,6 +1665,7 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
                 for (auto &z : zones_) {
                     z->publish_presence(false);
                     z->publish_motion(false);
+                    z->publish_approach(false);
                     if (z->zone_people_count_sensor != nullptr) {
                         z->zone_people_count_sensor->publish_state(0);
                     }
@@ -1587,6 +1675,18 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
                 }
                 if (people_count_sensor_ != nullptr) {
                     people_count_sensor_->publish_state(0);
+                }
+                if (max_target_speed_sensor_ != nullptr) {
+                    max_target_speed_sensor_->publish_state(0.0f);
+                }
+                if (max_target_snr_sensor_ != nullptr) {
+                    max_target_snr_sensor_->publish_state(0.0f);
+                }
+                if (primary_posture_sensor_ != nullptr) {
+                    primary_posture_sensor_->publish_state("none");
+                }
+                if (proximity_event_sensor_ != nullptr) {
+                    proximity_event_sensor_->publish_state("none");
                 }
                 // FW1 sends no 0x0117 frame once the count is 0, so the last
                 // target list would stay on the map: clear it here.
@@ -1627,6 +1727,9 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
             // The most people seen in the last ~60 s (FW1 keeps a 400-frame
             // window peak), sent on change. Not a live count: 0x0164 is.
             ESP_LOGD(TAG, "People peak over the last minute (0x0165): %u", (unsigned) count);
+            if (peak_people_count_sensor_ != nullptr) {
+                peak_people_count_sensor_->publish_state((float) count);
+            }
         }
         break;
 
@@ -1652,6 +1755,9 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
                 | ((uint32_t) payload[5]) << 8
                 | ((uint32_t) payload[6]);
             ESP_LOGD(TAG, "Received realtime count report: %" PRIu32 "", count);
+            if (new_tracks_count_sensor_ != nullptr) {
+                new_tracks_count_sensor_->publish_state((float) count);
+            }
         }
         break;
 
@@ -1711,14 +1817,19 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
 
                 // Not an occupancy count: FW1 FUN_0001670c adds 1 each time a
                 // track enters the zone, and FUN_000156cc reports and zeroes
-                // the counters about every 30 min. Logged only (and 0x0158,
-                // which enables it, is no longer sent).
+                // the counters about every 30 min.
                 if (zone_id == 0) {
                     ESP_LOGD(TAG, "Whole room: %u entries, %u s dwell since the last report (0x0155)",
                              people_count, (unsigned) dwell_time);
                 } else {
                     ESP_LOGD(TAG, "Zone %u: %u entries, %u s dwell since the last report (0x0155)",
                              zone_id, people_count, (unsigned) dwell_time);
+                }
+                if (people_entries_sensor_ != nullptr) {
+                    people_entries_sensor_->publish_state((float) people_count);
+                }
+                if (dwell_time_sensor_ != nullptr) {
+                    dwell_time_sensor_->publish_state((float) dwell_time);
                 }
             }
         }
@@ -1887,7 +1998,11 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
     case AttrId::SLEEP_EVENT:
         // Sleep event: UINT8 (type of sleep event)
         if (payload.size() >= 4 && payload[2] == 0x00) {
-            ESP_LOGI(TAG, "Sleep event: type=%u", payload[3]);
+            uint8_t ev = payload[3];
+            ESP_LOGI(TAG, "Sleep event: type=%u", ev);
+            if (sleep_event_sensor_ != nullptr) {
+                sleep_event_sensor_->publish_state((float) ev);
+            }
         }
         break;
 
@@ -2084,20 +2199,63 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
     std::array<uint8_t, 31> per_zone{};
     std::array<uint8_t, 31> zone_posture{};  // 0 = no posture seen in the zone
     const bool postures = posture_reports_wanted_();
+    uint8_t primary_posture = 0;
+    int max_speed_cm_s = 0;
+    uint16_t max_snr = 0;
     uint8_t n = payload.size() > 5 ? payload[5] : 0;
     for (int i = 0; i < n; i++) {
       size_t off = 6 + (size_t) i * 14;
       if (off + 14 > payload.size())
         break;
       uint8_t tid = payload[off];
-      uint8_t zid = payload[off + 13];
+      int16_t spd_raw = static_cast<int16_t>((static_cast<uint16_t>(payload[off + 7]) << 8) | payload[off + 8]);
+      int spd_abs = std::abs(static_cast<int>(spd_raw));
+      if (spd_abs > max_speed_cm_s)
+        max_speed_cm_s = spd_abs;
+      uint16_t snr = (static_cast<uint16_t>(payload[off + 9]) << 8) | payload[off + 10];
+      if (snr > max_snr)
+        max_snr = snr;
       uint8_t raw = payload[off + 12];
+      uint8_t zid = payload[off + 13];
+      if (postures && primary_posture == 0 && raw >= 1 && raw <= 3)
+        primary_posture = raw;
       if (tid < track_zone_.size())
         track_zone_[tid] = zid;
       if (zid > 0 && zid < per_zone.size()) {
         per_zone[zid]++;
         if (postures && zone_posture[zid] == 0 && raw >= 1 && raw <= 3)
           zone_posture[zid] = raw;
+      }
+    }
+    if (postures && primary_posture_sensor_ != nullptr) {
+      const char *p = posture_name(primary_posture);
+      if (!primary_posture_sensor_->has_state() || primary_posture_sensor_->state != p)
+        primary_posture_sensor_->publish_state(p);
+    }
+    if (max_target_speed_sensor_ != nullptr || max_target_snr_sensor_ != nullptr) {
+      const uint32_t now_ms = millis();
+      const bool due = (n == 0) || (now_ms - last_speed_snr_publish_millis_ >= target_tracking_interval_ms_);
+      if (due) {
+        bool published = false;
+        if (max_target_speed_sensor_ != nullptr) {
+          float spd_m_s = static_cast<float>(max_speed_cm_s) / 100.0f;
+          float last = max_target_speed_sensor_->get_raw_state();
+          if (std::isnan(last) || std::abs(spd_m_s - last) >= 0.01f) {
+            max_target_speed_sensor_->publish_state(spd_m_s);
+            published = true;
+          }
+        }
+        if (max_target_snr_sensor_ != nullptr) {
+          float snr_f = static_cast<float>(max_snr);
+          float last = max_target_snr_sensor_->get_raw_state();
+          if (std::isnan(last) || std::abs(snr_f - last) >= 1.0f) {
+            max_target_snr_sensor_->publish_state(snr_f);
+            published = true;
+          }
+        }
+        if (published || n == 0) {
+          last_speed_snr_publish_millis_ = now_ms;
+        }
       }
     }
     for (auto *z : zones_) {
@@ -2155,7 +2313,7 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
 bool FP2Component::posture_reports_wanted_() const {
   if (disable_extended_reports_)
     return false;
-  if (heatmap_sensor_ != nullptr)
+  if (heatmap_sensor_ != nullptr || primary_posture_sensor_ != nullptr)
     return true;
   for (auto *z : zones_)
     if (z->posture_sensor != nullptr)
@@ -2744,8 +2902,9 @@ void FP2Component::send_zone_(FP2Zone *zone) {
     uint16_t sens_val = (zone->id << 8) | (zone->sensitivity & 0xFF);
     enqueue_command_(OpCode::WRITE, AttrId::ZONE_SENSITIVITY, sens_val);
     // A zone that was empty comes back with approach/away events on
-    // (FW1 FUN_0000ca10 clears cfg+0xb01+id); turn them off again.
-    enqueue_command_(OpCode::WRITE, AttrId::ZONE_CLOSE_AWAY_ENABLE, (uint16_t)(zone->id << 8));
+    // (FW1 FUN_0000ca10 clears cfg+0xb01+id); restore per-zone setting.
+    uint16_t close_away = static_cast<uint16_t>((zone->id << 8) | (zone->approach_sensor != nullptr ? 1 : 0));
+    enqueue_command_(OpCode::WRITE, AttrId::ZONE_CLOSE_AWAY_ENABLE, close_away);
   }
   zone->publish_map(grid_to_hex_card_format(zone->grid));
 }
