@@ -74,6 +74,8 @@ struct FP2Zone : public Component {
   }
 
   void set_card_name(const std::string &name) { this->card_name = name; }
+  // A spare zone from zone_slots (1..N), filled in from the card; 0 for a YAML zone.
+  void set_slot(uint8_t slot) { this->slot = slot; }
   void set_posture_sensor(text_sensor::TextSensor *sensor) {
     this->posture_sensor = sensor;
   }
@@ -106,6 +108,7 @@ struct FP2Zone : public Component {
   }
 
   uint8_t id;
+  uint8_t slot{0};
   esphome::binary_sensor::BinarySensor *presence_sensor{nullptr};
   esphome::binary_sensor::BinarySensor *motion_sensor{nullptr};
   esphome::binary_sensor::BinarySensor *approach_sensor{nullptr};
@@ -145,6 +148,47 @@ struct MapZonePref {
 static const size_t ZONE_LABEL_MAX = 31;  // bytes of UTF-8
 struct MapZoneLabelPref {
   char label[ZONE_LABEL_MAX + 1];
+};
+// The mount and left/right mirror set from the card. yaml_hash covers the
+// YAML values, as for the grids: a YAML change wins. 0 = nothing saved.
+// Objects drawn on the card's map (furniture, doors, windows...), saved on the
+// device. Positions and sizes are in quarter metres in the radar's grid
+// (x from radar column 0's left edge, y from row 0's top), so they stay put
+// in the room whatever the mount. They have no YAML version.
+static const size_t MAP_OBJECTS_MAX = 16;
+static const size_t MAP_OBJECT_LABEL_MAX = 15;  // bytes of UTF-8
+struct MapObject {
+  uint8_t type;  // MAP_OBJECT_TYPES index + 1; 0 = unused slot
+  uint8_t x, y, w, h;
+  uint8_t rot;   // quarter turns, 0-3
+  char label[MAP_OBJECT_LABEL_MAX + 1];
+};
+struct MapObjectsPref {
+  uint8_t count;
+  MapObject items[MAP_OBJECTS_MAX];
+};
+// Zone colours picked in the card, by radar zone ID: 0 = automatic,
+// 1-10 = the card's palette.
+struct MapZoneColorsPref {
+  uint8_t color[32];
+};
+
+// Settings changed from the card (bits in mask say which). Tied to the YAML
+// values like the grids: a YAML change wins.
+struct MapSettingsPref {
+  uint32_t yaml_hash;
+  uint8_t mask;
+  uint8_t presence_sensitivity;   // 0x0111, 1-3
+  uint8_t fall_sensitivity;       // 0x0123, 0-3
+  uint8_t sleep_mount_position;   // 0x0168, 0-3
+  uint16_t sleep_bed_height;      // 0x0177, cm
+  uint16_t overhead_height;       // 0x0178, cm
+  uint32_t sleep_zone_size;       // 0x0169, (width_cm << 16) | length_cm
+};
+struct MapMountPref {
+  uint32_t yaml_hash;
+  uint8_t mounting_position;  // 1 wall, 2 left corner, 3 right corner
+  uint8_t left_right_reverse;
 };
 
 enum class MapLayer : uint8_t { EDGE = 0, EXIT = 1, INTERFERENCE = 2 };
@@ -636,15 +680,8 @@ public:
   }
   void set_mounting_position_sensor(text_sensor::TextSensor *sensor) {
     mounting_position_sensor_ = sensor;
-    if (mounting_position_sensor_ != nullptr) {
-      const char* pos_str;
-      switch (mounting_position_) {
-        case 0x02: pos_str = "left_upper_corner"; break;
-        case 0x03: pos_str = "right_upper_corner"; break;
-        default: pos_str = "wall"; break;
-      }
-      mounting_position_sensor_->publish_state(pos_str);
-    }
+    if (mounting_position_sensor_ != nullptr)
+      mounting_position_sensor_->publish_state(get_mounting_position_string_());
   }
   // Live accel-derived orientation (independent of YAML mounting_position).
   // This is the value we send to the radar in response to its 0x0143
@@ -800,6 +837,23 @@ protected:
   // Configuration State
   uint8_t mounting_position_{0x01}; // Default Wall
   bool left_right_reverse_{false};
+  // As compiled from YAML; mounting_position_ / left_right_reverse_ may have
+  // been changed from the card since (mount_overridden_).
+  uint8_t yaml_mounting_position_{0x01};
+  bool yaml_left_right_reverse_{false};
+  bool mount_overridden_{false};
+  ESPPreferenceObject mount_pref_;
+  // Settings the card can change, as compiled from YAML, and which of them
+  // the card has changed (MapSettingsPref::mask bits, SETTING_*).
+  MapObjectsPref objects_{};
+  ESPPreferenceObject objects_pref_;
+  MapZoneColorsPref zone_colors_{};
+  ESPPreferenceObject zone_colors_pref_;
+  MapSettingsPref yaml_settings_{};
+  uint8_t settings_mask_{0};
+  ESPPreferenceObject settings_pref_;
+  static constexpr uint8_t SETTING_PRESENCE = 1, SETTING_FALL = 2, SETTING_SLEEP_POS = 4, SETTING_BED = 8,
+                           SETTING_CEILING = 16, SETTING_SLEEP_SIZE = 32;
   uint8_t fall_detection_sensitivity_{1};
   uint32_t fall_overtime_period_{0};    // 0 = not configured (ms)
   uint16_t fall_delay_time_{0};         // 0 = not configured
@@ -839,9 +893,24 @@ protected:
   void persist_layer_(MapLayer layer);
   void persist_zone_(FP2Zone *zone);
   void send_layer_(MapLayer layer);
-  void send_zone_(FP2Zone *zone);
+  // send_activation: also resend the zone list (0x0202) when a spare zone
+  // changes; reset_map_to_yaml_ sends it once for all of them instead.
+  void send_zone_(FP2Zone *zone, bool send_activation = true);
+  void send_zone_activation_();
+  bool zone_active_(const FP2Zone *zone) const;
   void reset_map_to_yaml_();
   void apply_map_json_(const std::string &config, JsonObject root);
+  // Sets the mount and mirror, sends them to the radar if it is set up, and
+  // publishes the mounting text sensor. persist: save them on the device.
+  void apply_mount_(uint8_t mounting_position, bool left_right_reverse, bool persist);
+  // The settings as they are now, and their hash for MapSettingsPref.
+  MapSettingsPref current_settings_() const;
+  static uint32_t settings_hash_(const MapSettingsPref &s);
+  // Sends one setting (SETTING_* bit) to the radar, if it is set up.
+  void send_setting_(uint8_t bit);
+  uint32_t mount_yaml_hash_() const {
+    return 0x4D300000UL | (static_cast<uint32_t>(yaml_mounting_position_) << 8) | (yaml_left_right_reverse_ ? 1 : 0);
+  }
   static uint32_t map_hash_(const GridMap &grid, uint8_t extra);
 
   // Global zone
@@ -1020,6 +1089,11 @@ protected:
   uint32_t last_command_sent_millis_{0};
   static const uint32_t ACK_TIMEOUT_MS = 500;
   static const uint8_t MAX_RETRIES = 3;
+  // Zero bytes sent before a retry, so a WRITE the radar got only part of
+  // can't swallow the retry: its parser finishes a frame with whatever bytes
+  // follow (from the header's length), then hunts for the next 0x55. 64 is
+  // more than the rest of the longest frame we send (0x0114, 56 bytes).
+  static const size_t RESYNC_ZERO_BYTES = 64;
 
   void enqueue_command_(OpCode type, AttrId attr_id, uint8_t byte_val);
   void enqueue_command_(OpCode type, AttrId attr_id, uint16_t word_val);
@@ -1097,7 +1171,10 @@ protected:
   uint32_t post_ota_reset_deadline_{0};    // after a good OTA: reset only if no heartbeat by then
   // Per-radar-boot init bookkeeping (reset whenever the radar restarts).
   bool reinit_done_{false};                // the 45 s re-init has run for this boot
-  bool first_temp_seen_{false};            // first 0x0128 of this boot (radar fully up)
+  uint8_t heartbeats_this_boot_{0};        // heartbeats since the radar restarted (init waits for 2)
+  // The radar's frame loop runs: its second heartbeat since it restarted (the
+  // first comes from its boot code). Until then the command queue holds.
+  bool radar_running_() const { return heartbeats_this_boot_ >= 2; }
   uint32_t first_heartbeat_millis_{0};     // first heartbeat of this boot
   bool awaiting_mode_restart_{false};      // WORK_MODE queued; ignore old-firmware heartbeats
   bool boot_states_published_{false};      // "no occupancy" states published for this boot

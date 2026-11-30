@@ -11,6 +11,8 @@
       and open http://localhost:8765/fp2-card-test.html
       It stubs the Home Assistant elements the card uses, and fakes the sensor:
       entities, two people walking around, and the get/set_map_config actions.
+      It also answers the Aqara FP2 integration's commands; add ?standalone to
+      the URL for the card on its own, without the integration.
     -->
     <style>
       :root, body.light {
@@ -112,25 +114,46 @@
       const intf = blank.slice(); intf[4] = "............X.";
 
       const fw = {
-        yaml: { edge_grid: "0".repeat(56), exit_grid: "0".repeat(56), interference_grid: "0".repeat(56), zones: [[userHex(bed), 3], [userHex(desk), 2]] },
+        // Bed and Desk from the YAML, then two spare zones (zone_slots: 2).
+        yaml: { edge_grid: "0".repeat(56), exit_grid: "0".repeat(56), interference_grid: "0".repeat(56),
+          zones: [[userHex(bed), 3], [userHex(desk), 2], ["0".repeat(56), 2], ["0".repeat(56), 2]] },
+        yamlLabels: ["Bed", "Desk", "Zone Slot 1", "Zone Slot 2"],
         live: null,
         overrides: { edge: false, exit: false, interference: false },
-        zoneOverride: [false, false],
-        labels: [null, null],
+        zoneOverride: [false, false, false, false],
+        labels: [null, null, null, null],
+        mount: "wall", lr: false, // as set from the card; the YAML has wall, no mirror
+        yamlSettings: { presence_sensitivity: 2, fall_detection_sensitivity: 1, sleep_mount_position: 0, sleep_bed_height: 45, overhead_height: null, sleep_zone_size: { width: 160, length: 200 } },
+        settings: null,
+        objects: [], colors: [0, 0, 0, 0],
       };
+      fw.settings = JSON.parse(JSON.stringify(fw.yamlSettings));
+      const MOUNT_NAMES = { wall: "wall", left_corner: "left_upper_corner", right_corner: "right_upper_corner", left_upper_corner: "left_upper_corner", right_upper_corner: "right_upper_corner" };
+      const MOUNT_OFF = { wall: 1, left_upper_corner: 0, right_upper_corner: 2 };
+      const zoneEntityNames = [
+        { presence: "Bed Presence", motion: "Bed Motion", people: "Bed People Count", posture: "Bed Posture" },
+        { presence: "Desk Presence" },
+        { presence: "Zone Slot 1 Presence", motion: "Zone Slot 1 Motion", people: "Zone Slot 1 People Count", posture: "Zone Slot 1 Posture" },
+        { presence: "Zone Slot 2 Presence", motion: "Zone Slot 2 Motion", people: "Zone Slot 2 People Count", posture: "Zone Slot 2 Posture" },
+      ];
       fw.live = { edge_grid: userHex(edge), exit_grid: userHex(exit), interference_grid: userHex(intf), zones: fw.yaml.zones.map(([g, s]) => ({ grid: g, sensitivity: s })) };
       fw.overrides.edge = fw.overrides.exit = fw.overrides.interference = true;
 
       const mapJson = () => ({
-        version: 2, mounting_position: "wall", grid_col_offset: OFF, left_right_reverse: false, posture_reports: true, heatmap: true,
+        version: 2, mounting_position: MOUNT_NAMES[fw.mount], grid_col_offset: MOUNT_OFF[MOUNT_NAMES[fw.mount]], left_right_reverse: fw.lr,
+        mount_settable: true, mount_overridden: fw.mount !== "wall" || fw.lr, yaml_mounting_position: "wall", yaml_left_right_reverse: false,
+        settings_settable: true, settings: JSON.parse(JSON.stringify(fw.settings)), yaml_settings: JSON.parse(JSON.stringify(fw.yamlSettings)),
+        settings_overridden: Object.fromEntries(Object.keys(fw.settings).map((k) => [k, JSON.stringify(fw.settings[k]) !== JSON.stringify(fw.yamlSettings[k])])),
+        pet_filter: false,
+        objects_settable: true, objects_max: 16, objects: JSON.parse(JSON.stringify(fw.objects)),
+        posture_reports: true, heatmap: true,
         edge_grid: fw.live.edge_grid, exit_grid: fw.live.exit_grid, interference_grid: fw.live.interference_grid,
         overrides: { ...fw.overrides },
-        zones: [
-          { index: 0, id: 1, label: fw.labels[0] || "Bed", yaml_label: "Bed", label_overridden: !!fw.labels[0], sensitivity: fw.live.zones[0].sensitivity, grid: fw.live.zones[0].grid, overridden: fw.zoneOverride[0], name: "Bed Presence",
-            entities: { presence: "Bed Presence", motion: "Bed Motion", people: "Bed People Count", posture: "Bed Posture" } },
-          { index: 1, id: 2, label: fw.labels[1] || "Desk", yaml_label: "Desk", label_overridden: !!fw.labels[1], sensitivity: fw.live.zones[1].sensitivity, grid: fw.live.zones[1].grid, overridden: fw.zoneOverride[1], name: "Desk Presence",
-            entities: { presence: "Desk Presence" } },
-        ],
+        zones: fw.yamlLabels.map((yl, i) => ({
+          index: i, id: i + 1, label: fw.labels[i] || yl, yaml_label: yl, label_overridden: !!fw.labels[i], color: fw.colors[i], sensitivity: fw.live.zones[i].sensitivity,
+          grid: fw.live.zones[i].grid, overridden: fw.zoneOverride[i], name: zoneEntityNames[i].presence, entities: zoneEntityNames[i],
+          ...(i >= 2 ? { slot: i - 1 } : {}),
+        })),
       });
 
       // Mirrors FP2Component::apply_map_json_.
@@ -140,14 +163,34 @@
         if (cfg.reset) {
           fw.live = { edge_grid: fw.yaml.edge_grid, exit_grid: fw.yaml.exit_grid, interference_grid: fw.yaml.interference_grid, zones: fw.yaml.zones.map(([g, s]) => ({ grid: g, sensitivity: s })) };
           fw.overrides = { edge: false, exit: false, interference: false };
-          fw.zoneOverride = [false, false];
-          fw.labels = [null, null];
+          fw.zoneOverride = fw.yamlLabels.map(() => false);
+          fw.labels = fw.yamlLabels.map(() => null);
+          fw.mount = "wall"; fw.lr = false;
+          fw.settings = JSON.parse(JSON.stringify(fw.yamlSettings));
           return { success: true, map: mapJson() };
         }
         const hexOk = (v) => typeof v === "string" && /^[0-9a-fA-F]{56}$/.test(v);
+        if ("mounting_position" in cfg && !MOUNT_NAMES[cfg.mounting_position]) return { success: false, error: "mounting_position must be wall, left_corner or right_corner" };
+        if ("left_right_reverse" in cfg && typeof cfg.left_right_reverse !== "boolean") return { success: false, error: "left_right_reverse must be true or false" };
+        if ("mounting_position" in cfg) fw.mount = cfg.mounting_position.replace("_upper", "");
+        if ("left_right_reverse" in cfg) fw.lr = cfg.left_right_reverse;
+        const RANGES = { presence_sensitivity: [1, 3], fall_detection_sensitivity: [0, 3], sleep_mount_position: [0, 3], sleep_bed_height: [1, 150], overhead_height: [150, 400] };
+        for (const [k, v] of Object.entries(cfg.settings || {})) {
+          if (k === "sleep_zone_size") {
+            if (!(v && v.width >= 50 && v.width <= 1000 && v.length >= 50 && v.length <= 1000)) return { success: false, error: "sleep_zone_size needs width and length of 50-1000 cm" };
+          } else if (!RANGES[k] || !Number.isInteger(v) || v < RANGES[k][0] || v > RANGES[k][1]) return { success: false, error: `${k} out of range` };
+        }
+        for (const [k, v] of Object.entries(cfg.settings || {})) fw.settings[k] = k === "sleep_zone_size" ? { width: v.width, length: v.length } : v;
+        const TYPES = ["bed", "sofa", "chair", "desk", "table", "tv", "wardrobe", "door", "window", "fan", "curtain", "plant", "other"];
+        if ("objects" in cfg) {
+          if (!Array.isArray(cfg.objects) || cfg.objects.length > 16) return { success: false, error: "at most 16 objects" };
+          for (const o of cfg.objects) if (!TYPES.includes(o.type) || !(o.x >= 0 && o.x <= 63 && o.y >= 0 && o.y <= 79 && o.w >= 1 && o.w <= 64 && o.h >= 1 && o.h <= 80)) return { success: false, error: "bad object" };
+          fw.objects = cfg.objects.map((o) => ({ type: o.type, x: o.x, y: o.y, w: o.w, h: o.h, rot: o.rot || 0, label: (o.label || "").slice(0, 15) }));
+        }
+        for (const z of cfg.zones || []) if ("color" in z) fw.colors[z.index] = z.color;
         for (const k of ["edge_grid", "exit_grid", "interference_grid"]) if (k in cfg && !hexOk(cfg[k])) return { success: false, error: "grids must be 56-character hex strings" };
         for (const z of cfg.zones || []) {
-          if (!(z.index >= 0 && z.index < 2)) return { success: false, error: "zone index out of range" };
+          if (!(z.index >= 0 && z.index < fw.yamlLabels.length)) return { success: false, error: "zone index out of range" };
           if ("grid" in z && !hexOk(z.grid)) return { success: false, error: "zone grids must be 56-character hex strings" };
           if ("sensitivity" in z && !(z.sensitivity >= 1 && z.sensitivity <= 3)) return { success: false, error: "zone sensitivity must be 1 (low), 2 (medium) or 3 (high)" };
           if ("label" in z && (typeof z.label !== "string" || new TextEncoder().encode(z.label.trim()).length > 31)) return { success: false, error: "zone labels can be at most 31 bytes" };
@@ -156,7 +199,7 @@
         for (const z of cfg.zones || []) {
           if (z.grid) fw.live.zones[z.index].grid = z.grid;
           if (z.sensitivity) fw.live.zones[z.index].sensitivity = z.sensitivity;
-          if ("label" in z) { const l = z.label.trim(); fw.labels[z.index] = l && l !== ["Bed", "Desk"][z.index] ? l : null; }
+          if ("label" in z) { const l = z.label.trim(); fw.labels[z.index] = l && l !== fw.yamlLabels[z.index] ? l : null; }
           if ("grid" in z || "sensitivity" in z) fw.zoneOverride[z.index] = true;
         }
         return { success: true, map: mapJson() };
@@ -173,6 +216,7 @@
         "sensor.fp2_bedroom_sleep_state": "Sleep State", "binary_sensor.fp2_bedroom_sleep_presence": "Sleep Presence",
         "binary_sensor.fp2_bedroom_fall_detected": "Fall Detected",
         "button.fp2_bedroom_calibrate_room_boundaries": "Calibrate Room Boundaries", "button.fp2_bedroom_calibrate_interference": "Calibrate Interference",
+        "button.fp2_bedroom_delete_false_targets": "Delete False Targets",
         "binary_sensor.fp2_bedroom_bed_presence": "Bed Presence", "binary_sensor.fp2_bedroom_bed_motion": "Bed Motion",
         "sensor.fp2_bedroom_bed_people_count": "Bed People Count", "sensor.fp2_bedroom_bed_posture": "Bed Posture",
         "binary_sensor.fp2_bedroom_desk_presence": "Desk Presence",
@@ -181,6 +225,33 @@
       };
       const states = {};
       const set = (id, state, attrs = {}) => (states[id] = { entity_id: id, state: String(state), attributes: { friendly_name: `FP2 Bedroom ${ents[id] || id}`, ...attrs }, last_changed: new Date().toISOString() });
+      // Entity registry: YAML (original) names, names set in Home Assistant,
+      // and disabled entities (the spare zones' until a zone takes them).
+      const reg = Object.fromEntries(Object.entries(ents).map(([id, n]) => [id, { original: n, name: null, disabled: false }]));
+      for (const k of [1, 2])
+        for (const [dom, suf] of [["binary_sensor", "Presence"], ["binary_sensor", "Motion"], ["sensor", "People Count"], ["sensor", "Posture"]])
+          reg[`${dom}.fp2_bedroom_zone_slot_${k}_${suf.toLowerCase().replace(/ /g, "_")}`] = { original: `Zone Slot ${k} ${suf}`, name: null, disabled: true };
+      const slugJs = (v) => String(v).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+      // Mirrors map_actions.name_zone.
+      function nameZone(msg) {
+        const out = {};
+        const label = (msg.label || "").trim();
+        for (const [id, e] of Object.entries({ ...reg })) {
+          if (!msg.names.includes(e.original)) continue;
+          e.name = !label || label === msg.yaml_label ? null
+            : e.original.startsWith(msg.yaml_label) ? label + e.original.slice(msg.yaml_label.length) : `${label} ${e.original}`;
+          if (msg.enabled === true) e.disabled = false;
+          if (msg.enabled === false) e.disabled = true;
+          const newId = msg.rename_entity_ids && e.name ? `${id.split(".")[0]}.fp2_bedroom_${slugJs(e.name)}` : id;
+          if (newId !== id) { delete reg[id]; reg[newId] = e; }
+          // What Home Assistant shows: only enabled entities have a state.
+          delete ents[id]; delete states[id];
+          if (!e.disabled) { ents[newId] = e.name || e.original; set(newId, newId.startsWith("binary_sensor") ? "off" : newId.endsWith("_posture") ? "none" : 0); }
+          out[e.original] = newId;
+        }
+        setTimeout(push, 0);
+        return { entities: out };
+      }
       set("binary_sensor.fp2_bedroom_global_presence", "on");
       set("binary_sensor.fp2_bedroom_global_motion", "on");
       set("sensor.fp2_bedroom_total_people", 2);
@@ -194,6 +265,7 @@
       set("binary_sensor.fp2_bedroom_sleep_presence", "on");
       set("binary_sensor.fp2_bedroom_fall_detected", "off");
       set("button.fp2_bedroom_calibrate_room_boundaries", "unknown");
+      set("button.fp2_bedroom_delete_false_targets", "unknown");
       set("button.fp2_bedroom_calibrate_interference", "unknown");
       set("binary_sensor.fp2_bedroom_bed_presence", "off");
       set("binary_sensor.fp2_bedroom_bed_motion", "off");
@@ -281,19 +353,38 @@
 
       let saveEnabled = true;
       let archiveEnabled = true;
+      const standalone = new URLSearchParams(location.search).has("standalone"); // no Aqara FP2 integration
       const services = () => ({ esphome: { fp2_bedroom_get_map_config: {}, ...(saveEnabled ? { fp2_bedroom_set_map_config: {} } : {}) } });
 
       function makeHass() {
         return {
           states: { ...states },
           entities: Object.fromEntries(Object.keys(ents).map((id) => [id, { entity_id: id, device_id: DEV, platform: "esphome" }])),
-          devices: { [DEV]: { id: DEV, name: "FP2 Bedroom", name_by_user: null } },
+          devices: { [DEV]: { id: DEV, name: "FP2 Bedroom", name_by_user: window.__devName || null } },
           services: services(),
           themes: { darkMode: document.body.classList.contains("dark") },
           config: { time_zone: "Europe/London" },
           callWS: async (msg) => {
             log(`callWS ${msg.type} ${msg.start_time || msg.start || "(all)"} → ${msg.end_time || msg.end}${msg.hours ? " hours " + msg.hours : ""}${msg.weekdays ? " days " + msg.weekdays : ""}${msg.cells ? ` cells ${msg.cells.length}` : ""}`);
             await new Promise((r) => setTimeout(r, 300));
+            if (msg.type === "config/device_registry/update") {
+              window.__devName = msg.name_by_user;
+              return { id: msg.device_id, name_by_user: msg.name_by_user };
+            }
+            if (msg.type === "aqara_fp2/map_actions") {
+              // Mirrors the integration: the node name from the device's ESPHome entry.
+              if (standalone) throw { code: "unknown_command", message: "Unknown command." };
+              const svc = services().esphome;
+              return { prefix: "fp2_bedroom", actions: ["get_map_config", "set_map_config"].filter((a) => svc[`fp2_bedroom_${a}`]) };
+            }
+            if (msg.type === "aqara_fp2/zone_entities") {
+              if (standalone) throw { code: "unknown_command", message: "Unknown command." };
+              return { entities: Object.fromEntries(Object.entries(reg).map(([id, e]) => [e.original, { entity_id: id, name: e.name, disabled: e.disabled }])) };
+            }
+            if (msg.type === "aqara_fp2/name_zone") {
+              if (standalone) throw { code: "unknown_command", message: "Unknown command." };
+              return nameZone(msg);
+            }
             if (msg.type === "aqara_fp2/heatmap") {
               // Mirrors the Aqara FP2 integration's archive (400 days kept).
               if (!archiveEnabled) throw { code: "unknown_command", message: "Unknown command." };
@@ -384,7 +475,7 @@
       document.getElementById("archive").onclick = () => { archiveEnabled = !archiveEnabled; log(`heat-map archive ${archiveEnabled ? "on" : "off"}`); push(); };
       document.getElementById("nosave").onclick = () => { saveEnabled = !saveEnabled; log(`set_map_config ${saveEnabled ? "on" : "off"}`); push(); };
       document.querySelectorAll("[data-mode]").forEach((b) => (b.onclick = () => { set("select.fp2_bedroom_operating_mode", b.dataset.mode); push(); }));
-      window.__fp2 = { fw, setMap, mapJson, push, states };
+      window.__fp2 = { fw, setMap, mapJson, push, states, reg, ents };
     </script>
     <script type="module">
       import "./card.js";

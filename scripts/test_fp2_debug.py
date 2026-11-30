@@ -1,12 +1,18 @@
 """Tests for fp2_debug.py against a mock debug port (same Noise handshake and framing)."""
 
 import base64
+import contextlib
+import io
 import os
 import socket
+import struct
 import sys
 import tempfile
 import threading
+import time
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -28,10 +34,11 @@ def frame(body: bytes) -> bytes:
 class MockDevice(threading.Thread):
     """Responder side of the debug port, enough to exercise the client."""
 
-    def __init__(self, psk=KEY, split_frames=False):
+    def __init__(self, psk=KEY, split_frames=False, stall_partial=False):
         super().__init__(daemon=True)
         self.psk = psk
         self.split_frames = split_frames
+        self.stall_partial = stall_partial  # then send half a frame and go quiet
         self.srv = socket.create_server(("127.0.0.1", 0))
         self.port = self.srv.getsockname()[1]
         self.received = []
@@ -76,12 +83,20 @@ class MockDevice(threading.Thread):
             else:
                 for x in lines:
                     conn.sendall(frame(noise.encrypt(x)))
+            if self.stall_partial:
+                # On its own, after the client has read the rest, so select()
+                # reports it and the client starts reading a frame that never ends.
+                time.sleep(0.4)
+                half = frame(noise.encrypt(b'{"type":"targets","targets":[]}\n'))
+                conn.sendall(half[: len(half) // 2])
             while True:
                 msg, buf = self.recv_frame(conn, buf)
                 if msg is None:
                     break
                 for line in noise.decrypt(msg).decode().splitlines():
                     self.received.append(line)
+                    if line == "QUIT":
+                        return
                     if line == "STATUS":
                         conn.sendall(frame(noise.encrypt(
                             b'{"type":"status","mode":"NORMAL","uptime_ms":1,"heartbeat_ms":2,"init":true,'
@@ -152,6 +167,91 @@ class ClientTest(unittest.TestCase):
         client.close()
         dev.join(5)
         self.assertEqual(dev.received, ["UNSUB all", "SUB raw,accel"])
+
+
+@unittest.skipIf(NoiseConnection is None, "needs the noiseprotocol package")
+class RobustnessTest(unittest.TestCase):
+    def test_duration_with_half_a_frame(self):
+        """--duration ends on time even when a frame never finishes arriving."""
+        dev = MockDevice(stall_partial=True)
+        dev.start()
+        client = fp2_debug.DebugClient("127.0.0.1", dev.port, KEY, timeout=5)
+        args = SimpleNamespace(channels=None, cmd=None, duration=1.0, text=False)
+        start = time.monotonic()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(fp2_debug.run_print(client, args), 0)
+        self.assertLess(time.monotonic() - start, 3.0)
+        client.close()
+        dev.join(5)
+
+    def test_unknown_host_is_an_error_not_a_traceback(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = fp2_debug.main(["no-such-host.invalid", "--key", KEY_B64, "--duration", "1"])
+        self.assertEqual(code, 2)
+        self.assertIn("can't reach no-such-host.invalid", err.getvalue())
+        self.assertNotIn("Traceback", err.getvalue())
+
+    def test_bridge_survives_a_local_reset(self):
+        """A local client whose connection resets (recv raises) is dropped; the
+        bridge keeps serving the next one."""
+
+        class ResetOnRecv(socket.socket):
+            def recv(self, *args):
+                raise ConnectionResetError(104, "Connection reset by peer")
+
+        class Server(socket.socket):
+            accepted = 0
+
+            def accept(self):
+                conn, addr = super().accept()
+                Server.accepted += 1
+                if Server.accepted == 1:  # the first client's connection resets
+                    conn = ResetOnRecv(fileno=conn.detach())
+                return conn, addr
+
+        def create_server(address):
+            srv = Server()
+            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            srv.bind(address)
+            srv.listen()
+            return srv
+
+        dev = MockDevice()
+        dev.start()
+        client = fp2_debug.DebugClient("127.0.0.1", dev.port, KEY, timeout=5)
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        result = {}
+
+        def run():
+            result["code"] = fp2_debug.run_bridge(client, f"127.0.0.1:{port}")
+
+        with contextlib.redirect_stderr(io.StringIO()), mock.patch.object(fp2_debug.socket, "create_server", create_server):
+            bridge = threading.Thread(target=run)
+            bridge.start()
+            deadline = time.monotonic() + 5
+            while True:
+                try:
+                    first = socket.create_connection(("127.0.0.1", port), timeout=5)
+                    break
+                except ConnectionRefusedError:
+                    if time.monotonic() > deadline:
+                        raise
+                    time.sleep(0.05)
+            self.assertTrue(first.recv(200).startswith(b"# FP2 debug port bridge"))
+            first.sendall(b"STATUS\n")  # the bridge's recv on it raises
+            time.sleep(0.3)
+            first.close()
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as second:
+                self.assertTrue(second.recv(200).startswith(b"# FP2 debug port bridge"))
+                second.sendall(b"QUIT\n")  # the mock device then closes
+                bridge.join(5)
+        self.assertFalse(bridge.is_alive())
+        self.assertEqual(result.get("code"), 1)
+        client.close()
+        dev.join(5)
 
 
 class FormatTest(unittest.TestCase):

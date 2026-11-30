@@ -48,6 +48,23 @@ KEEP_DAYS_SELECTOR = NumberSelector(
     NumberSelectorConfig(min=0, max=3650, step=1, mode=NumberSelectorMode.BOX, unit_of_measurement="days")
 )
 HEATMAP_SUFFIX = "_occupancy_heatmap"
+# The sensor's YAML name. Renaming the entity in Home Assistant keeps it in the
+# registry's original_name and in the ESPHome unique ID, which ends with it
+# ("<MAC>/0/text_sensor/Occupancy Heatmap"; older ESPHome: "<mac>-occupancy_heatmap").
+HEATMAP_NAME = "occupancy heatmap"
+
+
+def is_heatmap_sensor(ent: er.RegistryEntry) -> bool:
+    """An FP2's occupancy heat-map sensor, also after its entity was renamed."""
+    if ent.domain != "sensor" or ent.platform != "esphome":
+        return False
+    unique_id = (ent.unique_id or "").lower()
+    return (
+        ent.entity_id.endswith(HEATMAP_SUFFIX)
+        or (ent.original_name or "").strip().lower() == HEATMAP_NAME
+        or unique_id.endswith("/" + HEATMAP_NAME)
+        or unique_id.endswith("-" + HEATMAP_NAME.replace(" ", "_"))
+    )
 
 
 async def _fp2_choices(api: AqaraAppApi) -> dict[str, str]:
@@ -65,7 +82,7 @@ def heatmap_entities(hass) -> dict[str, str]:
     dev_reg = dr.async_get(hass)
     out = {}
     for ent in ent_reg.entities.values():
-        if ent.domain != "sensor" or ent.platform != "esphome" or not ent.entity_id.endswith(HEATMAP_SUFFIX):
+        if not is_heatmap_sensor(ent):
             continue
         device = dev_reg.async_get(ent.device_id) if ent.device_id else None
         out[ent.entity_id] = (device.name_by_user or device.name) if device else ent.entity_id
@@ -89,8 +106,7 @@ class AqaraFp2ConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def async_step_heatmap(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         choices = heatmap_entities(self.hass)
-        configured = {e.data.get(CONF_ENTITY_ID) for e in self._async_current_entries() if e.data.get(CONF_KIND) == KIND_HEATMAP}
-        choices = {k: v for k, v in choices.items() if k not in configured}
+        choices = {k: v for k, v in choices.items() if not self._history_kept(k)}
         if not choices:
             return self.async_abort(reason="no_heatmap")
         if user_input is not None:
@@ -112,6 +128,16 @@ class AqaraFp2ConfigFlow(ConfigFlow, domain=DOMAIN):
             }
         )
         return self.async_show_form(step_id="heatmap", data_schema=schema)
+
+    def _history_kept(self, entity_id: str) -> bool:
+        """True if a heat-map entry exists for this sensor. Matched by the
+        registry's unique ID and ID, which survive renames; the entity ID saved
+        at setup is only a fallback for a sensor no longer in the registry."""
+        entries = [e for e in self._async_current_entries() if e.data.get(CONF_KIND) == KIND_HEATMAP]
+        reg = er.async_get(self.hass).async_get(entity_id)
+        if reg is None:
+            return any(e.data.get(CONF_ENTITY_ID) == entity_id for e in entries)
+        return any(e.unique_id == f"heatmap_{reg.unique_id}" or e.data.get(CONF_ENTITY_UUID) == reg.id for e in entries)
 
     # ----- Aqara account -----
 
@@ -242,7 +268,10 @@ class AccountOptionsFlow(OptionsFlow):
                     CONF_REPORT_DIDS: [d for d in user_input.get(CONF_REPORT_DIDS, []) if d in user_input[CONF_DIDS]],
                 }
             )
-        coordinator = self.config_entry.runtime_data
+        # Set only once the entry has loaded; until then there's no session.
+        coordinator = getattr(self.config_entry, "runtime_data", None)
+        if coordinator is None:
+            return self.async_abort(reason="not_loaded")
         try:
             choices = await _fp2_choices(coordinator.api)
         except AqaraApiError:
@@ -251,10 +280,18 @@ class AccountOptionsFlow(OptionsFlow):
         current = options.get(CONF_DIDS, [])
         for did in current:
             choices.setdefault(did, did)
+        # Devices the account no longer has: labelled, and unticked so saving drops them.
+        for did in coordinator.gone:
+            choices[did] = f"{did} (no longer in this Aqara account)"
         schema = vol.Schema(
             {
-                vol.Required(CONF_DIDS, default=current): cv.multi_select(choices),
+                vol.Required(CONF_DIDS, default=[d for d in current if d not in coordinator.gone]): cv.multi_select(choices),
                 vol.Optional(CONF_REPORT_DIDS, default=options.get(CONF_REPORT_DIDS, [])): cv.multi_select(choices),
             }
         )
         return self.async_show_form(step_id="account", data_schema=schema)
+
+    async def async_step_account(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """The form is shown as step "account" (its labels are under
+        options.step.account), so its answer arrives here."""
+        return await self.async_step_init(user_input)

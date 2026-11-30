@@ -35,7 +35,7 @@ editor. The YAML options are:
 | `show_grid` | `true` | Grid lines |
 | `show_zone_labels` | `true` | Zone name tags on the map |
 | `show_zone_list` | `true` | Zone list under the map |
-| `display_mode` | `full` | `full`: the whole 7 m × 7 m grid. `zoomed`: crop to the cells that aren't excluded |
+| `display_mode` | `full` | How the map starts: `full`, the whole 7 m × 7 m grid; `zoomed`, cropped to the cells that aren't excluded. The zoom button in the header changes it, and each browser remembers that per sensor |
 | `heatmap_range` | `24h` | The heat map's first range: `1h`, `24h`, `7d`, `30d`, `90d`, `1y` or `all` |
 | `service_prefix` | found automatically | ESPHome node name for the map actions, e.g. `fp2_bedroom` |
 | `entities` | found automatically | Entity IDs by role, e.g. `{targets: sensor.x_targets}` |
@@ -74,20 +74,35 @@ any with `entities: {<role>: <entity_id>}`.
 | `clear_edge`, `clear_interference` | `button…_clear_room_boundaries`, `button…_clear_interference` | Re-reading the map after a Clear |
 
 Zone entities are matched by the friendly names `get_map_config` reports, so
-zones can have any names. The map actions are found by the device name; if
-that fails and there is more than one FP2, set `service_prefix`. That happens
-whenever the device name doesn't match the node name, for example after the
-device was renamed in Home Assistant or its `friendly_name` changed
-([naming.md](naming.md#rename-a-unit)). `service_prefix` is the node name
-with `_` for `-`.
+zones can have any names. The map actions are named after the node name,
+`esphome.<node name>_get_map_config`.
+- **With the Aqara FP2 integration** (since the release after v2.3.0), the
+  card asks it for the device's node name, which it reads from the device's
+  ESPHome entry. Renaming the device or its entities doesn't matter.
+- **Without it**, the card guesses the node name from the device name and the
+  entity IDs. If that fails and there is more than one FP2, set
+  `service_prefix`. That happens whenever the device name doesn't match the
+  node name, for example after the device was renamed in Home Assistant or
+  its `friendly_name` changed ([naming.md](naming.md#rename-a-unit)).
+
+`service_prefix` is the node name with `_` for `-`.
 
 ## What the card shows
 
 ![Live map, dark theme](../images/card-map.png)
 
 - **Header:** the title, a warning line when the radar is booting or not
-  responding, the **live tracking** button, the **heat map** button and the
-  **pencil** (map editor).
+  responding, the **zoom** button (once there is an Excluded area: it crops
+  the map to the room), **Clear ghost targets** (it presses the sensor's
+  **Delete False Targets**, for people shown where nobody is), the **live
+  tracking** button, the **heat map** button and the **pencil** (map
+  editor).
+- **Objects:** furniture, doors and windows added in the map editor, with
+  their icon and name ([Objects tab](#objects-tab)). **Objects** in the
+  legend hides them.
+- **Walls:** where the room meets an Excluded area, from **Auto-detect** or
+  drawn, the map draws a wall. The edge of the grid isn't drawn as one. After
+  **Auto-detect** finds a boundary, the card points to the zoom button.
   Live tracking switches **Report Targets**; people appear only while it is
   on, and a banner says so when it is off and `auto_tracking` isn't set.
 - **Chips:** Occupied or Clear, people count, Motion and Fall detected (only
@@ -117,7 +132,7 @@ with `_` for `-`.
 
 ## Heat map
 
-![Heat map over the last 7 days: time per cell, the time-per-zone table, busiest spots and the day-by-hour chart](../images/card-heatmap.png)
+![Heat map over the last 7 days, with the people in the room now: time per cell, the time-per-zone table, busiest spots and the day-by-hour chart](../images/card-heatmap.png)
 
 The **heat map** button (next to the pencil) switches the map to where people
 spent time. It needs the sensor's `occupancy_heatmap` entity
@@ -133,6 +148,8 @@ spent time. It needs the sensor's `occupancy_heatmap` entity
   gives the shortest and longest times.
   - Zones, excluded areas, interference and entrances (drawn or learned) are
     drawn as outlines over it, and their legend toggles still work.
+  - With live tracking on, the people in the room are shown on it too
+    (**People** in the legend hides them).
   - Hover over or tap a square for its time, where it is, its zone and the
     split by posture.
 - **Table:** time per zone, and outside every zone, split by posture, plus
@@ -149,15 +166,66 @@ the recorder keeps (its `keep_days`), and says where the history starts.
 
 ## Map editor
 
-![Map editor, renaming the Desk zone](../images/card-editor.png)
+![Map editor, renaming the Desk zone: the tabs, tools and Save above the map](../images/card-editor.png)
 
-1. Tap the pencil. Live tracking turns on so you can see where people are.
-2. Pick a tab: **Zones**, **Excluded**, **Interference** or **Entrances**.
-3. On **Zones**, pick the zone, its **Name** and its **Sensitivity** (Low,
-   Medium, High). The name is saved on the sensor and shown on every
-   dashboard. Clear it to go back to the YAML name; entity names don't change.
-4. Drag on the map to paint. Starting on a painted cell erases.
-5. Press **Save** (it shows the number of changes), or **Cancel**.
+1. Tap the pencil. Live tracking turns on so you can see where people are:
+   zones with someone in them stay highlighted, and each zone's button says
+   who is there ("Bed · 1 person").
+2. Pick a tab: **Zones**, **Excluded**, **Interference**, **Entrances**,
+   **Objects** or **Sensor** (see below). The tabs, the drawing tools,
+   **Undo**, **Redo** and **Save** are above the map; what the tab sets is
+   below it.
+3. On **Zones**, pick the zone, its **Name**, its **Sensitivity** (Low,
+   Medium, High) and its **Colour** (Auto, or one of ten). The name and the
+   colour are saved on the sensor and shown on every dashboard. Clear the name
+   to go back to the YAML one; entity names don't change.
+4. Draw on the map with a tool:
+   - **Brush** paints cell by cell, **Box** fills the rectangle you drag, and
+     **Move** drags the whole zone or layer (it stops at the grid's edge).
+   - **Room** (on **Excluded**): drag the room's outline, and everything
+     outside it is excluded.
+   - A stroke that starts on an empty cell paints; one that starts on a
+     painted cell erases. Hold Shift to do the opposite.
+   - **Undo** and **Redo** (Ctrl+Z, Ctrl+Shift+Z) step back and forward
+     through the edit.
+
+   Each zone is one area with its own entities: painting a second desk into
+   the same zone makes it part of that zone.
+5. Press **Save** (it shows the number of changes), or **Cancel**, which asks
+   before it discards changes.
+
+- **Keyboard:** click the map or Tab to it. Arrows move a cursor, and Space
+  or Enter paints an empty cell or erases a painted one. Shift+arrows carry
+  on painting (Brush). With **Box** or **Room**, press Space at one corner
+  and again at the other; Escape cancels. With **Move**, arrows move the
+  whole zone or layer. Each key is one undo step.
+- **Changed elsewhere:** if what you are saving changed on the sensor since
+  you opened the editor (Auto-detect, another dashboard, a new install),
+  **Save** says what changed. **Save anyway** replaces it with yours; **Use
+  the sensor's map** starts again from the sensor's.
+- **Unsaved edits are kept** when the card goes away, for a dashboard view
+  change or a reload. Open the editor again and **Restore them**. They are
+  kept for the browser tab, and only while the sensor's map is unchanged.
+
+![Add zone: a new Sofa zone, named and drawn with the Box tool, with Save showing the change](../images/card-editor-add-zone.png)
+
+**Add zone** (on **Zones**) adds a zone, for example a second desk: name it,
+paint its area and press **Save**. The button shows how many spare zones are
+left. It uses one of the sensor's spare zones
+([`zone_slots`](configuration.md#zones-added-from-the-card), 4 by default).
+- The sensor stores the zone.
+- With the Aqara FP2 integration, its presence, motion and people-count
+  entities appear in Home Assistant under the zone's name within about a
+  minute.
+- **Delete zone** removes a zone added this way and disables its entities.
+- Renaming a zone renames its entities too; their entity IDs stay.
+
+With no spare zone left (or `zone_slots: 0`, or firmware older than this
+feature), **Add zone** draws the zone and **YAML** gives it, with its entities,
+to add under `zones:` after the existing zones and install. The radar takes at
+most 30 zones.
+
+![YAML: the new zone's grid as YAML](../images/card-editor-yaml.png)
 
 - **Clear** empties the current zone or layer in the editor.
 - **YAML** shows the grid as YAML for your config, and copies it when Home
@@ -168,11 +236,108 @@ the recorder keeps (its `keep_days`), and says where the history starts.
   result is saved on the sensor, and the card picks it up within about a
   minute and a half. It also re-reads the map every 2 minutes, so changes made
   elsewhere appear without a reload.
-- **Reset to YAML** (confirmed) forgets every grid saved on the sensor.
+- **Reset to YAML** (confirmed) forgets every grid saved on the sensor, and
+  the mount.
+
+![The Excluded tab: a strip by the window boxed out, with Auto-detect](../images/card-editor-excluded.png)
+
+### Objects tab
+
+![The Objects tab: the palette above the map, the objects on it, and the selected sofa with its resize handle and its Rotate, Make a zone and Delete buttons](../images/card-editor-objects.png)
+
+**Objects** adds furniture, doors and windows to the map, so it is easier to
+read: bed, sofa, chair, desk, table, TV, wardrobe, door, window, fan, curtain,
+plant or other, up to 16.
+
+- **Add** one from the palette above the map: it appears in the middle of
+  the map.
+- **Drag** an object to move it, and the handle at its corner to resize it.
+  They move in 25 cm steps.
+- **Rotate** (a quarter turn), its shortcut and **Delete** are on the map,
+  beside the selected object. Its **Name** and the same buttons are below
+  the map.
+- **Keyboard:** with the map focused, arrows move the selected object,
+  Shift+arrows resize it, R rotates it and Delete removes it.
+- **Shortcuts:**
+  - A bed, sofa, chair, desk or table: **Make a zone from it** adds a zone
+    covering it, named after it.
+  - A door: **Mark it as an entrance**.
+  - A fan, curtain or plant: **Mark it as interference**.
+- **Saving:** objects are saved on the sensor and shown on every dashboard.
+  They have no YAML version, so **Reset to YAML** keeps them. They stay where
+  they are in the room if the mount changes.
+
+![The live map with objects drawn as a floor plan: bed, desk, chair, wardrobe, door, window, curtain, plant, sofa, table and fan](../images/card-objects.png)
+
+### Sensor tab
+
+![The Sensor tab: Left corner picked, with the cells it doesn't cover listed, the detection and Sleep Monitoring settings, and Export and Import](../images/card-editor-sensor.png)
+
+**Sensor** sets how the sensor is mounted (**Wall**, **Left corner**, **Right
+corner**) and **Mirror left and right**, for when people move the wrong way
+across the map. Below them:
+
+- **Detection:** **Room sensitivity** (the global zone's) and **Fall
+  sensitivity**. While the pet filter is on, the radar holds the room
+  sensitivity at High; a new one applies once the filter is off.
+- **Sleep Monitoring:** the bed's size and position (centred, or shifted a
+  quarter of its width to one side), the mattress height and the ceiling
+  height, which Fall Detection uses too. A blank field is not set: the radar
+  keeps the last value it was given.
+
+- **Saving:** each change counts as one. It is sent to the sensor and saved
+  there, and replaces the YAML value (`mounting_position`,
+  `left_right_reverse`, `presence_sensitivity`, `fall_detection_sensitivity`,
+  `sleep_zone_size`, `sleep_mount_position`, `sleep_bed_height`,
+  `overhead_height`) until that changes. The hint under the settings shows the
+  YAML values.
+- **Zones and areas stay where they are in the room.** The map shows the part
+  the radar covers for the new mount; cells outside it are listed, because the
+  radar ignores them.
+- **Older firmware:** the tab needs firmware that can take these from Home
+  Assistant (`mount_settable`, `settings_settable` in the map); with older
+  firmware it isn't shown.
+
+### Export and import
+
+On the **Sensor** tab, under **Copy the map**:
+
+- **Export** downloads the map saved on the sensor as a file
+  (`fp2-map-<name>.json`): zones with their names, sensitivity and colours,
+  the excluded, interference and entrance areas, objects, the mount and the
+  settings. Unsaved edits aren't in it.
+- **Import** loads such a file into the editor, as one change you can undo.
+  Nothing changes on the sensor until you **Save**.
+  - Grids are kept in the radar's own columns, so they land in the same
+    place in the room whatever the new sensor's mount.
+  - A zone goes to the zone with the same number. Zones the sensor has no
+    room for are skipped, and the message says how many.
+  - The mount and settings are applied only if the sensor's firmware takes
+    them from Home Assistant.
+
+### Guided setup
+
+![Guided setup, step 1: naming the sensor](../images/card-guide.png)
+
+**Guided setup** steps through setting up a sensor, one tab at a time, with
+a bar above the map:
+
+1. **Name:** the device's name in Home Assistant (needs an admin user).
+2. **Mounting:** the Sensor tab.
+3. **Room:** the Excluded tab with the Room tool, or Auto-detect.
+4. **Entrances:** doorways, with the Box tool.
+5. **Furniture:** the Objects tab.
+6. **Zones:** draw them, or make them from the furniture.
+7. **Done:** **Save and finish**.
+
+**Back** and **Next** move between steps; **Leave the setup** keeps the edit
+open. On a sensor with nothing drawn (no excluded area, objects or zones),
+the card offers it in a banner; **Guided setup** at the bottom of the editor
+starts it any time.
 
 Saved grids replace the YAML ones until that YAML grid changes
 ([details](configuration.md#editing-grids-from-the-card)). How many zones
-there are, and their entities, come from the YAML. Without
+there are come from the YAML and `zone_slots`. Without
 `set_map_config`, **Save** and **Reset to YAML** are disabled; **YAML** works.
 
 ## Required API actions
@@ -228,8 +393,9 @@ view for one FP2 that shows every entity of
 1. Replace every `fp2_bedroom` with your device's entity prefix. It expects
    the entity names from [configuration.md](configuration.md#entities);
    delete any tile whose entity you don't have.
-2. In the map card, pick your device (or keep `entity_prefix`), and set
-   `service_prefix` to the node name if the device has been renamed.
+2. In the map card, pick your device (or keep `entity_prefix`). Without the
+   Aqara FP2 integration, also set `service_prefix` to the node name if the
+   device has been renamed.
 3. Open the dashboard's **Raw configuration editor** and paste the file as
    one entry under `views:`. With several FP2s, paste one view per unit.
 
@@ -249,15 +415,25 @@ user's 14 columns as they were.
 | Key | Meaning |
 |-----|---------|
 | `version` | `2` |
-| `mounting_position` | `wall`, `left_upper_corner` or `right_upper_corner` |
+| `mounting_position` | `wall`, `left_upper_corner` or `right_upper_corner`: the mount in use |
 | `grid_col_offset` | `0` left corner, `1` wall, `2` right corner |
-| `left_right_reverse` | The YAML setting |
+| `left_right_reverse` | The mirror in use |
+| `mount_settable` | `true` when `set_map_config` can change the mount and mirror |
+| `mount_overridden` | `true` when a mount or mirror saved from the card replaces the YAML one |
+| `yaml_mounting_position`, `yaml_left_right_reverse` | The YAML settings |
+| `objects_settable`, `objects_max` | `true` when `set_map_config` takes `objects`; at most `objects_max` (16) |
+| `objects` | Objects on the map: `type` (`bed`, `sofa`, `chair`, `desk`, `table`, `tv`, `wardrobe`, `door`, `window`, `fan`, `curtain`, `plant`, `other`), `x`, `y`, `w`, `h` in quarter metres in the radar's grid (x from radar column 0's left edge, y from the sensor), `rot` (quarter turns) and `label` |
+| `settings_settable` | `true` when `set_map_config` takes `settings` |
+| `settings` | The settings in use: `presence_sensitivity` (1–3), `fall_detection_sensitivity` (0–3), `sleep_mount_position` (0–3), `sleep_bed_height` and `overhead_height` (cm, `null` when never set), `sleep_zone_size` (`{width, length}` in cm, or `null`) |
+| `yaml_settings` | The same from the YAML; `null` where the YAML leaves it unset and the radar keeps the last value written |
+| `settings_overridden` | Per setting, `true` when a value saved from the card replaces the YAML one |
+| `pet_filter` | `true` while the pet filter is on: the radar then holds the room sensitivity at high, and a new one applies once the filter is off |
 | `posture_reports` | `true` when posture reports (0x0157) are on, so target records carry real postures |
 | `heatmap` | `true` when `occupancy_heatmap` is configured |
 | `edge_grid`, `exit_grid`, `interference_grid` | The live grids (all zeros if unset) |
 | `learned_exit_grid` | Entrances the radar learned itself, once it has sent them |
 | `overrides` | `{edge, exit, interference}`: `true` where a saved edit replaces the YAML grid |
-| `zones[]` | `index` (YAML position, from 0), `id` (radar zone ID), `label` (the name shown), `yaml_label`, `label_overridden` (a name saved from the card), `sensitivity` (1–3), `grid`, `overridden`, `name` (presence entity name, for older cards), `entities` (`presence`, `motion`, `people`, `posture` friendly names) |
+| `zones[]` | `index` (YAML position, from 0), `id` (radar zone ID), `label` (the name shown), `yaml_label`, `label_overridden` (a name saved from the card), `color` (0 automatic, 1–10 the card's palette), `sensitivity` (1–3), `grid`, `overridden`, `name` (presence entity name, for older cards), `entities` (`presence`, `motion`, `people`, `posture` friendly names) |
 
 ### `set_map_config` request
 
@@ -267,16 +443,39 @@ request must change something. In a zone entry, `index` is required;
 A `label` of at most 31 bytes renames the zone; an empty one goes back to the
 YAML name. A rename alone doesn't resend the zone to the radar.
 
+`objects` replaces the list of objects (up to 16; names up to 15 bytes). A
+zone entry's `color` (0–10) sets its colour on every dashboard. Neither has a
+YAML version, so **Reset to YAML** keeps them.
+
+`settings` changes any of: `presence_sensitivity` (1–3, the room
+sensitivity), `fall_detection_sensitivity` (0–3), `sleep_mount_position`
+(0–3), `sleep_bed_height` (1–150 cm), `overhead_height` (150–400 cm) and
+`sleep_zone_size` (`{"width": cm, "length": cm}`, 50–1000 each). They are
+sent to the radar at once, saved on the sensor until the YAML ones change,
+and a value set back to the YAML one is no longer saved.
+
+`mounting_position` (`wall`, `left_corner` or `right_corner`) and
+`left_right_reverse` (`true` or `false`) change the mount and mirror. They
+are sent to the radar at once and saved on the sensor until the YAML ones
+change; setting them back to the YAML values drops the saved ones. The grids
+are kept in the radar's own columns, so zones stay where they are in the room;
+only the part of the radar grid the 14 columns show moves
+(`grid_col_offset`).
+
 ```json
 {
   "edge_grid": "<56 hex>",
   "exit_grid": "<56 hex>",
   "interference_grid": "<56 hex>",
-  "zones": [{ "index": 0, "grid": "<56 hex>", "sensitivity": 3, "label": "Reading chair" }]
+  "zones": [{ "index": 0, "grid": "<56 hex>", "sensitivity": 3, "label": "Reading chair" }],
+  "mounting_position": "left_corner",
+  "left_right_reverse": false,
+  "settings": { "presence_sensitivity": 3, "sleep_bed_height": 45, "sleep_zone_size": { "width": 160, "length": 200 } }
 }
 ```
 
-`{"reset": true}` drops every saved edit, zone names included. From **Developer tools → Actions**:
+`{"reset": true}` drops every saved edit, zone names, the mount and the
+settings included. From **Developer tools → Actions**:
 
 ```yaml
 action: esphome.fp2_bedroom_set_map_config
@@ -305,7 +504,7 @@ The response is `{"success": true, "map": {...}}`, with `map` as in
 | Symptom | Fix |
 |---------|-----|
 | Banner: the sensor has no `get_map_config` action | Add the [API actions](#required-api-actions) and flash. With several FP2s, set `service_prefix` |
-| The same banner after renaming the device, with the actions present | Set `service_prefix` to the node name. After a node rename, reload the ESPHome entry once more so Home Assistant renames the actions ([naming.md](naming.md#rename-a-unit)) |
+| The same banner after renaming the device, with the actions present | After a node rename, reload the ESPHome entry once more so Home Assistant renames the actions ([naming.md](naming.md#rename-a-unit)); with the Aqara FP2 integration the card finds them within a minute. Without the integration, also set `service_prefix` to the node name |
 | "Pick the FP2 device (or set entity_prefix)" | Set `device` in the visual editor |
 | A chip or the sleep panel is missing | The entity name differs from [Entity discovery](#entity-discovery). Rename it or set `entities:` |
 | No people on the map | Tap the live tracking button or set `auto_tracking`. Fall Detection and Sleep Monitoring send no targets |

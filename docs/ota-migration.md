@@ -6,11 +6,13 @@ firmware, the bootstrap. You adopt the bootstrap in the ESPHome Device
 Builder, which installs the full esphome_fp2_ng config. The factory partition
 (`fctry`: calibration and HomeKit identity) is never touched.
 
-> **⚠ Lightly tested.** The method has been proven on one unit, and the tool
-> has been tested in pieces (see [Test status](#test-status)). The tool as a
-> whole has not yet migrated a unit by itself. Expect rough edges. Use it only
-> if you could recover a unit over serial
-> ([Going back to stock](#going-back-to-stock)), and read the whole page first.
+> **⚠ Three units so far.** The tool has migrated two units end to end and
+> its prototype a third, each at the first attempt. All three were ESP32 rev
+> 1.1 units on radar build 99, and the tool ran from one Fedora machine with
+> one USB Wi-Fi adapter; other distributions, adapters and stock versions
+> are untried ([Test status](#test-status)). Use it only if you could
+> recover a unit over serial ([Going back to stock](#going-back-to-stock)),
+> and read the whole page first.
 
 It is for experienced Linux users. It drives a Wi-Fi adapter and the
 firewall, and replaces the FP2's firmware.
@@ -34,8 +36,9 @@ Then follow the prompts:
 2. **Put the FP2 in setup mode** when asked. A unit never added to the Aqara
    app: unplug it and plug it back in. A unit in use: hold its button for
    about 10 s (it leaves the Aqara app and HomeKit).
-3. Wait. The tool backs up the flash (about 2 minutes), waits for the FP2 to
-   come back into setup mode, installs ESPHome and gives it your Wi-Fi.
+3. Wait. The tool backs up the flash (about 75 s), waits for the FP2 to
+   come back into setup mode, installs ESPHome and gives it your Wi-Fi. The
+   whole run takes 3–4 minutes ([Example run](#example-run)).
 4. In the ESPHome Device Builder, **Adopt** the discovered
    `fp2-migrated-xxxxxx` and install it ([After the migration](#after-the-migration)).
 
@@ -46,15 +49,15 @@ only way back to stock.
 
 | Part | Status |
 |------|--------|
-| The method: pairing, the dispatcher push, the stock updater, the stock bootloader booting ESP-IDF 5.5 with Wi-Fi | CONFIRMED on one unit (stock app 1.3.3, radar build 99, ESP32 rev 1.1), 2026-11-29, with the tool's prototype |
-| Backup canary: boot revert first, full 16 MB backup verified by SHA-256, reboot to stock | CONFIRMED on that unit (prototype); CONFIRMED in QEMU with the packaged tool's patched canary |
-| ESPHome on the stock bootloader, ESPHome OTA, radar update 99 → 100 afterwards | CONFIRMED on that unit |
+| The method: pairing, the dispatcher push, the stock updater, the stock bootloader booting ESP-IDF 5.5 with Wi-Fi | CONFIRMED on three units (ESP32 rev 1.1, radar build 99): the first (stock app 1.3.3) on 2026-11-29 with the tool's prototype, two more on 2026-11-30 with the packaged tool |
+| Backup canary: boot revert first, full 16 MB backup verified by SHA-256, reboot to stock | CONFIRMED on all three units: the prototype's canary on the first, the packaged tool's patched canary on the other two. All three backups checked again afterwards: the whole image and each of its 10 partitions match its manifest. Also CONFIRMED in QEMU |
+| ESPHome on the stock bootloader, ESPHome OTA, radar update 99 → 100 afterwards | CONFIRMED on all three units |
 | Key sources: stock app image, stock flash backup, Aqara's CDN | CONFIRMED (real files) |
 | Wi-Fi layer: adapter detection, fresh scans, hotspot, firewalld ports, servers bound to the hotspot, cleanup (also after Ctrl-C and kill) | CONFIRMED on one machine (Fedora 44, NetworkManager, Realtek RTL8814AU USB dongle) |
-| The packaged tool migrating a unit end to end | OPEN (not yet run on a unit) |
-| The bootstrap on a unit, and its Wi-Fi step through the captive portal | OPEN |
-| Adoption in the ESPHome Device Builder | OPEN |
-| `--aqara-login` | OPEN (not run against a live account) |
+| The packaged tool migrating a unit end to end | CONFIRMED on two units (radar build 99, ESP32 rev 1.1), 2026-11-30: `fp2-migrate` 2.3.0 from the release, Fedora 44 with the RTL8814AU dongle. 3 min 10 s from the first scan to "Done" with `--no-wifi`; 3 min 34 s with the Wi-Fi step (below) |
+| The bootstrap on a unit, and its Wi-Fi step through the captive portal | CONFIRMED both ways, 2026-11-30: from a phone (`--no-wifi`), and by the tool itself (`--wifi-ssid`, password at its prompt), first time. The tool's step took 44 s, from starting to look for the bootstrap's hotspot to "The FP2 joined …" |
+| Adoption in the ESPHome Device Builder | Not discovered on either run: the units were on another VLAN than the Device Builder (mDNS). The hand-written config ([After the migration](#after-the-migration), step 2) CONFIRMED, and Home Assistant's ESPHome integration then took the API key from the Device Builder. Adopt itself is OPEN |
+| `--aqara-login`: Aqara's key from the app your account is offered, instead of the CDN copy | Not yet run with a real Aqara account: the default CDN download worked on all three units. It ports the Aqara FP2 integration's login, which is in use, but the port itself is untried. It finds nothing when all your FP2s are on the latest app |
 | ufw, other distributions, other adapters, other stock versions | OPEN |
 
 Unit tests cover the image checks and patching, the key search, the protocol,
@@ -154,8 +157,9 @@ prints:
    downloads the 16 MB flash, checks it against the canary's SHA-256, splits
    it into partitions and tells the canary to reboot. The FP2 is on stock
    again.
-5. **Setup mode again.** The stock firmware returns to setup mode by itself
-   within a few minutes. Unplugging and replugging it is quicker.
+5. **Setup mode again.** The stock firmware returns to setup mode by itself.
+   On both units migrated with the tool, that took 5–12 s. If it hasn't after
+   a few minutes, unplug it and plug it back in.
 6. **Migration.** Pairing and push again, this time the ESPHome bootstrap
    ("Pushed fp2-bootstrap.bin"). After its reboot the bootstrap opens
    `fp2-migrate-setup`. The tool joins it, gives the FP2 your Wi-Fi details
@@ -178,6 +182,107 @@ Each wait has a limit, and the message says what went wrong:
 If anything fails after the canary has started, the FP2 is on stock: the
 canary points the boot back at stock before anything else, and reboots into
 it after 30 idle minutes. Run the tool again.
+
+## Example run
+
+A real run, from 2026-11-30: the third unit migrated, and the first with the
+tool's own Wi-Fi step. The unit had never been added to the Aqara app. This is
+its `run.log`, with the MACs, hotspot names, hashes, home folder and Wi-Fi
+name replaced and the download's progress lines shortened. The times are as
+recorded. The two prompts aren't in `run.log`; they're shown where they
+appear. The password doesn't echo, and the tool never writes it down.
+
+![The reference run in a terminal, rendered from its run.log](../images/migration-run.png)
+
+<details>
+<summary>The same log as text</summary>
+
+```text
+$ fp2-migrate -i wlp0s20f0u1u4 --workdir ~/fp2-migrate-run run --wifi-ssid MyWiFi
+[13:57:35] fp2-migrate 2.3.0; files go to /home/you/fp2-migrate-run
+[13:57:36] Stock key found in Aqara CDN app 1.3.6 (cached)
+Password for MyWiFi (given to the FP2 only):
+This will back up the full flash, then install the ESPHome bootstrap. The stock firmware is replaced (the backup is the way back, by serial). Continue? [y/N] y
+[13:57:45] Put the FP2 in setup mode now: if it has never been added to the Aqara app, unplug it and plug it back in; otherwise hold its button for about 10 s (this removes it from the Aqara app and HomeKit). It then shows a hotspot named lumi-motion-agl001_miap… for 10 minutes.
+[13:57:45] Waiting for the FP2's setup hotspot (scanning every few seconds)...
+[13:57:49]   still waiting (19 min left)
+[13:58:01] Found lumi-motion-agl001_miapXXXX (channel 6)
+[13:58:05] Joined it as 192.168.4.2; sending the pairing message
+[13:58:06] Paired (model lumi.motion.agl001, mac 54EF44XXXXXX)
+[13:58:08]   firewalld: opened TCP 5050, 8080 in zone nm-shared (runtime only)
+[13:58:08] Hotspot fp2-migrate-xxxx is up; waiting for the FP2 to join it
+[13:58:12] Pushed fp2-backup-canary.bin; the FP2 is downloading it
+[13:58:23] Downloaded. Keeping the hotspot up while the FP2 installs it...
+[13:58:29] The FP2 left the hotspot: it is rebooting into the new image
+[13:58:44] Backup canary is online at 10.42.0.25
+[13:58:45] Canary 0.3 (v5.5.6) running from aqara_fw2; stock slot aqara_fw1
+[13:58:45] Boot revert: ok: next boot is aqara_fw1
+[13:58:45]   slot aqara_fw1: aqara b48ac7fc-dirty (IDF b48ac7fc-dirty)
+[13:58:45]   slot aqara_fw2: fp2_backup_canary 0.3 (IDF v5.5.6)
+[13:58:45] Downloading 16777216 bytes to /home/you/fp2-migrate-run/backup/flash.bin
+[13:58:45]     0.1 / 16.0 MB  (0.45 MB/s)
+[13:58:47]     1.0 / 16.0 MB  (0.52 MB/s)
+    [... one line per MB ...]
+[13:59:18]    16.0 / 16.0 MB  (0.50 MB/s)
+[13:59:18] Received 16777216 bytes, sha256 <64 hex digits>: MATCHES the canary
+[13:59:18]   0x0001000 0x0007000 bootloader       <sha256 prefix>
+[13:59:18]   0x0008000 0x0001000 partition-table  <sha256 prefix>
+[13:59:18]   0x0009000 0x0008000 nvs              <sha256 prefix>
+[13:59:18]   0x0011000 0x0002000 otadata          <sha256 prefix>
+[13:59:18]   0x0013000 0x0001000 phy_init         <sha256 prefix>
+[13:59:18]   0x0020000 0x0200000 aqara_fw1        <sha256 prefix>
+[13:59:18]   0x0220000 0x0200000 aqara_fw2        <sha256 prefix>
+[13:59:18]   0x0420000 0x0013000 test             <sha256 prefix>
+[13:59:18]   0x0433000 0x0400000 mcu_ota          blank
+[13:59:18]   0x0833000 0x0006000 fctry            <sha256 prefix>
+[13:59:18] Backup verified and saved in /home/you/fp2-migrate-run/backup
+[13:59:18] Reboot: rebooting; boot revert ok: next boot is aqara_fw1
+[13:59:18] Backup verified. The FP2 is on stock again; it returns to setup mode by itself in a minute or two (or unplug it and plug it back in).
+[13:59:19] Waiting for the FP2's setup hotspot (scanning every few seconds)...
+[13:59:23] Found lumi-motion-agl001_miapXXXX (channel 6)
+[13:59:28] Joined it as 192.168.4.2; sending the pairing message
+[13:59:28] Paired (model lumi.motion.agl001, mac 54EF44XXXXXX)
+[13:59:29] Hotspot fp2-migrate-xxxx is up; waiting for the FP2 to join it
+[13:59:31] Pushed fp2-bootstrap.bin; the FP2 is downloading it
+[13:59:41] Downloaded. Keeping the hotspot up while the FP2 installs it...
+[14:00:19] The FP2 left the hotspot: it is rebooting into the new image
+[14:00:35] Waiting for the ESPHome bootstrap's hotspot fp2-migrate-setup...
+[14:00:40] Gave the FP2 your Wi-Fi (MyWiFi); checking it moves over...
+[14:01:19] The FP2 joined MyWiFi (its setup hotspot closed).
+[14:01:19] Next: in the ESPHome Device Builder, adopt the discovered fp2-migrated-xxxxxx (or create a config from the guide and install it wirelessly). See docs/ota-migration.md#after-the-migration.
+[14:01:19] Done. Logs and backup are in /home/you/fp2-migrate-run
+```
+
+</details>
+
+Where the time went:
+
+| Step | Times | Took |
+|------|-------|------|
+| Waiting for setup mode | 13:57:45 – 13:58:01 | 16 s |
+| Pairing; the backup canary downloaded, installed and online | 13:58:01 – 13:58:44 | 43 s |
+| 16 MB backup downloaded and checked (0.5 MB/s) | 13:58:45 – 13:59:18 | 33 s |
+| Back in setup mode by itself | 13:59:18 – 13:59:23 | 5 s |
+| Pairing; the bootstrap downloaded and installed | 13:59:23 – 14:00:19 | 56 s |
+| The bootstrap booting, and the Wi-Fi step | 14:00:19 – 14:01:19 | 60 s |
+| **Total** | 13:57:45 – 14:01:19 | **3 min 34 s** |
+
+The earlier run with `--no-wifi` took 3 min 10 s, with the same steps up to
+the bootstrap's hotspot.
+
+What followed on that unit, from Home Assistant's history:
+
+![That unit's history in Home Assistant, 14:04 to 14:09, recreated from the recorded states: the radar update entity offers 99 → 100, installs, and reports 100; Radar Version goes from 99 to 100; Radar State goes Init sent, Ready, Init sent after the radar's restart, Ready, Presence; Ambient Light reads 782 lx from the first boot](../images/migration-ha-history.png)
+
+| Time | |
+|------|---|
+| 14:04:23 | Full config installed over Wi-Fi ([After the migration](#after-the-migration), step 2) and added to Home Assistant. Ambient Light reads 782 lx (the config was built with the stale-LED fix, see [Troubleshooting](#troubleshooting)); the radar runs build 99. |
+| 14:05:09 | Its radar update entity, pointed at the Aqara FP2 integration's manifest, offers build 100, although the unit isn't on the Aqara account ([radar-ota.md](radar-ota.md#firmware-from-your-aqara-account)). |
+| 14:06:53 | Install pressed about 1.5 minutes earlier: the radar reports build 100. The ESP32 didn't restart. |
+| 14:07:38 | Radar State: Ready. |
+
+The ESPHome log of such an update is in
+[radar-ota.md](radar-ota.md#an-update-in-the-log).
 
 ## Commands and options
 
@@ -235,8 +340,10 @@ certificates. Keep it private; never post it.
 
 ## After the migration
 
-The FP2 is on your Wi-Fi as `fp2-migrated-xxxxxx` (the last six hex digits of
-its MAC), running the bootstrap.
+The FP2 is on your Wi-Fi as `fp2-migrated-xxxxxx`, running the bootstrap. The
+six hex digits are the end of the ESP32's own MAC, which your router's DHCP
+leases show. It isn't the MAC the tool prints when pairing: that one comes
+from the stock firmware, and differs.
 
 1. **Adopt it.** In the ESPHome Device Builder it shows as discovered. Choose
    **Adopt**. The Device Builder writes a config that pulls in
@@ -253,6 +360,10 @@ its MAC), running the bootstrap.
    `mounting_position` and draw zones in the card
    ([configuration.md](configuration.md), [dashboard.md](dashboard.md)).
 4. **Optional**: update the radar firmware ([radar-ota.md](radar-ota.md)).
+   A unit that was never added to the Aqara app can still get Aqara's latest
+   radar image, through the Aqara FP2 integration, as long as at least one
+   FP2 is on your Aqara account
+   ([Firmware from your Aqara account](radar-ota.md#firmware-from-your-aqara-account)).
 
 ## How it works
 
@@ -361,6 +472,11 @@ flash before boot, and reboot into stock.
 - **`fp2-migrate-setup` stays after the Wi-Fi step.** The Wi-Fi name or
   password was wrong, or the network is out of range. Join that hotspot from a
   phone and enter them there.
+- **Ambient Light stays unknown and an LED glows faintly** after the
+  migration (with 2.3.0). The stock firmware dims its LEDs with PWM, which
+  survives the software restarts of the migration, and the light sensor
+  pauses while an LED is lit. Unplug the FP2 and plug it back in once. Later
+  releases switch such an LED off at boot.
 - **Home Assistant can't resolve the new name** just after the migration. Its
   DNS cache can keep a "not found" answer from a lookup made before the DHCP
   lease was registered. Use the address for the first install, or restart

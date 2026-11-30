@@ -123,8 +123,9 @@ static uint32_t crc32_update(uint32_t crc, const uint8_t *data, size_t len) {
   return ~crc;
 }
 
-static uint16_t crc16(const uint8_t *data, size_t len) {
-  uint16_t crc = 0xFFFF;
+// CRC-16/MODBUS, continued from crc (start at 0xFFFF), so a frame can be
+// checked in parts without copying it.
+static uint16_t crc16_update(uint16_t crc, const uint8_t *data, size_t len) {
   for (size_t i = 0; i < len; i++) {
     crc ^= data[i];
     for (int j = 0; j < 8; j++) {
@@ -138,6 +139,8 @@ static uint16_t crc16(const uint8_t *data, size_t len) {
   }
   return crc;
 }
+
+static uint16_t crc16(const uint8_t *data, size_t len) { return crc16_update(0xFFFF, data, len); }
 
 void FP2Component::publish_radar_state_(const char *state) {
   if (radar_state_sensor_ != nullptr) {
@@ -533,7 +536,8 @@ bool FP2Component::set_operating_mode(const std::string &mode) {
   // ACKed, heartbeats still come from the old firmware; don't init against it.
   awaiting_mode_restart_ = true;
   reinit_done_ = false;
-  first_temp_seen_ = false;
+  // heartbeats_this_boot_ stays: the old image is still running and has to
+  // get the WRITEs above. The WORK_MODE ACK starts the count again.
   first_heartbeat_millis_ = 0;
 
   // For Fall + Positioning, location reporting is enabled during init.
@@ -805,9 +809,10 @@ void FP2Component::check_sleep_quiet_timeout_() {
 }
 
 void FP2Component::check_initialization_() {
-  // Send init on first heartbeat, then re-send 45 seconds later
-  // (radar ACKs commands during boot but doesn't apply them). Both are per
-  // RADAR boot: reset_protocol_state_() and mode changes re-arm them.
+  // Send init once the radar's frame loop runs (its second heartbeat since it
+  // restarted, see the heartbeat handler), then again 45 s after its first
+  // heartbeat. Both are per RADAR boot: reset_protocol_state_() and mode
+  // changes re-arm them.
   if (awaiting_mode_restart_) {
     return;  // WORK_MODE not acknowledged yet: heartbeats are from the old firmware
   }
@@ -818,17 +823,14 @@ void FP2Component::check_initialization_() {
     publish_radar_state_("Re-init");
     reinit_done_ = true;
     init_done_ = false;
-    diag_acks = 0;
-    diag_drops = 0;
-    diag_init_at = 0;
     // Fall through to init code below
   }
 
   if (init_done_)
     return;
 
-  if (last_heartbeat_millis_ == 0)
-    return;
+  if (heartbeats_this_boot_ < 2)
+    return;  // the radar is still booting
 
   // Full init runs in every mode. FW3 (sleep/vitals) needs the same set of
   // attributes FW1/FW2 need: grids, presence/motion enable, LOCATION_REPORT_ENABLE
@@ -837,10 +839,22 @@ void FP2Component::check_initialization_() {
   // FW3 to locate the bed region. Without these FW3 boots with empty config
   // and DSS never locks onto a target, so vitals frames never emit.
 
+  diag_acks = 0;
+  diag_drops = 0;
   diag_init_at = millis();
   diag_init_used_ready = reinit_done_;
   ESP_LOGI(TAG, "Init firing: uptime=%" PRIu32 " reinit=%d heartbeat=%" PRIu32 "",
            millis(), reinit_done_, last_heartbeat_millis_);
+
+  // The burst goes ahead of whatever is queued already (a button pressed or a
+  // mode change while the radar booted), so those run on a configured radar.
+  // A WRITE in flight stays at the front: ACKs are matched against it.
+  std::deque<FP2Command> held;
+  held.swap(command_queue_);
+  if (waiting_for_ack_attr_id_ != AttrId::INVALID && !held.empty()) {
+    command_queue_.push_back(std::move(held.front()));
+    held.pop_front();
+  }
     init_done_ = true;
     publish_radar_state_(reinit_done_ ? "Ready" : "Init sent");
 
@@ -1008,9 +1022,11 @@ void FP2Component::check_initialization_() {
       }
     }
 
-    // 3. Zones
-    std::vector<uint8_t> activations(32, 0);
+    // 3. Zones. A spare zone with no area isn't sent, and stays 0 in the zone
+    // list, so the radar keeps no empty zones.
     for (const auto &zone : zones_) {
+      if (!zone_active_(zone))
+        continue;
       // a. Send Zone Detect Setting (0x0114)
       // Structure: [ZoneID] [40 byte Map]
       std::vector<uint8_t> payload;
@@ -1022,11 +1038,9 @@ void FP2Component::check_initialization_() {
       // Structure: UINT16 (High=ID, Low=Sens)
       uint16_t sens_val = (zone->id << 8) | (zone->sensitivity & 0xFF);
       enqueue_command_(OpCode::WRITE, AttrId::ZONE_SENSITIVITY, sens_val);
-
-      activations[zone->id] = zone->id;
     }
 
-    enqueue_command_blob2_(AttrId::ZONE_ACTIVATION_LIST, activations);
+    send_zone_activation_();
 
     // 0x0153 = 0 per zone turns off the radar's approach/away events (0x0115
     // codes 0x10 and 0x20). FW1 FUN_0000f2c0 / FW2 FUN_00009048 send them when
@@ -1040,6 +1054,8 @@ void FP2Component::check_initialization_() {
     // keep 0 for all other zones so 0x0115 approach/away (0x10/0x20) events do
     // not fire outside the zone unnecessarily.
     for (const auto &zone : zones_) {
+        if (!zone_active_(zone))
+          continue;
         uint16_t val = static_cast<uint16_t>((zone->id << 8) | (zone->approach_sensor != nullptr ? 1 : 0));
         enqueue_command_(OpCode::WRITE, AttrId::ZONE_CLOSE_AWAY_ENABLE, val);
     }
@@ -1088,9 +1104,9 @@ void FP2Component::check_initialization_() {
     // suppress the global/sleep OFF publishes so the 45 s re-init doesn't
     // flatten the state we just asserted. Other sensors (zones, motion,
     // people count, fall) still reset normally.
-    // Only on the FIRST init of a radar boot. Re-inits (45 s, first
-    // temperature) happen while the room may be occupied; publishing
-    // "empty" then would flap presence off for a few seconds.
+    // Only on the FIRST init of a radar boot. The 45 s re-init happens while
+    // the room may be occupied; publishing "empty" then would flap presence
+    // off for a few seconds.
     if (!boot_states_published_) {
       boot_states_published_ = true;
       const bool have_fresh_vitals =
@@ -1159,6 +1175,11 @@ void FP2Component::check_initialization_() {
 
   ESP_LOGI(TAG, "Init complete: %d commands queued (uptime=%" PRIu32 " ms)",
            (int)command_queue_.size(), millis());
+  if (!held.empty()) {
+    ESP_LOGI(TAG, "%d commands queued while the radar booted follow the init burst", (int) held.size());
+    for (auto &cmd : held)
+      push_command_(std::move(cmd));
+  }
 }
 
 void FP2Component::process_command_queue_() {
@@ -1183,8 +1204,14 @@ void FP2Component::process_command_queue_() {
         } else {
           ESP_LOGE(TAG, "### TIMEOUT RETRY: 0x%04X retry %d/%d",
                    (uint16_t) cmd.attr_id, cmd.retry_count, MAX_RETRIES);
-          // Resend handled by send_next_command_ logic once waiting state calls
-          // reset? Actually, we should just resend immediately
+          // The radar can stop reading for 100-200 ms (after its boot reads,
+          // around frame 8). A WRITE sent then may arrive in part, and the
+          // radar's parser would finish that frame with the retry's bytes,
+          // losing the retry too. The zeros finish it instead; the parser
+          // skips the rest while it looks for 0x55 (docs/protocol.md,
+          // Startup).
+          static const uint8_t ZEROS[RESYNC_ZERO_BYTES] = {};
+          write_array(ZEROS, sizeof(ZEROS));
           send_next_command_();
         }
       } else {
@@ -1195,8 +1222,11 @@ void FP2Component::process_command_queue_() {
     return; // Still waiting
   }
 
-  // Not waiting, send next
-  if (!command_queue_.empty()) {
+  // Not waiting, send next, but only to a running radar: while it boots it
+  // can ignore frames for a second or so, and it hasn't loaded its settings
+  // yet (see the heartbeat handler). Commands wait in the queue meanwhile.
+  // ACKs and answers to the radar's own reads don't go through the queue.
+  if (!command_queue_.empty() && radar_running_()) {
     send_next_command_();
   }
 }
@@ -1345,6 +1375,7 @@ void FP2Component::handle_incoming_byte_(uint8_t byte) {
       } else if (rx_len_ == 0) {
         state_ = CRC_L;
       } else {
+        rx_payload_.reserve(rx_len_);
         state_ = PAYLOAD;
       }
     }
@@ -1365,19 +1396,11 @@ void FP2Component::handle_incoming_byte_(uint8_t byte) {
 
   case CRC_H: {
     rx_crc_ |= (byte << 8);
-    // Validate CRC
-    std::vector<uint8_t> frame;
-    frame.push_back(0x55);
-    frame.push_back(0x00);
-    frame.push_back(0x01);
-    frame.push_back(rx_seq_);
-    frame.push_back(rx_opcode_);
-    frame.push_back((rx_len_ >> 8) & 0xFF);
-    frame.push_back(rx_len_ & 0xFF);
-    frame.push_back((uint8_t)(~((header_sum_ - 1))));
-    frame.insert(frame.end(), rx_payload_.begin(), rx_payload_.end());
-
-    uint16_t calc = crc16(frame.data(), frame.size());
+    // Validate the CRC over the header and the payload in place: no copy,
+    // no allocation per frame.
+    const uint8_t header[8] = {0x55, 0x00, 0x01, rx_seq_, rx_opcode_, (uint8_t) ((rx_len_ >> 8) & 0xFF),
+                               (uint8_t) (rx_len_ & 0xFF), (uint8_t) (~((header_sum_ - 1)))};
+    uint16_t calc = crc16_update(crc16(header, sizeof(header)), rx_payload_.data(), rx_payload_.size());
     if (calc == rx_crc_) {
       // Parse Payload
       // Note: rx_len_ >= 2 to allow Reverse Read Requests (RESPONSE with just SubID, no data)
@@ -1479,7 +1502,7 @@ void FP2Component::handle_ack_(AttrId attr_id, const std::vector<uint8_t> &paylo
       awaiting_mode_restart_ = false;
       last_heartbeat_millis_ = 0;
       first_heartbeat_millis_ = 0;
-      first_temp_seen_ = false;   // a 0x0128 from the old firmware mustn't use this up
+      heartbeats_this_boot_ = 0;  // heartbeats from the old firmware don't count
       reinit_done_ = false;
       boot_states_published_ = false;
       init_done_ = false;
@@ -1515,8 +1538,20 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
   // Process specific report types
   switch (attr_id) {
     case AttrId::RADAR_SW_VERSION:  // Heartbeat
-      if (last_heartbeat_millis_ == 0) {
-        ESP_LOGI(TAG, "First heartbeat at uptime=%u ms", (unsigned) millis());
+      // After a restart the radar sends one heartbeat from its boot code,
+      // about 0.3 s after reset, before its init task has finished (FW1
+      // 0x3a4e). From then on heartbeats come only from its per-frame
+      // function (every 8 frames in FW1, 10 in FW2, 15 in FW3), so the second
+      // one means the frame loop runs and init can go out. Before then the
+      // radar hasn't finished starting up; it also pauses reading for
+      // 100-200 ms after its boot reads (docs/protocol.md, Startup).
+      if (heartbeats_this_boot_ < 255) {
+        heartbeats_this_boot_++;
+      }
+      if (heartbeats_this_boot_ == 1) {
+        ESP_LOGI(TAG, "First heartbeat at uptime=%u ms: radar booting", (unsigned) millis());
+      } else if (heartbeats_this_boot_ == 2) {
+        ESP_LOGI(TAG, "Radar frame loop running at uptime=%u ms", (unsigned) millis());
       }
       if (first_heartbeat_millis_ == 0) {
         first_heartbeat_millis_ = millis();
@@ -2153,23 +2188,9 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
       handle_location_tracking_report_(payload);
       break;
 
-    case AttrId::TEMPERATURE: {
-      // Temperature reports only arrive after radar finishes booting (~38s).
-      // If init already fired during boot (commands ACKed but not applied),
-      // re-run init now that the radar is truly ready.
-      if (!first_temp_seen_) {
-        first_temp_seen_ = true;
-        radar_ready_ = true;
-        ESP_LOGI(TAG, "First temperature at uptime=%" PRIu32 " — radar boot complete", millis());
-        if (init_done_) {
-          ESP_LOGI(TAG, "Re-init: resending config commands to fully-booted radar");
-          init_done_ = false;
-          diag_acks = 0;
-          diag_drops = 0;
-          diag_init_at = 0;
-        }
-      }
-    }
+    case AttrId::TEMPERATURE:
+      // No init trigger here: only FW1 reports 0x0128 early (frame 8). FW2
+      // reports it every 300 frames and FW3 only answers READs of it.
       handle_temperature_report_(payload);
       break;
 
@@ -2668,6 +2689,9 @@ void FP2Component::push_command_(FP2Command &&cmd) {
              (uint16_t) cmd.attr_id);
     return;
   }
+  if (!radar_running_()) {
+    ESP_LOGD(TAG, "Radar booting: 0x%04X waits in the queue", (uint16_t) cmd.attr_id);
+  }
   command_queue_.push_back(std::move(cmd));
 }
 
@@ -2826,6 +2850,11 @@ JsonDocument FP2Component::get_map_config_json() {
   return doc;
 }
 
+// Object types on the card map (MapObject::type is the index + 1).
+static const char *const MAP_OBJECT_TYPES[] = {"bed", "sofa", "chair", "desk", "table", "tv", "wardrobe",
+                                               "door", "window", "fan", "curtain", "plant", "other"};
+static const size_t MAP_OBJECT_TYPE_COUNT = sizeof(MAP_OBJECT_TYPES) / sizeof(MAP_OBJECT_TYPES[0]);
+
 const char* FP2Component::get_mounting_position_string_() {
   switch (mounting_position_) {
     case 0x02: return "left_upper_corner";
@@ -2845,6 +2874,70 @@ void FP2Component::json_get_map_data(JsonObject root) {
   // and place targets.
   root["grid_col_offset"] = mounting_position_ == 0x02 ? 0 : (mounting_position_ == 0x03 ? 2 : 1);
   root["left_right_reverse"] = left_right_reverse_;
+  // The card can change the mount (set_map_config); these say what the YAML
+  // has and whether a change from the card is in use.
+  root["mount_settable"] = true;
+  root["mount_overridden"] = mount_overridden_;
+  root["yaml_mounting_position"] = yaml_mounting_position_ == 0x02 ? "left_upper_corner" : (yaml_mounting_position_ == 0x03 ? "right_upper_corner" : "wall");
+  root["yaml_left_right_reverse"] = yaml_left_right_reverse_;
+  // Settings the card can change: values in use, the YAML ones (null = not
+  // set: the radar keeps whatever was written last), and which the card set.
+  root["objects_settable"] = true;
+  root["objects_max"] = MAP_OBJECTS_MAX;
+  {
+    JsonArray oa = root["objects"].to<JsonArray>();
+    for (size_t i = 0; i < objects_.count; i++) {
+      const MapObject &m = objects_.items[i];
+      if (m.type == 0 || m.type > MAP_OBJECT_TYPE_COUNT) continue;
+      JsonObject o = oa.add<JsonObject>();
+      o["type"] = MAP_OBJECT_TYPES[m.type - 1];
+      o["x"] = m.x;
+      o["y"] = m.y;
+      o["w"] = m.w;
+      o["h"] = m.h;
+      o["rot"] = m.rot;
+      o["label"] = m.label;
+    }
+  }
+  root["settings_settable"] = true;
+  {
+    JsonObject st = root["settings"].to<JsonObject>();
+    JsonObject ys = root["yaml_settings"].to<JsonObject>();
+    JsonObject ov = root["settings_overridden"].to<JsonObject>();
+    const MapSettingsPref &y = yaml_settings_;
+    st["presence_sensitivity"] = global_presence_sensitivity_;
+    ys["presence_sensitivity"] = y.presence_sensitivity;
+    st["fall_detection_sensitivity"] = fall_detection_sensitivity_;
+    ys["fall_detection_sensitivity"] = y.fall_sensitivity;
+    st["sleep_mount_position"] = sleep_mount_position_;
+    ys["sleep_mount_position"] = y.sleep_mount_position;
+    auto opt = [](JsonObject o, const char *k, uint32_t v) {
+      if (v) o[k] = v;
+      else o[k] = nullptr;
+    };
+    opt(st, "sleep_bed_height", sleep_bed_height_);
+    opt(ys, "sleep_bed_height", y.sleep_bed_height);
+    opt(st, "overhead_height", overhead_height_);
+    opt(ys, "overhead_height", y.overhead_height);
+    auto size = [](JsonObject o, uint32_t v) {
+      if (!v) {
+        o["sleep_zone_size"] = nullptr;
+        return;
+      }
+      JsonObject z = o["sleep_zone_size"].to<JsonObject>();
+      z["width"] = v >> 16;
+      z["length"] = v & 0xFFFF;
+    };
+    size(st, sleep_zone_size_);
+    size(ys, y.sleep_zone_size);
+    ov["presence_sensitivity"] = (settings_mask_ & SETTING_PRESENCE) != 0;
+    ov["fall_detection_sensitivity"] = (settings_mask_ & SETTING_FALL) != 0;
+    ov["sleep_mount_position"] = (settings_mask_ & SETTING_SLEEP_POS) != 0;
+    ov["sleep_bed_height"] = (settings_mask_ & SETTING_BED) != 0;
+    ov["overhead_height"] = (settings_mask_ & SETTING_CEILING) != 0;
+    ov["sleep_zone_size"] = (settings_mask_ & SETTING_SLEEP_SIZE) != 0;
+    root["pet_filter"] = pet_filter_enabled_ && !disable_extended_reports_;
+  }
   // 0x0117 byte 12 only carries a real posture while posture reports
   // (0x0157) are on; otherwise the radar fills in a constant.
   root["posture_reports"] = posture_reports_wanted_();
@@ -2880,10 +2973,12 @@ void FP2Component::json_get_map_data(JsonObject root) {
     zone_obj["label"] = zone->label;
     zone_obj["yaml_label"] = zone->yaml_label;
     zone_obj["label_overridden"] = zone->label_overridden;
+    zone_obj["color"] = zone->id < 32 ? zone_colors_.color[zone->id] : 0;
     zone_obj["sensitivity"] = zone->sensitivity;
     zone_obj["grid"] = grid_to_hex_card_format(zone->grid);
     zone_obj["grid_full"] = grid_to_hex_full_format(zone->grid);
     zone_obj["overridden"] = zone->overridden;
+    if (zone->slot) zone_obj["slot"] = zone->slot;  // a spare zone (zone_slots); unused while empty and unnamed
     // Friendly names of the zone's entities. "name" (the presence entity)
     // is kept for cards older than v2.
     if (!zone->card_name.empty()) zone_obj["name"] = zone->card_name;
@@ -2928,7 +3023,104 @@ uint32_t FP2Component::map_hash_(const GridMap &grid, uint8_t extra) {
   return h == 0 ? 1 : h;  // 0 means "no saved edit"
 }
 
+MapSettingsPref FP2Component::current_settings_() const {
+  MapSettingsPref s{};
+  s.presence_sensitivity = global_presence_sensitivity_;
+  s.fall_sensitivity = fall_detection_sensitivity_;
+  s.sleep_mount_position = sleep_mount_position_;
+  s.sleep_bed_height = sleep_bed_height_;
+  s.overhead_height = overhead_height_;
+  s.sleep_zone_size = sleep_zone_size_;
+  return s;
+}
+
+uint32_t FP2Component::settings_hash_(const MapSettingsPref &s) {
+  uint32_t h = 2166136261UL;  // FNV-1a over the values
+  auto mix = [&h](uint32_t v, int bytes) {
+    for (int i = 0; i < bytes; i++) {
+      h ^= (v >> (8 * i)) & 0xFF;
+      h *= 16777619UL;
+    }
+  };
+  mix(0x53, 1);  // format
+  mix(s.presence_sensitivity, 1);
+  mix(s.fall_sensitivity, 1);
+  mix(s.sleep_mount_position, 1);
+  mix(s.sleep_bed_height, 2);
+  mix(s.overhead_height, 2);
+  mix(s.sleep_zone_size, 4);
+  return h == 0 ? 1 : h;
+}
+
+void FP2Component::send_setting_(uint8_t bit) {
+  if (!init_done_) return;  // the next init sends it
+  switch (bit) {
+    case SETTING_PRESENCE:
+      // As at init: with the pet filter on the radar holds 3 and refuses
+      // others, so it is sent once the filter is off.
+      if (!(pet_filter_enabled_ && !disable_extended_reports_))
+        enqueue_command_(OpCode::WRITE, AttrId::PRESENCE_DETECT_SENSITIVITY, global_presence_sensitivity_);
+      break;
+    case SETTING_FALL:
+      enqueue_command_(OpCode::WRITE, AttrId::FALL_SENSITIVITY, fall_detection_sensitivity_);
+      break;
+    case SETTING_SLEEP_POS:
+      enqueue_command_(OpCode::WRITE, AttrId::SLEEP_MOUNT_POSITION, (uint8_t) sleep_mount_position_);
+      break;
+    case SETTING_BED:
+      if (sleep_bed_height_ > 0) enqueue_command_(OpCode::WRITE, AttrId::SLEEP_BED_HEIGHT, sleep_bed_height_);
+      break;
+    case SETTING_CEILING:
+      if (overhead_height_ > 0) enqueue_command_(OpCode::WRITE, AttrId::OVERHEAD_HEIGHT, overhead_height_);
+      break;
+    case SETTING_SLEEP_SIZE:
+      if (sleep_zone_size_ > 0) enqueue_command_(OpCode::WRITE, AttrId::SLEEP_ZONE_SIZE, (uint32_t) sleep_zone_size_);
+      break;
+  }
+}
+
 void FP2Component::load_map_overrides_() {
+  objects_pref_ = global_preferences->make_preference<MapObjectsPref>(fnv1_hash("fp2_map_objects"));
+  if (!objects_pref_.load(&objects_) || objects_.count > MAP_OBJECTS_MAX) objects_ = MapObjectsPref{};
+  for (size_t i = 0; i < objects_.count; i++) objects_.items[i].label[MAP_OBJECT_LABEL_MAX] = '\0';
+  if (objects_.count) ESP_LOGI(TAG, "%u objects on the map (saved from the card)", (unsigned) objects_.count);
+  zone_colors_pref_ = global_preferences->make_preference<MapZoneColorsPref>(fnv1_hash("fp2_map_zone_colors"));
+  if (!zone_colors_pref_.load(&zone_colors_)) zone_colors_ = MapZoneColorsPref{};
+  yaml_settings_ = current_settings_();
+  settings_pref_ = global_preferences->make_preference<MapSettingsPref>(fnv1_hash("fp2_map_settings"));
+  MapSettingsPref saved_settings{};
+  if (settings_pref_.load(&saved_settings) && saved_settings.yaml_hash != 0) {
+    if (saved_settings.yaml_hash == settings_hash_(yaml_settings_)) {
+      const uint8_t m = saved_settings.mask;
+      if ((m & SETTING_PRESENCE) && saved_settings.presence_sensitivity >= 1 && saved_settings.presence_sensitivity <= 3)
+        global_presence_sensitivity_ = saved_settings.presence_sensitivity;
+      if ((m & SETTING_FALL) && saved_settings.fall_sensitivity <= 3) fall_detection_sensitivity_ = saved_settings.fall_sensitivity;
+      if ((m & SETTING_SLEEP_POS) && saved_settings.sleep_mount_position <= 3) sleep_mount_position_ = saved_settings.sleep_mount_position;
+      if (m & SETTING_BED) sleep_bed_height_ = saved_settings.sleep_bed_height;
+      if (m & SETTING_CEILING) overhead_height_ = saved_settings.overhead_height;
+      if (m & SETTING_SLEEP_SIZE) sleep_zone_size_ = saved_settings.sleep_zone_size;
+      settings_mask_ = m;
+      if (m) ESP_LOGI(TAG, "Using settings saved on the device (mask 0x%02X)", m);
+    } else {
+      ESP_LOGI(TAG, "YAML settings changed: ignoring the ones saved on the device");
+    }
+  }
+  yaml_mounting_position_ = mounting_position_;
+  yaml_left_right_reverse_ = left_right_reverse_;
+  mount_pref_ = global_preferences->make_preference<MapMountPref>(fnv1_hash("fp2_map_mount"));
+  MapMountPref saved_mount{};
+  if (mount_pref_.load(&saved_mount) && saved_mount.yaml_hash != 0) {
+    if (saved_mount.yaml_hash == mount_yaml_hash_() && saved_mount.mounting_position >= 1 && saved_mount.mounting_position <= 3) {
+      mounting_position_ = saved_mount.mounting_position;
+      left_right_reverse_ = saved_mount.left_right_reverse != 0;
+      mount_overridden_ = true;
+      if (mounting_position_sensor_ != nullptr) mounting_position_sensor_->publish_state(get_mounting_position_string_());
+      ESP_LOGI(TAG, "Using the mount saved on the device: %s%s", get_mounting_position_string_(),
+               left_right_reverse_ ? ", mirrored" : "");
+    } else {
+      ESP_LOGI(TAG, "YAML mount changed: ignoring the one saved on the device");
+    }
+  }
   for (int i = 0; i < 3; i++) {
     auto layer = static_cast<MapLayer>(i);
     LayerState &st = layer_state_[i];
@@ -2949,7 +3141,9 @@ void FP2Component::load_map_overrides_() {
     }
   }
   for (FP2Zone *z : zones_) {
-    std::string label_key = "fp2_zone_label_" + std::to_string(z->id);
+    // A slot's saved name and map follow the slot (its entities), not its position.
+    std::string label_key = z->slot ? "fp2_zone_slot_label_" + std::to_string(z->slot)
+                                    : "fp2_zone_label_" + std::to_string(z->id);
     z->label_pref = global_preferences->make_preference<MapZoneLabelPref>(fnv1_hash(label_key.c_str()));
     MapZoneLabelPref saved_label{};
     if (z->label_pref.load(&saved_label) && saved_label.label[0] != '\0') {
@@ -2960,7 +3154,7 @@ void FP2Component::load_map_overrides_() {
     }
   }
   for (FP2Zone *z : zones_) {
-    std::string key = "fp2_map_zone_" + std::to_string(z->id);
+    std::string key = z->slot ? "fp2_zone_slot_map_" + std::to_string(z->slot) : "fp2_map_zone_" + std::to_string(z->id);
     z->map_pref = global_preferences->make_preference<MapZonePref>(fnv1_hash(key.c_str()));
     MapZonePref saved{};
     if (z->map_pref.load(&saved) && saved.yaml_hash != 0) {
@@ -2995,6 +3189,29 @@ void FP2Component::persist_zone_(FP2Zone *zone) {
   zone->map_pref.save(&p);
 }
 
+void FP2Component::apply_mount_(uint8_t mounting_position, bool left_right_reverse, bool persist) {
+  mounting_position_ = mounting_position;
+  left_right_reverse_ = left_right_reverse;
+  if (persist) {
+    MapMountPref p{};
+    const bool is_yaml = mounting_position_ == yaml_mounting_position_ && left_right_reverse_ == yaml_left_right_reverse_;
+    if (!is_yaml) {
+      p.yaml_hash = mount_yaml_hash_();
+      p.mounting_position = mounting_position_;
+      p.left_right_reverse = left_right_reverse_ ? 1 : 0;
+    }
+    mount_overridden_ = !is_yaml;
+    mount_pref_.save(&p);
+  }
+  // As at init: the mirror (0x0122), then the mount (0x0170). The grids are
+  // in the radar's own columns, so they stay where they are in the room.
+  if (init_done_) {
+    enqueue_command_(OpCode::WRITE, AttrId::LEFT_RIGHT_REVERSE, (uint8_t) (left_right_reverse_ ? 1 : 0));
+    enqueue_command_(OpCode::WRITE, AttrId::WALL_CORNER_POS, mounting_position_);
+  }
+  if (mounting_position_sensor_ != nullptr) mounting_position_sensor_->publish_state(get_mounting_position_string_());
+}
+
 // Applies a layer to the radar now (if it has been initialised; otherwise the
 // next init sends it) and publishes its grid text sensor.
 void FP2Component::send_layer_(MapLayer layer) {
@@ -3009,18 +3226,41 @@ void FP2Component::send_layer_(MapLayer layer) {
   if (sensor != nullptr) sensor->publish_state(grid_to_hex_card_format(grid));
 }
 
-void FP2Component::send_zone_(FP2Zone *zone) {
+// A YAML zone, or a spare zone (zone_slots) that has an area.
+bool FP2Component::zone_active_(const FP2Zone *zone) const {
+  return zone->slot == 0 || std::any_of(zone->grid.begin(), zone->grid.end(), [](uint8_t b) { return b != 0; });
+}
+
+// The zone list (0x0202): byte[ID] = ID for each active zone; a 0 deletes it.
+void FP2Component::send_zone_activation_() {
+  std::vector<uint8_t> activations(32, 0);
+  for (const FP2Zone *z : zones_)
+    if (zone_active_(z))
+      activations[z->id] = z->id;
+  enqueue_command_blob2_(AttrId::ZONE_ACTIVATION_LIST, activations);
+}
+
+void FP2Component::send_zone_(FP2Zone *zone, bool send_activation) {
   if (init_done_) {
-    std::vector<uint8_t> payload;
-    payload.push_back(zone->id);
-    payload.insert(payload.end(), zone->grid.begin(), zone->grid.end());
-    enqueue_command_blob2_(AttrId::ZONE_MAP, payload);
-    uint16_t sens_val = (zone->id << 8) | (zone->sensitivity & 0xFF);
-    enqueue_command_(OpCode::WRITE, AttrId::ZONE_SENSITIVITY, sens_val);
-    // A zone that was empty comes back with approach/away events on
-    // (FW1 FUN_0000ca10 clears cfg+0xb01+id); restore per-zone setting.
-    uint16_t close_away = static_cast<uint16_t>((zone->id << 8) | (zone->approach_sensor != nullptr ? 1 : 0));
-    enqueue_command_(OpCode::WRITE, AttrId::ZONE_CLOSE_AWAY_ENABLE, close_away);
+    const bool active = zone_active_(zone);
+    if (active) {
+      std::vector<uint8_t> payload;
+      payload.push_back(zone->id);
+      payload.insert(payload.end(), zone->grid.begin(), zone->grid.end());
+      enqueue_command_blob2_(AttrId::ZONE_MAP, payload);
+      uint16_t sens_val = (zone->id << 8) | (zone->sensitivity & 0xFF);
+      enqueue_command_(OpCode::WRITE, AttrId::ZONE_SENSITIVITY, sens_val);
+    }
+    // A spare zone comes and goes with its area: the zone list adds it, or
+    // deletes it, before its approach setting (as at init).
+    if (zone->slot != 0 && send_activation)
+      send_zone_activation_();
+    if (active) {
+      // A zone that was empty comes back with approach/away events on
+      // (FW1 FUN_0000ca10 clears cfg+0xb01+id); restore per-zone setting.
+      uint16_t close_away = static_cast<uint16_t>((zone->id << 8) | (zone->approach_sensor != nullptr ? 1 : 0));
+      enqueue_command_(OpCode::WRITE, AttrId::ZONE_CLOSE_AWAY_ENABLE, close_away);
+    }
   }
   zone->publish_map(grid_to_hex_card_format(zone->grid));
 }
@@ -3047,7 +3287,27 @@ void FP2Component::reset_map_to_yaml_() {
     z->label_overridden = false;
     MapZoneLabelPref no_label{};
     z->label_pref.save(&no_label);
-    send_zone_(z);
+    send_zone_(z, false);
+  }
+  if (init_done_ && std::any_of(zones_.begin(), zones_.end(), [](const FP2Zone *z) { return z->slot != 0; }))
+    send_zone_activation_();  // the spare zones are empty again: deleted on the radar
+  if (mount_overridden_ || mounting_position_ != yaml_mounting_position_ || left_right_reverse_ != yaml_left_right_reverse_)
+    apply_mount_(yaml_mounting_position_, yaml_left_right_reverse_, true);
+  if (settings_mask_) {
+    const uint8_t was = settings_mask_;
+    global_presence_sensitivity_ = yaml_settings_.presence_sensitivity;
+    fall_detection_sensitivity_ = yaml_settings_.fall_sensitivity;
+    sleep_mount_position_ = yaml_settings_.sleep_mount_position;
+    sleep_bed_height_ = yaml_settings_.sleep_bed_height;
+    overhead_height_ = yaml_settings_.overhead_height;
+    sleep_zone_size_ = yaml_settings_.sleep_zone_size;
+    settings_mask_ = 0;
+    MapSettingsPref cleared{};
+    settings_pref_.save(&cleared);
+    // A setting the YAML leaves unset (0) isn't sent: the radar keeps the
+    // last value written, as at init.
+    for (uint8_t bit = 1; bit < 64; bit <<= 1)
+      if (was & bit) send_setting_(bit);
   }
   global_preferences->sync();
 }
@@ -3122,6 +3382,8 @@ void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
     bool set_sensitivity;
     bool set_label;
     std::string label;
+    bool set_color;
+    uint8_t color;
   };
   std::vector<ZoneChange> zone_changes;
   JsonVariantConst zones_v = in["zones"];
@@ -3130,7 +3392,7 @@ void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
     for (JsonVariantConst z : zones_v.as<JsonArrayConst>()) {
       int idx = z["index"] | -1;
       if (idx < 0 || idx >= (int) zones_.size()) return fail("zone index out of range");
-      ZoneChange c{zones_[idx], false, false, {}, zones_[idx]->sensitivity, false, false, {}};
+      ZoneChange c{zones_[idx], false, false, {}, zones_[idx]->sensitivity, false, false, {}, false, 0};
       JsonVariantConst g = z["grid"];
       if (!g.isNull()) {
         if (!g.is<const char *>() || !parse_card_hex_grid(g.as<const char *>(), c.grid, &c.full_grid))
@@ -3156,11 +3418,141 @@ void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
         c.label = label;
         c.set_label = true;
       }
+      JsonVariantConst col = z["color"];
+      if (!col.isNull()) {
+        const int v = col | -1;
+        if (!col.is<int>() || v < 0 || v > 10) return fail("zone color must be 0 (automatic) to 10");
+        c.color = (uint8_t) v;
+        c.set_color = true;
+      }
       zone_changes.push_back(c);
     }
   }
-  if (!layer_set[0] && !layer_set[1] && !layer_set[2] && zone_changes.empty())
+  // The mount: "wall", "left_corner" or "right_corner" (the map's own
+  // "left_upper_corner" / "right_upper_corner" are accepted too).
+  bool mount_set = false;
+  uint8_t mount_new = mounting_position_;
+  bool lr_new = left_right_reverse_;
+  JsonVariantConst mv = in["mounting_position"];
+  if (!mv.isNull()) {
+    const char *m = mv.is<const char *>() ? mv.as<const char *>() : "";
+    if (strcmp(m, "wall") == 0) mount_new = 0x01;
+    else if (strcmp(m, "left_corner") == 0 || strcmp(m, "left_upper_corner") == 0) mount_new = 0x02;
+    else if (strcmp(m, "right_corner") == 0 || strcmp(m, "right_upper_corner") == 0) mount_new = 0x03;
+    else return fail("mounting_position must be wall, left_corner or right_corner");
+    mount_set = true;
+  }
+  JsonVariantConst lv = in["left_right_reverse"];
+  if (!lv.isNull()) {
+    if (!lv.is<bool>()) return fail("left_right_reverse must be true or false");
+    lr_new = lv.as<bool>();
+    mount_set = true;
+  }
+  // "objects": the whole list, replacing the saved one: [{"type": "bed",
+  //   "x": 0-63, "y": 0-79, "w": 1-64, "h": 1-80 (quarter metres in the radar
+  //   grid), "rot": 0-3, "label": "..."}], at most MAP_OBJECTS_MAX.
+  bool objects_set = false;
+  MapObjectsPref objects_new{};
+  JsonVariantConst ov = in["objects"];
+  if (!ov.isNull()) {
+    if (!ov.is<JsonArrayConst>()) return fail("objects must be an array");
+    JsonArrayConst oa = ov.as<JsonArrayConst>();
+    if (oa.size() > MAP_OBJECTS_MAX) return fail("at most 16 objects");
+    for (JsonVariantConst o : oa) {
+      MapObject &m = objects_new.items[objects_new.count];
+      const char *type = o["type"] | "";
+      size_t t = 0;
+      while (t < MAP_OBJECT_TYPE_COUNT && strcmp(type, MAP_OBJECT_TYPES[t]) != 0) t++;
+      if (t == MAP_OBJECT_TYPE_COUNT) return fail("unknown object type");
+      const int x = o["x"] | -1, y = o["y"] | -1, w = o["w"] | -1, hh = o["h"] | -1, rot = o["rot"] | 0;
+      if (x < 0 || x > 63 || y < 0 || y > 79 || w < 1 || w > 64 || hh < 1 || hh > 80 || rot < 0 || rot > 3)
+        return fail("object position or size out of range");
+      const char *label = o["label"] | "";
+      const size_t len = strlen(label);
+      if (len > MAP_OBJECT_LABEL_MAX) return fail("object names can be at most 15 bytes");
+      for (size_t i = 0; i < len; i++)
+        if ((unsigned char) label[i] < 0x20) return fail("object names can't contain control characters");
+      m.type = (uint8_t) (t + 1);
+      m.x = x;
+      m.y = y;
+      m.w = w;
+      m.h = hh;
+      m.rot = rot;
+      memcpy(m.label, label, len);
+      objects_new.count++;
+    }
+    objects_set = true;
+  }
+  // "settings": {"presence_sensitivity": 1-3, "fall_detection_sensitivity": 0-3,
+  //   "sleep_mount_position": 0-3, "sleep_bed_height": 1-150 (cm),
+  //   "overhead_height": 150-400 (cm), "sleep_zone_size": {"width": cm, "length": cm}}
+  MapSettingsPref next = current_settings_();
+  uint8_t settings_set = 0;
+  JsonVariantConst sv = in["settings"];
+  if (!sv.isNull()) {
+    if (!sv.is<JsonObjectConst>()) return fail("settings must be an object");
+    JsonObjectConst so = sv.as<JsonObjectConst>();
+    auto int_in = [&](const char *key, int lo, int hi, int &out) -> int {
+      JsonVariantConst v = so[key];
+      if (v.isNull()) return 0;
+      if (!v.is<int>()) return -1;
+      out = v.as<int>();
+      return (out < lo || out > hi) ? -1 : 1;
+    };
+    int v = 0, r;
+    if ((r = int_in("presence_sensitivity", 1, 3, v)) < 0) return fail("presence_sensitivity must be 1 (low), 2 (medium) or 3 (high)");
+    if (r) { next.presence_sensitivity = v; settings_set |= SETTING_PRESENCE; }
+    if ((r = int_in("fall_detection_sensitivity", 0, 3, v)) < 0) return fail("fall_detection_sensitivity must be 0-3");
+    if (r) { next.fall_sensitivity = v; settings_set |= SETTING_FALL; }
+    if ((r = int_in("sleep_mount_position", 0, 3, v)) < 0) return fail("sleep_mount_position must be 0-3");
+    if (r) { next.sleep_mount_position = v; settings_set |= SETTING_SLEEP_POS; }
+    if ((r = int_in("sleep_bed_height", 1, 150, v)) < 0) return fail("sleep_bed_height must be 1-150 cm");
+    if (r) { next.sleep_bed_height = v; settings_set |= SETTING_BED; }
+    if ((r = int_in("overhead_height", 150, 400, v)) < 0) return fail("overhead_height must be 150-400 cm");
+    if (r) { next.overhead_height = v; settings_set |= SETTING_CEILING; }
+    JsonVariantConst zs = so["sleep_zone_size"];
+    if (!zs.isNull()) {
+      const int w = zs["width"] | -1, l = zs["length"] | -1;
+      if (w < 50 || w > 1000 || l < 50 || l > 1000) return fail("sleep_zone_size needs width and length of 50-1000 cm");
+      next.sleep_zone_size = (static_cast<uint32_t>(w) << 16) | static_cast<uint32_t>(l);
+      settings_set |= SETTING_SLEEP_SIZE;
+    }
+  }
+  if (!layer_set[0] && !layer_set[1] && !layer_set[2] && zone_changes.empty() && !mount_set && !settings_set && !objects_set)
     return fail("nothing to change");
+  if (objects_set) {
+    objects_ = objects_new;
+    objects_pref_.save(&objects_);
+    ESP_LOGI(TAG, "%u objects set from Home Assistant", (unsigned) objects_.count);
+  }
+  if (settings_set) {
+    global_presence_sensitivity_ = next.presence_sensitivity;
+    fall_detection_sensitivity_ = next.fall_sensitivity;
+    sleep_mount_position_ = next.sleep_mount_position;
+    sleep_bed_height_ = next.sleep_bed_height;
+    overhead_height_ = next.overhead_height;
+    sleep_zone_size_ = next.sleep_zone_size;
+    // A setting set back to its YAML value is no longer saved.
+    const MapSettingsPref &y = yaml_settings_;
+    auto mark = [&](uint8_t bit, bool differs) { settings_mask_ = differs ? (settings_mask_ | bit) : (settings_mask_ & ~bit); };
+    if (settings_set & SETTING_PRESENCE) mark(SETTING_PRESENCE, next.presence_sensitivity != y.presence_sensitivity);
+    if (settings_set & SETTING_FALL) mark(SETTING_FALL, next.fall_sensitivity != y.fall_sensitivity);
+    if (settings_set & SETTING_SLEEP_POS) mark(SETTING_SLEEP_POS, next.sleep_mount_position != y.sleep_mount_position);
+    if (settings_set & SETTING_BED) mark(SETTING_BED, next.sleep_bed_height != y.sleep_bed_height);
+    if (settings_set & SETTING_CEILING) mark(SETTING_CEILING, next.overhead_height != y.overhead_height);
+    if (settings_set & SETTING_SLEEP_SIZE) mark(SETTING_SLEEP_SIZE, next.sleep_zone_size != y.sleep_zone_size);
+    MapSettingsPref p = next;
+    p.mask = settings_mask_;
+    p.yaml_hash = settings_mask_ ? settings_hash_(yaml_settings_) : 0;
+    settings_pref_.save(&p);
+    for (uint8_t bit = 1; bit < 64; bit <<= 1)
+      if (settings_set & bit) send_setting_(bit);
+    ESP_LOGI(TAG, "Settings set from Home Assistant (saved mask 0x%02X)", settings_mask_);
+  }
+  if (mount_set) {
+    apply_mount_(mount_new, lr_new, true);
+    ESP_LOGI(TAG, "Mount set from Home Assistant: %s%s", get_mounting_position_string_(), left_right_reverse_ ? ", mirrored" : "");
+  }
 
   // Apply, save, send. The 56-char card format covers rows 0-13 (0-7 m); keep
   // rows 14-19 of the current grid unless a full 80-char (20x16) grid was sent.
@@ -3185,6 +3577,10 @@ void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
       c.zone->label = c.zone->label_overridden ? c.label : c.zone->yaml_label;
       c.zone->label_pref.save(&p);
       ESP_LOGI(TAG, "Zone %u named '%s' from Home Assistant", c.zone->id, c.zone->label.c_str());
+    }
+    if (c.set_color && c.zone->id < 32) {
+      zone_colors_.color[c.zone->id] = c.color;
+      zone_colors_pref_.save(&zone_colors_);
     }
     if (!c.set_grid && !c.set_sensitivity)
       continue;  // a rename only: the radar's map is unchanged
@@ -4172,16 +4568,19 @@ void FP2Component::pulse_radar_reset_() {
 }
 
 // Forget everything the ESP believes about the radar's state, so init runs
-// again on the radar's next heartbeat.
+// again once the restarted radar is running (check_initialization_()).
 void FP2Component::reset_protocol_state_() {
   init_done_ = false;
   radar_ready_ = false;
   last_heartbeat_millis_ = 0;
   state_ = SYNC;
+  if (!command_queue_.empty()) {
+    ESP_LOGW(TAG, "Radar restarting: %u queued commands dropped", (unsigned) command_queue_.size());
+  }
   command_queue_.clear();
   waiting_for_ack_attr_id_ = AttrId::INVALID;
   reinit_done_ = false;
-  first_temp_seen_ = false;
+  heartbeats_this_boot_ = 0;
   first_heartbeat_millis_ = 0;
   awaiting_mode_restart_ = false;
   boot_states_published_ = false;

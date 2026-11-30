@@ -5,9 +5,10 @@ and how that works: to update the radar to a newer Aqara build with the
 [update entity](#update-entity), or to repair damaged firmware. You don't need
 it to switch operating modes.
 
-It has run end to end once, on one unit: on 2026-11-29 the update entity took
-the radar from build 86 to 100 in about 90 seconds ([Tested](#tested)). Treat
-it as young: one success is not a track record.
+It has run end to end on four units, with no failures: on 2026-11-29 the
+update entity took one radar from build 86 to 100 in about 90 seconds
+([Tested](#tested)), and by 2026-11-30 three more from 99 to 100. Treat it as
+young: four successes are not a track record.
 
 > **Warning.** Radar OTA overwrites the radar's live firmware in place. If the
 > transfer is interrupted, the radar's bootloader falls back to a factory
@@ -142,6 +143,44 @@ come from the entity's progress in Home Assistant's history:
 That is about 90 s from Install to the new build. The radar reached Ready 45 s
 later, after the component's usual second init, and the ESP32 didn't reboot.
 
+Since then the same update, from build 99 to 100, has run on the three units
+migrated over the air (2026-11-29 and 2026-11-30), including one that was
+never on an Aqara account. Each reported build 100 without the ESP32
+rebooting. The log below is one of them.
+
+#### An update in the log
+
+The update of a unit migrated over the air, from build 99 to 100, on
+2026-11-30 (ESPHome's log, lines picked; the Home Assistant address is
+replaced). The image came from the Aqara FP2 integration's manifest.
+
+```text
+[13:49:54.532][D][aqara_fp2:3986]: Radar firmware check: fetching http://homeassistant.local:8123/aqara_fp2/firmware/radar_manifest.json
+[13:49:54.605][I][aqara_fp2:4027]: Radar firmware manifest: latest build 100 (2424849 bytes); the radar runs build 99
+[13:49:54.606][S][update]: 'Radar Firmware' >>
+[13:49:54.606][S][update]:   Current Version: 99
+[13:49:54.606][S][update]:   Latest Version: 100
+    (Install pressed in Home Assistant at 13:50:02)
+[13:50:15.791][I][aqara_fp2:3702][fp2_fw_stage]: OTA: erased 2162688/4194304 bytes
+[13:50:21.585][I][aqara_fp2:3702][fp2_fw_stage]: OTA: erased 3211264/4194304 bytes
+[13:50:42.190][I][aqara_fp2:3776][fp2_fw_stage]: OTA: MD5 OK (002013d205f0826f434e6bca7f445ed8)
+[13:50:43.227][I][aqara_fp2:3615][fp2_fw_stage]: OTA: staged image OK: 2424849 bytes, CRC32 392D9D26
+[13:50:43.260][I][aqara_fp2:3787][fp2_fw_stage]: OTA: firmware downloaded and verified (2424849 bytes)
+[13:50:44.255][I][aqara_fp2:4142]: Radar firmware update: image downloaded and verified, starting the transfer
+[13:50:44.265][W][aqara_fp2:3820]: === Radar OTA: validating staged firmware ===
+[13:51:01.889][I][aqara_fp2:4379][fp2_ota_xfer]: [xfer] 15% (364544/2425856 bytes, 5s elapsed, 72908 B/s)
+[13:51:36.000][I][aqara_fp2:1176]: Init complete: 21 commands queued (uptime=161645 ms)
+[13:51:36.041][I][aqara_fp2:1464]: [READBACK] SubID=0x0102 dtype=0x00 value=[ 64 ]
+[13:51:36.055][S][text_sensor]: 'Radar State' >> 'Init sent'
+[13:52:18.488][I][aqara_fp2:846]: Init firing: uptime=204124 reinit=1 heartbeat=203604
+[13:52:18.586][S][text_sensor]: 'Radar State' >> 'Ready'
+```
+
+- **0x0102 = 0x64:** the radar reports build 100 after its restart.
+- **Radar State:** "Init sent" after the first settings burst. It only
+  shows "Ready" after the component's second burst, 45 s later.
+- **Uptime:** 161 s at the new build, so the ESP32 kept running throughout.
+
 ### Firmware from your Aqara account
 
 The **Aqara FP2** integration's **Aqara account** entry
@@ -156,6 +195,26 @@ The **Aqara FP2** integration's **Aqara account** entry
    size, MD5 and [image check](#configuration) all pass.
 4. It saves the file and a manifest in `<config>/aqara_fp2/`. Home
    Assistant serves them on your LAN at `/aqara_fp2/firmware/`.
+
+> **You need at least one FP2 on your Aqara account.** Aqara's cloud offers
+> firmware only for devices on the account, so without one the integration
+> has nothing to ask about, and it won't set up ("There are no Aqara FP2
+> sensors on this account"). One is enough: an FP2 still on the account
+> counts even if it now runs ESPHome.
+>
+> The image it fetches is offered to **every** FP2 whose update entity points
+> at the manifest, not only the ones on the account. That includes units
+> migrated over the air ([ota-migration.md](ota-migration.md)) that were
+> never added to the Aqara app: on 2026-11-30 one such unit took Aqara's
+> build 100 this way.
+>
+> **Which build:** the newest one the integration has fetched for the FP2s
+> on your account. It checks every 6 hours, but a newer build reaches your
+> other sensors only after Aqara offers it to one of those FP2s (the first
+> bullet below says when). Once fetched, it stays offered.
+>
+> With no FP2 on your account, the update entity's default manifest offers
+> build 99, the stock image in this repository.
 
 Point the update entity at that manifest. The **Latest FP2 radar firmware**
 sensor shows the exact URL in its `manifest_url` attribute:
@@ -340,13 +399,15 @@ stock images pass, modified ones fail.
 
 ## Known issues
 
-- **One full transfer so far.** With the stock trigger (0x0127 repeated until
-  the status-0 ACK, a 10 ms NRESET pulse, then the restarted radar's `C`) the
-  2026-11-29 transfer ran at about 15 ms per block, against about 720 ms with
-  the old trigger ([Tested](#tested)). Why the old trigger was so slow wasn't
-  traced. Earlier builds aborted at about 18–22 % when the radar sent CAN.
-  CAN is now ignored as in stock, and the full transfer completed. The
-  component still resends at once on NAK, where stock waits for its timeout.
+- **Four full transfers so far,** all to build 100: from 86 on the test
+  unit and from 99 on three migrated units ([Tested](#tested)). With the
+  stock trigger (0x0127 repeated until the status-0 ACK, a 10 ms NRESET
+  pulse, then the restarted radar's `C`) the logged transfers ran at about
+  15 ms per block, against about 720 ms with the old trigger. Why the old
+  trigger was so slow wasn't traced. Earlier builds aborted at about 18–22 %
+  when the radar sent CAN. CAN is now ignored as in stock, and every transfer
+  since has completed. The component still resends at once on NAK, where
+  stock waits for its timeout.
 - **Unknown (OPEN):** where the radar's receiver and QSPI erase routine live;
   what boot-parameter byte 1 does; whether stock sends the whole partition or
   a sub-range (the size passed to `0x400e7440` wasn't traced).

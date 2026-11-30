@@ -171,7 +171,7 @@ hardware: the I2C lines or the 3.3 V supply.
 | No zones or boundaries, with a banner about `get_map_config` | The `get_map_config` API action is missing. Add it ([install.md](install.md#5-write-a-first-config)). |
 | The editor can't save | The `set_map_config` action is missing. Add it; until then, use **YAML** to copy grids into your config. |
 | The card can't find the device or its actions | Set `service_prefix` or `entities` ([dashboard.md](dashboard.md)). |
-| The `get_map_config` banner after renaming a unit | The device name no longer matches the node name. Set `service_prefix` to the node name. After a node rename, reload the ESPHome entry once more so Home Assistant renames the actions ([naming.md](naming.md#rename-a-unit)). |
+| The `get_map_config` banner after renaming a unit | After a node rename, reload the ESPHome entry once more so Home Assistant renames the actions ([naming.md](naming.md#rename-a-unit)); with the Aqara FP2 integration the card finds them within a minute. Without the integration, the card guesses the node name from the device name, which no longer matches: set `service_prefix` to the node name. |
 | A zone never highlights | The card matches zone entities by their YAML names. An entity renamed in Home Assistant may not match. |
 
 ## Flashing and updates
@@ -194,15 +194,11 @@ Open items need a device test before the behaviour changes.
   in Sleep Monitoring on the premise that the stock firmware sends none. Stock
   does send one, once per ESP32 boot. Sleep Monitoring needs a re-test without
   the flag.
-- **The card can't find a renamed device's map actions (open).** It matches
-  the actions against the device name. With two or more FP2s and a device
-  name that differs from the node name, it picks a prefix that doesn't exist
-  and shows the `get_map_config` banner. Workaround: `service_prefix`. A fix
-  could match the unit's MAC, if `get_map_config` reported it.
-- **Heat-map history setup lists a configured sensor after a rename
-  (open).** The setup form hides configured sensors by the entity ID saved at
-  setup, so a renamed one is offered again. Picking it is refused
-  (`already_configured`); the history itself follows the entity.
+- **Without the Aqara FP2 integration, the card can miss a renamed device's
+  map actions.** It then guesses the node name from the device name. With two
+  or more FP2s and a device name that differs from the node name, the guess
+  fails and the card shows the `get_map_config` banner. Set `service_prefix`,
+  or install the integration, which tells the card the node name.
 - **`fall_overtime` is deprecated:** it never triggers. `fall_overtime_period`
   has no effect: the radar rejects it, and a warning is logged.
 - **Radar temperature updates only at boot in Sleep Monitoring.** FW3 sends

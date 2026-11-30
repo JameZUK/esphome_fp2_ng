@@ -179,8 +179,8 @@ presence comes from 0x0167, 0x0171 and 0x0159 (CONFIRMED).
 | 0x0105 | MONITOR_MODE | UINT8 | E→R | Detection direction: 0 default, 1 left/right | Stock range 0–1. The component sends 0. |
 | 0x0106 | CLOSING_SETTING | UINT8 | E→R | Proximity: 0 far, 1 medium, 2 close | Stock range 0–2. Sets the 0x0103 6/7 distance. The component sends 1. |
 | 0x0111 | PRESENCE_DETECT_SENSITIVITY | UINT8 | E→R | Global sensitivity | Stock range 0–3; the component sends 1–3. In mode 3 with 0x0163 = 1, any value other than 3 gets status 1 (`0x22770`) and the sensitivity stays 3. |
-| 0x0122 | LEFT_RIGHT_REVERSE | UINT8 | E→R | Mirror X: 0 off, 1 always, 2 only when 0x0143 is SIDE_REV (4) or DOWN_TILT_REV (7) | CONFIRMED (FW1 `0x279e8`, FW3 `0x2dd50`). Stock range 0–2 (`0x400e2e50`). FW1 stores it at cfg+0x510 (`0x24d74`). The component sends 1 for `left_right_reverse: true`. |
-| 0x0170 | WALL_CORNER_POS | UINT8 | E→R | Mount: 1 wall, 2 left corner, 3 right corner | Stock range 0–3. Sets the valid area ([Coordinates](#coordinates)). |
+| 0x0122 | LEFT_RIGHT_REVERSE | UINT8 | E→R | Mirror X: 0 off, 1 always, 2 only when 0x0143 is SIDE_REV (4) or DOWN_TILT_REV (7) | CONFIRMED (FW1 `0x279e8`, FW3 `0x2dd50`). Stock range 0–2 (`0x400e2e50`). FW1 stores it at cfg+0x510 (`0x24d74`). The component sends 1 for `left_right_reverse: true`. Applies at runtime: written while running (2026-11-30, FW1, wall mount), the radar started a new track and the person's position flipped left to right on the card. |
+| 0x0170 | WALL_CORNER_POS | UINT8 | E→R | Mount: 1 wall, 2 left corner, 3 right corner | Stock range 0–3. Sets the valid area ([Coordinates](#coordinates)). A stock cloud setting (`cloud_wall_corner_mount_position`), so the stock firmware changes it at runtime. The component sends it at runtime too (2026-11-30); that the radar applies it then is not yet confirmed. |
 
 ### Grids and zones
 
@@ -529,10 +529,56 @@ for it. The component doesn't send it.
 - **Boot** (FW1 `0xa500`): the radar loads its RX phase calibration, pushes
   sensitivity to the DSS, sends the two reverse reads (0x0120, 0x0143) and
   starts reporting. It needs nothing else from the ESP.
+- **Boot timeline** (FW1 build 100, one unit, 11 resets on 2026-11-30; times
+  from NRESET release):
+  - about 0.3 s: one 0x0102 heartbeat, then a 0x0116 work-mode REPORT
+    (seen in the debug log), from the boot code (`0x3a4e`, `0x3a54`), while
+    the init task is still running;
+  - about 1.45 s: the reverse reads 0x0120 and 0x0143, the end of the init
+    task;
+  - about 2.8 s: frame 8, the first heartbeat from the per-frame function
+    (`0x7fa8`), with 0x0128 and another 0x0143 read. Heartbeats then come
+    every 8 frames.
+- **Short pauses** (CONFIRMED, 2026-11-30): the radar stops reading frames
+  for 100–200 ms at two points of every boot. A READ of 0x0102 sent every
+  100 ms for 12 s after 5 resets went unanswered at the same slots each time:
+  straight after the reverse reads (about 1.9–2.0 s from NRESET release), and
+  about 100 ms after frame 8, where an init burst ends. Everything else was
+  answered within 30 ms. What the radar does in those pauses is unknown.
+  After a mode change (a soft restart, so the boot heartbeat comes at about
+  0.2 s):
+  - FW2 pauses the same way: after its reverse reads (1.3 s) and after the
+    init burst at its second heartbeat (2.5 s; heartbeats every 10 frames of
+    100 ms).
+  - FW3 sends no reverse reads and showed no pause until init (2.4 s). The
+    first WRITE of the burst was lost there, and three READs right after its
+    retry went unanswered (about 300 ms).
+  - All three images pause around the init burst at their first per-frame
+    heartbeat. After a WRITE FW2 once missed two READs as well.
+- **Parser recovery** (CONFIRMED by sending cut-off frames on purpose): the
+  radar's parser takes the payload length from a frame's header and finishes
+  the frame with whatever bytes follow, then hunts for the next 0x55. So a
+  frame it got only part of also costs the frames after it, until the owed
+  bytes are used up: a header owing 38 bytes cost the next four 12-byte READs.
+  Zero bytes after the cut-off frame finish it harmlessly. FW1, FW2 and FW3
+  behave the same.
+- **What that did to WRITEs:** a WRITE sent into a pause can arrive in part,
+  and its retry 500 ms later then went to finishing it. That is the "radar
+  ignored every frame for a second" seen in 3 of 5 resets on 2026-11-30: the
+  first send and the first retry lost, the second retry ACKed. The component
+  now sends 64 zero bytes before every retry (longer than the rest of any
+  frame it sends), so the first retry gets through. Tested in FW1, FW2 and
+  FW3: a cut-off frame owing 38 bytes followed by a real WRITE cost one retry
+  each time, and so did the lost WRITE in FW3's init burst.
 - **Persistence:** each config handler compares the new value with the stored
   one and saves only on a change, 30 frames later. The whole 3000-byte block
   goes to QSPI 0x31000 (`0x21310`); grids have their own save flags. Re-sending
   identical values writes no flash. 0x0112 is saved with the block.
+  - The zone block (0x500 bytes at 0x32000, `0x20960`) is saved 31 frames
+    after the last change (about 4.65 s in FW1), and the other grid blocks a
+    frame apart after that. A reset during a save leaves a bad CRC: the next
+    boot reports `app flash Area check fail` on 0x0201 (seen once, a reset
+    4.65 s after a zone change). The component's init sends the zones again.
 - **Frame period:** FW3 70 ms (CONFIRMED); FW1 150 ms (LIKELY).
 
 ### Stock ESP32 (CONFIRMED)
@@ -549,9 +595,20 @@ for it. The component doesn't send it.
 ### Component
 
 1. Hold NRESET low for 500 ms, release it, wait 1 s and flush the UART.
-2. Wait for the first 0x0102. After a mode change, first wait for the ACK of
-   the WORK_MODE WRITE: until then heartbeats come from the old image.
-3. Send the init burst, one WRITE at a time:
+2. Wait for the radar's second 0x0102 since it restarted. The first comes
+   from its boot code, later ones from its per-frame function, so the second
+   means the radar is running (FW1 frame 8, about 2.8 s after a reset). After
+   a mode change, first wait for the ACK of the WORK_MODE WRITE: until then
+   heartbeats come from the old image. At ESP boot the flush in step 1 drops
+   the boot heartbeat, so init waits for the second per-frame one.
+
+   Nothing else is sent before then either. The command queue holds what
+   buttons, the mode select or the card ask for until the radar runs, and the
+   init burst goes ahead of it. ACKs and answers to the radar's own reads
+   bypass the queue. A radar reset drops whatever is still queued (logged).
+3. Send the init burst, one WRITE at a time. Each WRITE waits up to 500 ms
+   for its ACK and is sent at most 3 times; before each retry the component
+   sends 64 zero bytes (see Parser recovery above).
    1. Settings: 0x0105, 0x0122, 0x0111, 0x0106, 0x0123,
       0x0158, 0x0162, 0x0163, 0x0157, 0x0112, 0x0170, 0x0172, 0x0173, then
       0x0168, 0x0169 (UINT32), 0x0179, 0x0177, 0x0178 and 0x0180 when
@@ -561,8 +618,11 @@ for it. The component doesn't send it.
    3. Per zone 0x0114 and 0x0151, then 0x0202, then 0x0153 per zone.
    4. READs of 0x0102, 0x0116, 0x0128 and 0x0101.
 4. Publish "no occupancy" states, on the first init of each radar boot only.
-5. Send the whole burst again on the first 0x0128 of each radar boot and 45 s
-   after its first heartbeat. Both re-arm on every radar reset or mode change.
+5. Send the whole burst again 45 s after the radar's first heartbeat. This
+   re-arms on every radar reset or mode change. A third burst, on the first
+   0x0128 of each boot, was dropped on 2026-11-30: only FW1 reports 0x0128
+   early (frame 8); FW2 reports it every 300 frames and FW3 only answers READs
+   of it.
 
 Stock does send a startup burst, so whether FW3 needs the `emulate_stock` skip
 is OPEN. The component never sends READs of 0x0112 or 0x0156 (the READ
@@ -574,7 +634,9 @@ sends 0x0168, 0x0169, 0x0177 and 0x0178 (Sleep only, when set), 0x0156 (TRUE
 for Sleep, FALSE otherwise), 0x0112 (mode 8 only: FALSE for Fall Detection,
 TRUE for Fall + Positioning), then 0x0116. The WORK_MODE handler saves the
 config block before it restarts (FW1 `0x13e44`, FW3 `0x16ec0`), so these
-values persist.
+values persist. Asked for while the radar boots (including during an earlier
+mode change's restart), these wait until it runs; the heartbeat count starts
+again at the WORK_MODE ACK.
 
 ## Stock ESP32 registration table
 

@@ -81,7 +81,8 @@
       }
     },
     "abort": {
-      "cannot_connect": "Couldn't reach the Aqara cloud."
+      "cannot_connect": "Couldn't reach the Aqara cloud.",
+      "not_loaded": "The Aqara account isn't connected yet. Try again once the entry has loaded, or reload it."
     }
   },
   "entity": {
@@ -102,6 +103,10 @@
     "card_installed_twice": {
       "title": "The FP2 card is installed twice",
       "description": "The Aqara FP2 integration includes the card, but a dashboard resource also loads a separate copy: {urls}. With both, the browser uses whichever loads first, which may be an older card without the heat map. Remove the separate download in the Marketplace (esphome_fp2_ng, category Dashboard), or delete the resource under Settings > Dashboards > Resources. Then reload the page in your browser."
+    },
+    "devices_gone": {
+      "title": "FP2 no longer in the Aqara account",
+      "description": "{devices} is no longer in the Aqara account \"{title}\" (Aqara error 706: deleted, or no longer shared with this account), so its firmware isn't checked. An FP2 moved to ESPHome leaves the Aqara cloud. The other FP2s are still checked. To remove it from the list, open Settings > Devices & services > Aqara FP2 > {title} > Configure and save: it is shown unticked."
     }
   },
   "services": {

@@ -128,6 +128,7 @@ class AqaraFP2Accel : public Component {
   bool opt3001_read_reg_(uint8_t reg, uint16_t *value);
   bool is_any_led_on_() const;
   bool update_lux_led_gate_();
+  void release_stale_leds_();
 
   // Data processing
   void read_process_accel();

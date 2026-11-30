@@ -120,7 +120,11 @@ class HeatmapArchive:
         self._dirty: set[str] = set()  # months changed since load; never evicted
         self._listeners: list[Callable[[], None]] = []
         self._unsubs: list[Callable[[], None]] = []
-        self._last_handled: tuple[int, str] | None = None
+        # The last summary counted, as the sensor's text (sequence number and
+        # cells). An ESPHome reconnect or reload, or a Home Assistant restart,
+        # sends the current summary again with a new last_updated; the text is
+        # the same, so it isn't counted twice. Saved with the archive.
+        self._last_summary: str | None = None
         # The history sensor goes on the FP2's own device. Newer Home Assistant
         # links through device_entry; older versions through device_info.
         self.device_entry = None
@@ -212,7 +216,8 @@ class HeatmapArchive:
         return {"hours": {str(h): v for h, v in sorted((self._months.get(month) or {}).items())}}
 
     def _meta_payload(self) -> dict[str, Any]:
-        return {"format": FORMAT_VERSION, "months": self._summary, "backfilled_until": self.backfilled_until}
+        return {"format": FORMAT_VERSION, "months": self._summary, "backfilled_until": self.backfilled_until,
+                "last_summary": self._last_summary}
 
     async def async_save_now(self) -> None:
         for month in sorted(self._dirty):
@@ -224,6 +229,7 @@ class HeatmapArchive:
         meta = await self._meta_store.async_load() or {}
         self._summary = {m: dict(v) for m, v in (meta.get("months") or {}).items()}
         self.backfilled_until = meta.get("backfilled_until")
+        self._last_summary = meta.get("last_summary")
         now_hour = int(dt_util.utcnow().timestamp()) // 3600
         await self._ensure_month(month_of_hour(now_hour))
         await self.async_prune()
@@ -247,16 +253,15 @@ class HeatmapArchive:
         decoded = decode_summary(state.state)
         if decoded is None:
             return False
-        seq, entries = decoded
-        marker = (seq, state.last_updated.isoformat())
-        if marker == self._last_handled:
-            return False
+        _seq, entries = decoded
+        if state.state == self._last_summary:
+            return False  # the same summary again (a reconnect or restart)
         cutoff = self.backfilled_until
         if cutoff is None and self.backfill_end is not None:
             cutoff = self.backfill_end.timestamp()
         if cutoff is not None and state.last_updated.timestamp() <= cutoff:
             return False  # the backfill covers it
-        self._last_handled = marker
+        self._last_summary = state.state
         if not entries:
             return False
         hour = int(state.last_updated.timestamp()) // 3600
@@ -285,25 +290,27 @@ class HeatmapArchive:
         try:
             states = await _read_history(self.hass, self.entity_id, end - timedelta(days=365 * BACKFILL_YEARS), end)
             by_hour: dict[int, list[tuple[int, int, int]]] = {}
-            last_marker = None
+            last_summary = None
             for state in states:
                 decoded = decode_summary(state.state)
                 if decoded is None:
                     continue
-                seq, entries = decoded
-                marker = (seq, state.last_updated.isoformat())
-                if marker == last_marker or not entries:
-                    continue
-                last_marker = marker
+                _seq, entries = decoded
+                if state.state == last_summary or not entries:
+                    continue  # a reconnect's repeat, or an empty minute
+                last_summary = state.state
                 by_hour.setdefault(int(state.last_updated.timestamp()) // 3600, []).extend(entries)
             touched = set()
             for hour in sorted(by_hour):
                 month = month_of_hour(hour)
                 await self._ensure_month(month)
-                touched.add(self._fold(hour, by_hour[hour]))
+                # Dirty at once: loading later months mustn't evict it unsaved.
+                self._dirty.add(self._fold(hour, by_hour[hour]))
+                touched.add(month)
+            if last_summary is not None and self._last_summary is None:
+                self._last_summary = last_summary
             self.backfilled_until = end.timestamp()
             for month in touched:
-                self._dirty.add(month)
                 await self._month_store(month).async_save(self._month_payload(month))
             await self._meta_store.async_save(self._meta_payload())
             await self.async_prune()

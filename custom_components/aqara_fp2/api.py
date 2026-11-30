@@ -33,11 +33,19 @@ from .const import (
 CODE_OK = "0"
 CODE_BAD_SIGNATURE = "106"
 CODE_TOKEN_EXPIRED = "108"
+# "This device is deleted or you do not have permission to perform this
+# operation": the account no longer has the device, for example an FP2 moved
+# to ESPHome, deleted in the app, or no longer shared with this account.
+CODE_DEVICE_GONE = "706"
 REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=20)
 
 
 class AqaraApiError(Exception):
     """The server could not be reached or answered with an error."""
+
+
+class AqaraDeviceGoneError(AqaraApiError):
+    """The account no longer has this device (Aqara error 706)."""
 
 
 class AqaraAuthError(AqaraApiError):
@@ -134,6 +142,8 @@ class AqaraAppApi:
         code = str(data.get("code"))
         if code == CODE_TOKEN_EXPIRED:
             raise AqaraAuthError("the Aqara login has expired")
+        if code == CODE_DEVICE_GONE:
+            raise AqaraDeviceGoneError(f"Aqara error {code}: {data.get('message')}")
         if code != CODE_OK:
             raise AqaraApiError(f"Aqara error {code}: {data.get('message')}")
         return data.get("result")

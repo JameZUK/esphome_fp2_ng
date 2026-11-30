@@ -22,7 +22,8 @@
 > Wi-Fi. [`fp2-migrate`](docs/ota-migration.md) backs up the unit's whole
 > flash, installs ESPHome, and hands it to the ESPHome Device Builder to
 > adopt. The case stays shut and the factory calibration stays intact.
-> *New and lightly tested; it runs on Linux.*
+> *Linux only. Three units migrated so far, each at the first attempt
+> ([test status](docs/ota-migration.md#test-status)).*
 > [Quick start →](docs/ota-migration.md#quick-start)
 
 esphome_fp2_ng replaces the FP2's stock ESP32 firmware with ESPHome and talks
@@ -104,8 +105,9 @@ Forked from [hansihe/esphome_fp2](https://github.com/hansihe/esphome_fp2).
 
 **1. Put ESPHome on the FP2.** Pick one:
 
-- **Over the air, no disassembly** (new, lightly tested). On a Linux
-  machine with NetworkManager and a Wi-Fi adapter that can run a hotspot:
+- **Over the air, no disassembly** (three units so far;
+  [test status](docs/ota-migration.md#test-status)). On a Linux machine with
+  NetworkManager and a Wi-Fi adapter that can run a hotspot:
 
   ```bash
   pipx install "git+https://github.com/JameZUK/esphome_fp2_ng#subdirectory=tools/fp2-migrate"

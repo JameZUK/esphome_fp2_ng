@@ -5,9 +5,12 @@ flash backup first, then an ESPHome bootstrap that you adopt in the ESPHome
 Device Builder. No case opening, no soldering. Linux, NetworkManager, root,
 and a Wi-Fi adapter with hotspot (AP) mode.
 
-> **⚠ Lightly tested.** The method has been proven on one unit and the tool
-> tested in pieces; the tool as a whole has not yet migrated a unit by itself.
-> Use it only if you could recover a unit over serial. Status per part:
+> **⚠ New.** Three units migrated so far, each at the first attempt: one
+> with the tool's prototype, two with the released tool. All three were
+> ESP32 rev 1.1 units on radar build 99, and the released tool ran from one
+> Fedora machine with one USB Wi-Fi adapter; other setups are untried.
+> Going back to stock needs serial, so use it only if you could recover a
+> unit that way. Status per part:
 > [docs/ota-migration.md#test-status](../../docs/ota-migration.md#test-status).
 
 ## Quick start

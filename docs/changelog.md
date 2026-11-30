@@ -28,6 +28,205 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
+## Unreleased
+
+**Added**
+
+- **Guided setup in the card** ([dashboard.md](dashboard.md#guided-setup)):
+  seven steps for a new sensor: its name in Home Assistant, the mount, the
+  room, entrances, furniture, zones, then Save. Offered on a sensor with
+  nothing drawn, and from the editor.
+- **Export and import the map** ([dashboard.md](dashboard.md#export-and-import)):
+  the Sensor tab saves the sensor's map (zones, areas, objects, mount and
+  settings) as a file, for a backup or another sensor, and loads one into
+  the editor.
+- **Clear ghost targets:** a header button on the live map presses the
+  sensor's **Delete False Targets**.
+- **Objects on the card's map** ([dashboard.md](dashboard.md#objects-tab)):
+  - Furniture, doors and windows (13 types, up to 16), saved on the sensor.
+  - In the editor's Objects tab: add, drag, resize, rotate, name and
+    delete.
+  - Shortcuts: turn a bed, sofa, chair, desk or table into a zone covering
+    it, a door into an entrance, a fan, curtain or plant into interference.
+- **Zone colours:** pick a zone's colour on the Zones tab. It is saved on
+  the sensor, so every dashboard shows it.
+- **The room in the card:**
+  - **Walls:** drawn where the room meets the Excluded area, whether
+    Auto-detect found it or it was drawn.
+  - **Zoom button:** in the header, it crops the map to the room. Each
+    browser remembers the choice per sensor; `display_mode` is the starting
+    point. The card points to it once Auto-detect has found a boundary.
+  - **Room tool** on the Excluded tab: drag the room's outline, and
+    everything outside it is excluded.
+- **Sensor tab in the card's map editor** ([dashboard.md](dashboard.md#sensor-tab)):
+  - The mount (wall, left or right corner) and the left/right mirror. Zones
+    keep their place in the room, and cells the new mount doesn't cover are
+    listed.
+  - Room and fall sensitivity.
+  - The Sleep Monitoring bed (size, position, mattress height) and the
+    ceiling height.
+  - Changes are undoable and saved with the rest of the edit.
+- **Settings from Home Assistant** ([dashboard.md](dashboard.md#set_map_config-request)):
+  - `set_map_config` takes `settings`: room sensitivity, fall sensitivity,
+    and for Sleep Monitoring the bed's size, position and height, and the
+    ceiling height.
+  - Each is validated, sent to the radar at once and saved on the sensor
+    until its YAML value changes. Reset to YAML clears them.
+  - The map reports them with their YAML values, and which were set from
+    the card.
+- **Mount and mirror from Home Assistant** ([dashboard.md](dashboard.md#set_map_config-request)):
+  - `set_map_config` takes `mounting_position` (`wall`, `left_corner`,
+    `right_corner`) and `left_right_reverse`. They are sent to the radar at
+    once and saved on the sensor until the YAML ones change, and Reset to
+    YAML clears them.
+  - The map reports `mount_settable`, `mount_overridden` and the YAML values.
+  - Grids stay in the radar's own columns, so zones stay where they are in
+    the room.
+- **Map editor tools** ([dashboard.md](dashboard.md#map-editor)):
+  - **Brush**, **Box** (fill the rectangle you drag) and **Move** (drag the
+    whole zone or layer).
+  - A stroke that starts on a painted cell erases, as before; Shift does
+    the opposite.
+  - **Undo** / **Redo**, also as Ctrl+Z and Ctrl+Shift+Z.
+  - The tabs, tools, undo, redo and **Save** are above the map, so they
+    don't scroll away while drawing. On the Objects tab the palette is there
+    too, and the selected object has **Rotate**, its shortcut and **Delete**
+    on the map beside it.
+  - **Keyboard:** with the map focused, arrows move a cursor and Space
+    paints or erases there (Box: at each corner); on Objects, arrows move
+    the selected object, Shift+arrows resize it, R rotates and Delete
+    removes it.
+  - **Add zone** shows how many spare zones are left.
+- **The editor keeps your work:**
+  - **Cancel** asks before it discards changes.
+  - **Save** first checks whether what it would write changed on the sensor
+    since the editor opened (Auto-detect, another dashboard, a new install).
+    It then offers to save anyway or to start again from the sensor's map.
+  - An unsaved edit is kept for the browser tab when the card goes away, for
+    a view change or a reload, and can be restored.
+- **People while editing and on the heat map:**
+  - In the editor, zones with someone in them stay highlighted, and each
+    zone's button shows who is there.
+  - The heat map now shows the people in the room too (**People** in its
+    legend hides them).
+- **Add zones from the card** ([dashboard.md](dashboard.md#map-editor),
+  [configuration.md](configuration.md#zones-added-from-the-card)). Before this,
+  the Zones tab showed only the zones in the YAML, with nothing saying so, and
+  a second desk painted there became part of the first desk's zone.
+  - **Add zone** takes one of the sensor's spare zones: name it, paint it,
+    **Save**. The sensor stores it. With the Aqara FP2 integration, its
+    entities are enabled and named after the zone in Home Assistant. No YAML.
+  - **Spare zones:** new `zone_slots` option, 4 by default. Each spare zone
+    is built into the firmware with its entities disabled until used,
+    because ESPHome can't create entities at runtime.
+  - **Delete zone** frees a spare zone and disables its entities again.
+  - **Renaming** a zone in the card renames its entities in Home Assistant;
+    entity IDs stay. Zone entities are found by their YAML names, so a zone
+    still highlights after its entities are renamed.
+  - New integration commands `aqara_fp2/zone_entities` and
+    `aqara_fp2/name_zone` (admin) do the Home Assistant side.
+  - With no spare zone left, **Add zone** draws the zone and gives its YAML.
+  - The Zones tab now shows even with no zones yet, and its hint says each
+    zone is one area.
+
+**Changed**
+
+- **Each radar frame's CRC is checked in place**, without copying the frame
+  into a new buffer: one heap allocation and copy less per frame, 10–20 times
+  a second while targets are tracked.
+
+**Fixed**
+
+- **The first click after typing a zone name did nothing** in the card's
+  map editor, so a rename needed **Save** pressed twice. Finishing the name
+  rebuilt the editor under the button being clicked. Now only the map and the
+  zone's button update.
+- **The card's heat map listed unused spare zones** ("Zone Slot 1", "Zone
+  Slot 2") in its time-per-zone table, always empty. They are left out now,
+  as on the map, in the zone list and in the "When" menu.
+- **A unit migrated over the air reported no Ambient Light**, and one of its
+  LEDs glowed faintly. The stock firmware dims its LEDs with PWM, and the
+  migration reaches ESPHome through software restarts, which keep that PWM
+  running. The light sensor pauses while an LED is lit, so it never read.
+  The component now switches off an LED still lit at boot, before any light
+  is set up; an LED configured in ESPHome works as before. Unplugging the
+  unit once also clears it. Seen on a unit migrated with `fp2-migrate` 2.3.0.
+- **Init waits until the radar is running.** After a radar reset the
+  component sent its settings on the first heartbeat, which the radar sends
+  from its boot code about 0.3 s in, and again on the first temperature report.
+  - In 3 of 5 resets the radar then ignored every frame for about a second,
+    and WRITEs needed retries (`### TIMEOUT RETRY`).
+  - The settings now go out on the second heartbeat, the first from the
+    radar's running frame loop (about 3 s after a reset), and again 45 s later
+    as before. 6 resets in a row needed no retries.
+  - **Why the radar seemed deaf for a second:** it stops reading for
+    100–200 ms at two points of every boot, and a WRITE that arrived in part
+    then swallowed its own retry, because the radar's parser finished the
+    broken frame with the retry's bytes. The component now sends 64 zero
+    bytes before every retry, so the first retry gets through
+    ([protocol.md](protocol.md#startup)).
+  - The burst on the first temperature report is gone. Only Zone Detection's
+    radar image sends that report early; Fall Detection's sends it every 300
+    frames and Sleep Monitoring's never sends it on its own.
+  - Nothing else reaches a booting radar either. The Operating Mode select
+    and the Calibrate Room Boundaries, Calibrate Interference, Delete False
+    Targets and Reset Absence buttons used to send at once, so within about
+    3 s of a reset or mode change they could be lost. A mode change lost that
+    way left the select showing a mode the radar wasn't in. Their commands now
+    wait until the radar runs, after the init burst.
+- **The card finds a renamed device's map actions.** ESPHome names them after
+  the node name, which the card used to guess from the device name. After a
+  rename that guess found nothing and the card showed the `get_map_config`
+  banner, or, with two or more FP2s, it could pick another unit's actions, so
+  the editor would save to the wrong sensor.
+  - The Aqara FP2 integration has a new command, `aqara_fp2/map_actions`. It
+    answers with the device's node name, read from its ESPHome entry, and the
+    card uses only that answer.
+  - When the actions go away, for example after a node rename while the card
+    is open, it asks again within a minute.
+  - The card on its own, without the integration, still guesses;
+    `service_prefix` remains the fix there.
+- **Heat-map history counted a summary twice after a reconnect.** The
+  current summary comes back when the FP2's ESPHome connection drops and
+  returns, the ESPHome entry reloads, or Home Assistant restarts. It came
+  with a new timestamp, so it was counted again, and so were such repeats in
+  the recorder during the first backfill. Summaries are now matched by their
+  content, which is kept with the history so a restart doesn't count the
+  current one again.
+- **A first backfill over more than two years of recorder history** could
+  save some months empty: they were evicted from memory before being saved.
+- **An Aqara token refresh reloaded the account entry** in the middle of its
+  update, which could start a second download of the radar image. Only
+  changed options reload it now.
+- **`scripts/fp2_debug.py`:** `--duration` no longer hangs on a frame that
+  never finishes arriving, `--bridge` survives a local client resetting its
+  connection, and an unknown or unreachable host is an error message instead
+  of a traceback.
+- **An Aqara account with a device it no longer has keeps working.** A
+  device the account no longer has, such as an FP2 moved to ESPHome, answers
+  Aqara error 706. That stopped the firmware check for every device, and the
+  entry stayed in retry.
+  - Such a device is now skipped and listed under the sensor's `gone`
+    attribute, and a repair names it. The other FP2s are still checked.
+  - Its **Configure** form shows the device labelled and unticked, so saving
+    removes it and clears the repair.
+- **The Aqara account's Configure form saves.** It has failed since the
+  integration was restructured in v2.1.0: the form's step had no handler. It
+  also opened only once the entry had loaded; now it says so instead of
+  failing.
+- **Heat-map history setup no longer offers a sensor whose history is
+  already kept** once that sensor has been renamed. It matches the entity
+  registry's IDs instead of the entity ID saved at setup. A renamed sensor
+  without history is still offered: it is found by its YAML name, which the
+  entity registry and the ESPHome unique ID keep.
+
+**Docs**
+
+- [dashboard.md](dashboard.md#entity-discovery),
+  [naming.md](naming.md#rename-a-unit) and
+  [troubleshooting.md](troubleshooting.md): `service_prefix` is needed after
+  a rename only without the integration.
+
 ## 2026-11-30
 
 Release v2.3.0.
