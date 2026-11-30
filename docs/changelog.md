@@ -28,7 +28,12 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
-## Unreleased
+## 2026-11-30: v2.5.1
+
+Release v2.5.1.
+
+Tap a zone on the map for its details. The setup offer stays hidden once
+hidden. Counts start at 0, and the example dashboard has no "Unknown" lines.
 
 **Added**
 
