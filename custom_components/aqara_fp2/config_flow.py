@@ -48,8 +48,23 @@ KEEP_DAYS_SELECTOR = NumberSelector(
     NumberSelectorConfig(min=0, max=3650, step=1, mode=NumberSelectorMode.BOX, unit_of_measurement="days")
 )
 HEATMAP_SUFFIX = "_occupancy_heatmap"
-# The end of the sensor's ESPHome unique ID, which renaming the entity keeps.
-HEATMAP_UNIQUE_SUFFIX = "-occupancy_heatmap"
+# The sensor's YAML name. Renaming the entity in Home Assistant keeps it in the
+# registry's original_name and in the ESPHome unique ID, which ends with it
+# ("<MAC>/0/text_sensor/Occupancy Heatmap"; older ESPHome: "<mac>-occupancy_heatmap").
+HEATMAP_NAME = "occupancy heatmap"
+
+
+def is_heatmap_sensor(ent: er.RegistryEntry) -> bool:
+    """An FP2's occupancy heat-map sensor, also after its entity was renamed."""
+    if ent.domain != "sensor" or ent.platform != "esphome":
+        return False
+    unique_id = (ent.unique_id or "").lower()
+    return (
+        ent.entity_id.endswith(HEATMAP_SUFFIX)
+        or (ent.original_name or "").strip().lower() == HEATMAP_NAME
+        or unique_id.endswith("/" + HEATMAP_NAME)
+        or unique_id.endswith("-" + HEATMAP_NAME.replace(" ", "_"))
+    )
 
 
 async def _fp2_choices(api: AqaraAppApi) -> dict[str, str]:
@@ -62,15 +77,12 @@ async def _fp2_choices(api: AqaraAppApi) -> dict[str, str]:
 
 
 def heatmap_entities(hass) -> dict[str, str]:
-    """entity_id -> device name for every FP2 occupancy heat-map sensor, found by
-    its entity ID or, after a rename, by its ESPHome unique ID."""
+    """entity_id -> device name for every FP2 occupancy heat-map sensor."""
     ent_reg = er.async_get(hass)
     dev_reg = dr.async_get(hass)
     out = {}
     for ent in ent_reg.entities.values():
-        if ent.domain != "sensor" or ent.platform != "esphome":
-            continue
-        if not (ent.entity_id.endswith(HEATMAP_SUFFIX) or (ent.unique_id or "").endswith(HEATMAP_UNIQUE_SUFFIX)):
+        if not is_heatmap_sensor(ent):
             continue
         device = dev_reg.async_get(ent.device_id) if ent.device_id else None
         out[ent.entity_id] = (device.name_by_user or device.name) if device else ent.entity_id

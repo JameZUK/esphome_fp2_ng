@@ -271,22 +271,30 @@ async def test_heatmap_flow_after_rename(hass: HomeAssistant, fp2_entity, freeze
     result = await hass.config_entries.flow.async_configure(result["flow_id"], {"next_step_id": "heatmap"})
     assert result["type"] is FlowResultType.ABORT and result["reason"] == "no_heatmap"
 
-    # A second FP2 whose sensor was renamed to an ID without the usual ending.
-    esp = MockConfigEntry(domain="esphome")
-    esp.add_to_hass(hass)
-    device = dr.async_get(hass).async_get_or_create(
-        config_entry_id=esp.entry_id, connections={(dr.CONNECTION_NETWORK_MAC, "11:22:33:44:55:66")}, name="FP2 Hall"
-    )
-    other = ent_reg.async_get_or_create(
-        "sensor", "esphome", "112233445566-occupancy_heatmap",
-        suggested_object_id="fp2_hall_occupancy_heatmap", device_id=device.id, config_entry=esp,
-    )
-    ent_reg.async_update_entity(other.entity_id, new_entity_id="sensor.hall_heat")
+    # Two more FP2s whose sensors were renamed to IDs without the usual ending:
+    # one with current ESPHome's unique ID ("<MAC>/0/<platform>/<name>"), one
+    # without original_name and with the older "<mac>-<object_id>" form.
+    for mac, unique_id, original_name, new_id in (
+        ("11:22:33:44:55:66", "11:22:33:44:55:66/0/text_sensor/Occupancy Heatmap", "Occupancy Heatmap", "sensor.hall_heat"),
+        ("11:22:33:44:55:77", "112233445577-occupancy_heatmap", None, "sensor.lounge_heat"),
+    ):
+        esp = MockConfigEntry(domain="esphome")
+        esp.add_to_hass(hass)
+        device = dr.async_get(hass).async_get_or_create(
+            config_entry_id=esp.entry_id, connections={(dr.CONNECTION_NETWORK_MAC, mac)}, name=f"FP2 {mac[-2:]}"
+        )
+        other = ent_reg.async_get_or_create(
+            "sensor", "esphome", unique_id, suggested_object_id=f"fp2_{mac[-2:]}_occupancy_heatmap",
+            device_id=device.id, config_entry=esp, original_name=original_name,
+        )
+        ent_reg.async_update_entity(other.entity_id, new_entity_id=new_id)
+    # Other ESPHome sensors aren't offered.
+    ent_reg.async_get_or_create("sensor", "esphome", "11:22:33:44:55:66/0/sensor/Uptime", original_name="Uptime")
     result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
     result = await hass.config_entries.flow.async_configure(result["flow_id"], {"next_step_id": "heatmap"})
     assert result["type"] is FlowResultType.FORM
     options = result["data_schema"].schema[CONF_ENTITY_ID].config["options"]
-    assert [o["value"] for o in options] == ["sensor.hall_heat"]
+    assert sorted(o["value"] for o in options) == ["sensor.hall_heat", "sensor.lounge_heat"]
 
 
 async def test_heatmap_flow_without_sensor(hass: HomeAssistant) -> None:

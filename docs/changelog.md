@@ -64,7 +64,8 @@ Compared with upstream it:
 - **Heat-map history setup no longer offers a sensor whose history is
   already kept** once that sensor has been renamed. It matches the entity
   registry's IDs instead of the entity ID saved at setup. A renamed sensor
-  without history is still offered: it is found by its ESPHome unique ID.
+  without history is still offered: it is found by its YAML name, which the
+  entity registry and the ESPHome unique ID keep.
 
 **Docs**
 
