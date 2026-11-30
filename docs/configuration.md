@@ -109,9 +109,9 @@ entities can have any names.
 | `global_zone.motion` | binary_sensor (motion) | 0x0103 | Motion in the room (states 0, 2, 4, 6, 7 are active) | Global Motion |
 | `people_count` | sensor | 0x0164 | People in the room now | Total People |
 | `peak_people_count` | sensor | 0x0165 | Highest people count seen in the last ~60 s. Configuring it turns on 0x0162 | — |
-| `new_tracks_count` | sensor | 0x0166 | New tracks since the last report. Configuring it turns on 0x0158 | — |
-| `people_entries` | sensor | 0x0155 | Zone entry count reported about every 30 min. Configuring it turns on 0x0158 | — |
-| `dwell_time` | sensor (s) | 0x0155 | Cumulative dwell time (0.15 × person-frames) reported about every 30 min. Configuring it turns on 0x0172 | — |
+| `new_tracks_count` | sensor | 0x0166 | New tracks since the radar's last 0x0166. The radar never sends 0, so the value stays at the last report. Configuring it turns on 0x0158 | — |
+| `people_entries` | sensor | 0x0155 | New tracks in the whole room (zone 0) over the radar's ~30-minute period. Sent only when not zero, so it holds the last report. Configuring it turns on 0x0158 | — |
+| `dwell_time` | sensor (s) | 0x0155 | Person-seconds in the whole room (zone 0) over the radar's ~30-minute period; time outside every zone counts twice ([protocol.md](protocol.md#people-counting)). Holds the last report. Configuring it turns on 0x0172 | — |
 | `walking_distance` | sensor (m) | 0x0174 | Cumulative walking distance. Configuring it turns on 0x0173 | Walking Distance |
 | `max_target_speed` | sensor (m/s) | 0x0117 bytes 7–8 | Highest speed magnitude across active targets, throttled by `target_tracking_interval` | — |
 | `max_target_snr` | sensor | 0x0117 bytes 9–10 | Highest SNR sum across active targets, throttled by `target_tracking_interval` | — |
@@ -119,24 +119,29 @@ entities can have any names.
 | `proximity_event` | text_sensor | 0x0103 | Decoded global movement/proximity event (`present`, `none`, `motion`, `approaching`, `receding`) | — |
 | `target_tracking` | text_sensor (diagnostic) | 0x0117 | Base64 target list for the card, while **Report Targets** is on | Targets |
 | `location_report_switch` | switch (configuration) | — | **Report Targets**: publish `target_tracking`. Off at boot. Doesn't affect counting | Report Targets |
-| `pet_filter_switch` | switch (configuration) | 0x0163 | Pet and non-human target filter. Always off at boot; re-writes global `presence_sensitivity` (0x0111) after toggling | — |
+| `pet_filter_switch` | switch (configuration) | 0x0163 | Pet and non-human target filter. Off at boot. While it is on, presence sensitivity is high whatever `presence_sensitivity` says ([Report enables](#report-enables)) | — |
 | `occupancy_heatmap` | text_sensor (diagnostic) | 0x0117 | Per-minute summary of where people were and in which posture, for the card's [heat map](#occupancy-heat-map) | Occupancy Heatmap |
 | `operating_mode` | select | 0x0116 | Zone Detection, Fall Detection, Sleep Monitoring, Fall + Positioning | Operating Mode |
 | `aqara_fp2_accel.light_sensor` | sensor (lx) | OPT3001 | Ambient light, read about once a second, published on a change over 5% | Ambient Light |
 | `aqara_fp2_accel.i2c_errors` | sensor (diagnostic) | I2C bus | Failed I2C transfers since boot, accelerometer and light sensor together, including ones the retry recovered. Updated at most once a minute ([troubleshooting](troubleshooting.md#i2c-bus-is-still-busy-in-the-log)) | I2C Errors |
 | `aqara_fp2_accel.vibration_sensor` | binary_sensor (vibration) | da218B | On while the accelerometer sees vibration, published on change | — |
 | `aqara_fp2_accel.tilt_angle_sensor` | sensor (°) | da218B | Mounting tilt angle (0° vertical, 90° horizontal), published on a change of 1° or more | — |
-| `aqara_fp2_accel.accel_x`, `accel_y`, `accel_z` | sensor (g) | da218B | Factory-calibrated 3-axis acceleration (~1024 LSB/g), published at most once a second or after 150 ms on a change over 0.03 g | — |
+| `aqara_fp2_accel.accel_x`, `accel_y`, `accel_z` | sensor (g) | da218B | Factory-calibrated 3-axis acceleration (~1024 LSB/g), published at most once a second or after 150 ms on a change over 0.03 g. Up to about 260,000 recorder rows a day for the three; exclude them from the recorder if you don't need the history | — |
 | `orientation_sensor` | text_sensor (diagnostic) | accelerometer | `UP`, `SIDE`, `DOWN` and tilted variants, as reported to the radar (0x0143) | Sensor Orientation |
 
 `accel_stream_port` opens a read-only, non-blocking TCP server (up to two
 clients) on the given port. It has no authentication and stays closed unless a
 port is set. While no client is connected, sampling stays at `update_interval`
 with no extra load. While at least one client is connected, `accel_task_`
-samples the da218B at 100 Hz, batches five raw `ms,x,y,z` CSV lines per send,
-decimates 10:1 into the normal orientation and vibration filter, and keeps
-OPT3001 reads at about 1 s. Slow clients are dropped rather than blocking the
-task.
+reads the da218B every 10 ms (a fixed period, so the I2C and socket work
+doesn't slow it), batches five raw `ms,x,y,z` CSV lines per send, still feeds
+the orientation and vibration filter at `update_interval`, and keeps OPT3001
+reads at about 1 s. Slow clients are dropped rather than blocking the task.
+Nothing sets the da218B's output data rate (stock doesn't either), so the chip
+may repeat samples at 100 Hz; the boot log prints its rate registers
+(`da218B registers: 0x0F=… 0x10=… 0x11=…`). The stream listens on every
+interface, including the fallback hotspot, and shows movement and vibration in
+the room to anyone who connects.
 
 Light uses the unit's factory calibration when `fctry` is intact
 ([factory-data.md](factory-data.md)). Because the onboard LED shares the front
@@ -297,7 +302,17 @@ according to `mounting_position`. User column `c` is radar column `c + offset`:
 
 A 20 × 16 grid maps 1:1 onto the radar's 20 × 16 bitmap (columns 0–15,
 rows 0–19) with no offset shift, covering the full 8 m × 10 m wall-mount
-field.
+field. It helps only on a wall mount: a corner mount's valid area is columns
+0–13 (left) or 2–15 (right) and rows 0–13, which a 14 × 14 grid already
+covers, and the radar ignores cells outside it
+([protocol.md](protocol.md#coordinates)). In Fall Detection the radar's rows
+are LIKELY 10 rows (5 m) off, so far rows land somewhere else again.
+
+The card shows and edits only its 14 × 14 window. It keeps the cells outside
+the window when it saves a zone, but doesn't draw them, and its YAML export is
+14 × 14, so copying a grid out of the card drops them. `get_map_config` also
+returns each grid as 80 hex characters (`*_full`, `grid_full`), about 3 KB
+more with 30 zones.
 
 The offset applies to every 14 × 14 grid. The card draws the sensor and its field of
 view, so check YAML zones there. Zones written for builds before 2026-11-28
@@ -416,12 +431,16 @@ those an entity uses:
 | `new_tracks_count` or `people_entries` | 0x0158 | 0x0166 and 0x0155 entries |
 | `dwell_time` (or `dwell_time_enable: true`) | 0x0172 | 0x0155 dwell time |
 | any zone `posture`, `primary_posture`, or `occupancy_heatmap` | 0x0157 | 0x0154, and real posture values in 0x0117 |
-| `pet_filter_switch` toggled on | 0x0163 | Pet and non-human filtering; always off at boot |
+| `pet_filter_switch` turned on | 0x0163 | Pet and non-human filtering; off at boot |
 
-When `pet_filter_switch` is toggled, the component re-sends global
-`presence_sensitivity` (0x0111) right after 0x0163. If presence or motion
-stops reporting on your unit, try `disable_extended_reports: true`, which
-forces 0x0157, 0x0158, 0x0162 and 0x0163 FALSE. The card shows posture icons only while
+While 0x0163 is on, the radar holds presence sensitivity at high and refuses
+any other value. Turning `pet_filter_switch` on, the component sends
+`presence_sensitivity` (0x0111) first, so the radar saves it; turning it off,
+it sends 0x0111 again after 0x0163, so your setting comes back. Presence and
+motion once stopped reporting with all four report-enables on, and 0x0163 is
+the suspected cause. If that happens on your unit, turn the filter off or set
+`disable_extended_reports: true`, which forces 0x0157, 0x0158, 0x0162 and
+0x0163 FALSE (the switch then stays off). The card shows posture icons only while
 posture reports are on. The radar's location tracking (0x0112) is on in every
 mode except Fall Detection, whatever **Report Targets** says.
 
@@ -452,11 +471,16 @@ Leave both off on a working device.
 and never hijacks the UART or pauses the watchdog. Up to two clients can
 connect at once (for example `nc <sensor-ip> <port>`). When no client is
 connected, formatting and socket sends are skipped. Slow clients are dropped
-rather than blocking the main loop. Like `telnet_port`, it has no
-authentication, so leave it off (`0`) unless needed on a trusted LAN. Each
+rather than blocking the main loop. Each
 line is one JSON object with `"t"` (`millis()`), `"type"` (`targets`,
 `presence`, `motion`, `zone_presence`, `zone_motion`, `people`, `posture`,
 `vitals`, `temp`, or `debug`) and the decoded fields.
+
+Like the telnet bridge, the stream has **no authentication** and listens on
+every interface, including the fallback hotspot. Anyone who can reach the port
+sees, live, where each person in the room is, whether the room and each zone
+are occupied, and in Sleep Monitoring the sleeper's heart rate and breathing.
+Turn it on only while you need it.
 
 The telnet bridge has **no authentication** and listens on every interface,
 including the fallback hotspot: anyone who can reach it can inject radar
