@@ -539,12 +539,22 @@ for it. The component doesn't send it.
   - about 2.8 s: frame 8, the first heartbeat from the per-frame function
     (`0x7fa8`), with 0x0128 and another 0x0143 read. Heartbeats then come
     every 8 frames.
-- **Unresponsive second** (OBSERVED, cause unknown): in 3 of 5 resets where
-  the ESP had written during the boot (from the 0.3 s heartbeat), the radar
-  dropped every frame for about 1.05 s, once straight after the reverse reads
-  and twice about 60 ms after frame 8. The frames were lost, not delayed: three
-  sends of a WRITE got one ACK. With no writes before frame 8, 5 resets showed
-  no such gap, nor did any burst sent while the radar was running.
+- **Unresponsive second** (OBSERVED, cause unknown): early on, the radar can
+  drop every frame for up to about 1.05 s. The frames are lost, not delayed:
+  three sends of a WRITE got one ACK. Seen on 2026-11-30:
+  - in 3 of 5 resets where the ESP had written during the boot (from the
+    0.3 s heartbeat): once straight after the reverse reads, twice about
+    60 ms after frame 8;
+  - with init on the second heartbeat, in none of 6 resets (bursts at frame 8,
+    about 120 ms long);
+  - once about 5.7 s after a reset (FW1, around frame 24), with no config
+    write before it, and once in FW2 at its first per-frame heartbeat after a
+    mode change.
+
+  So it isn't caused only by writing during the boot. It has never been seen
+  in a burst sent later (the 45 s re-init). Every gap so far ended within
+  about 1 s of the first send, so the third try got through; a longer gap
+  would drop that WRITE (`### TIMEOUT DROP`).
 - **Persistence:** each config handler compares the new value with the stored
   one and saves only on a change, 30 frames later. The whole 3000-byte block
   goes to QSPI 0x31000 (`0x21310`); grids have their own save flags. Re-sending
@@ -576,6 +586,11 @@ for it. The component doesn't send it.
    a mode change, first wait for the ACK of the WORK_MODE WRITE: until then
    heartbeats come from the old image. At ESP boot the flush in step 1 drops
    the boot heartbeat, so init waits for the second per-frame one.
+
+   Nothing else is sent before then either. The command queue holds what
+   buttons, the mode select or the card ask for until the radar runs, and the
+   init burst goes ahead of it. ACKs and answers to the radar's own reads
+   bypass the queue. A radar reset drops whatever is still queued (logged).
 3. Send the init burst, one WRITE at a time:
    1. Settings: 0x0105, 0x0122, 0x0111, 0x0106, 0x0123,
       0x0158, 0x0162, 0x0163, 0x0157, 0x0112, 0x0170, 0x0172, 0x0173, then
@@ -602,7 +617,9 @@ sends 0x0168, 0x0169, 0x0177 and 0x0178 (Sleep only, when set), 0x0156 (TRUE
 for Sleep, FALSE otherwise), 0x0112 (mode 8 only: FALSE for Fall Detection,
 TRUE for Fall + Positioning), then 0x0116. The WORK_MODE handler saves the
 config block before it restarts (FW1 `0x13e44`, FW3 `0x16ec0`), so these
-values persist.
+values persist. Asked for while the radar boots (including during an earlier
+mode change's restart), these wait until it runs; the heartbeat count starts
+again at the WORK_MODE ACK.
 
 ## Stock ESP32 registration table
 

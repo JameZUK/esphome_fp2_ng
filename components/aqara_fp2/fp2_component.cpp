@@ -536,7 +536,8 @@ bool FP2Component::set_operating_mode(const std::string &mode) {
   // ACKed, heartbeats still come from the old firmware; don't init against it.
   awaiting_mode_restart_ = true;
   reinit_done_ = false;
-  heartbeats_this_boot_ = 0;
+  // heartbeats_this_boot_ stays: the old image is still running and has to
+  // get the WRITEs above. The WORK_MODE ACK starts the count again.
   first_heartbeat_millis_ = 0;
 
   // For Fall + Positioning, location reporting is enabled during init.
@@ -844,6 +845,16 @@ void FP2Component::check_initialization_() {
   diag_init_used_ready = reinit_done_;
   ESP_LOGI(TAG, "Init firing: uptime=%" PRIu32 " reinit=%d heartbeat=%" PRIu32 "",
            millis(), reinit_done_, last_heartbeat_millis_);
+
+  // The burst goes ahead of whatever is queued already (a button pressed or a
+  // mode change while the radar booted), so those run on a configured radar.
+  // A WRITE in flight stays at the front: ACKs are matched against it.
+  std::deque<FP2Command> held;
+  held.swap(command_queue_);
+  if (waiting_for_ack_attr_id_ != AttrId::INVALID && !held.empty()) {
+    command_queue_.push_back(std::move(held.front()));
+    held.pop_front();
+  }
     init_done_ = true;
     publish_radar_state_(reinit_done_ ? "Ready" : "Init sent");
 
@@ -1164,6 +1175,11 @@ void FP2Component::check_initialization_() {
 
   ESP_LOGI(TAG, "Init complete: %d commands queued (uptime=%" PRIu32 " ms)",
            (int)command_queue_.size(), millis());
+  if (!held.empty()) {
+    ESP_LOGI(TAG, "%d commands queued while the radar booted follow the init burst", (int) held.size());
+    for (auto &cmd : held)
+      push_command_(std::move(cmd));
+  }
 }
 
 void FP2Component::process_command_queue_() {
@@ -1200,8 +1216,11 @@ void FP2Component::process_command_queue_() {
     return; // Still waiting
   }
 
-  // Not waiting, send next
-  if (!command_queue_.empty()) {
+  // Not waiting, send next, but only to a running radar: while it boots it
+  // can ignore frames for a second or so, and it hasn't loaded its settings
+  // yet (see the heartbeat handler). Commands wait in the queue meanwhile.
+  // ACKs and answers to the radar's own reads don't go through the queue.
+  if (!command_queue_.empty() && radar_running_()) {
     send_next_command_();
   }
 }
@@ -1518,8 +1537,10 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
       // 0x3a4e). From then on heartbeats come only from its per-frame
       // function (every 8 frames in FW1, 10 in FW2, 15 in FW3), so the second
       // one means the frame loop runs and init can go out. Writes sent
-      // straight after the boot heartbeat ran into a second or so in which
-      // the radar ignored every frame (2026-11-30).
+      // straight after the boot heartbeat often ran into a second in which
+      // the radar ignored every frame. Such gaps were also seen later in the
+      // radar's first seconds of running; the WRITE retries covered them
+      // (docs/protocol.md, Startup).
       if (heartbeats_this_boot_ < 255) {
         heartbeats_this_boot_++;
       }
@@ -2663,6 +2684,9 @@ void FP2Component::push_command_(FP2Command &&cmd) {
     ESP_LOGW(TAG, "Command queue full (%u) — dropping 0x%04X", (unsigned) command_queue_.size(),
              (uint16_t) cmd.attr_id);
     return;
+  }
+  if (!radar_running_()) {
+    ESP_LOGD(TAG, "Radar booting: 0x%04X waits in the queue", (uint16_t) cmd.attr_id);
   }
   command_queue_.push_back(std::move(cmd));
 }
@@ -4202,6 +4226,9 @@ void FP2Component::reset_protocol_state_() {
   radar_ready_ = false;
   last_heartbeat_millis_ = 0;
   state_ = SYNC;
+  if (!command_queue_.empty()) {
+    ESP_LOGW(TAG, "Radar restarting: %u queued commands dropped", (unsigned) command_queue_.size());
+  }
   command_queue_.clear();
   waiting_for_ack_attr_id_ = AttrId::INVALID;
   reinit_done_ = false;

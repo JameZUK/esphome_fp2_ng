@@ -67,11 +67,20 @@ Compared with upstream it:
     and WRITEs needed retries (`### TIMEOUT RETRY`).
   - The settings now go out on the second heartbeat, the first from the
     radar's running frame loop (about 3 s after a reset), and again 45 s later
-    as before. 5 resets in a row needed no retries
+    as before. 6 resets in a row needed no retries.
+  - The radar can still ignore frames for about a second in its first
+    seconds of running (seen once after a mode change and once 5.7 s after a
+    reset); the retries covered it each time
     ([protocol.md](protocol.md#startup)).
   - The burst on the first temperature report is gone. Only Zone Detection's
     radar image sends that report early; Fall Detection's sends it every 300
     frames and Sleep Monitoring's never sends it on its own.
+  - Nothing else reaches a booting radar either. The Operating Mode select
+    and the Calibrate Room Boundaries, Calibrate Interference, Delete False
+    Targets and Reset Absence buttons used to send at once, so within about
+    3 s of a reset or mode change they could be lost. A mode change lost that
+    way left the select showing a mode the radar wasn't in. Their commands now
+    wait until the radar runs, after the init burst.
 - **The card finds a renamed device's map actions.** ESPHome names them after
   the node name, which the card used to guess from the device name. After a
   rename that guess found nothing and the card showed the `get_map_config`
