@@ -32,6 +32,26 @@ Compared with upstream it:
 
 **Added**
 
+- **Map editor tools** ([dashboard.md](dashboard.md#map-editor)):
+  - **Brush**, **Box** (fill the rectangle you drag) and **Move** (drag the
+    whole zone or layer).
+  - An explicit **Paint** / **Erase** switch: Shift does the opposite.
+    Before this, a stroke that started on a painted cell erased, which was
+    easy to do by mistake.
+  - **Undo** / **Redo**, also as Ctrl+Z and Ctrl+Shift+Z.
+  - **Add zone** shows how many spare zones are left.
+- **The editor keeps your work:**
+  - **Cancel** asks before it discards changes.
+  - **Save** first checks whether what it would write changed on the sensor
+    since the editor opened (Auto-detect, another dashboard, a new install).
+    It then offers to save anyway or to start again from the sensor's map.
+  - An unsaved edit is kept for the browser tab when the card goes away, for
+    a view change or a reload, and can be restored.
+- **People while editing and on the heat map:**
+  - In the editor, zones with someone in them stay highlighted, and each
+    zone's button shows who is there.
+  - The heat map now shows the people in the room too (**People** in its
+    legend hides them).
 - **Add zones from the card** ([dashboard.md](dashboard.md#map-editor),
   [configuration.md](configuration.md#zones-added-from-the-card)). Before this,
   the Zones tab showed only the zones in the YAML, with nothing saying so, and

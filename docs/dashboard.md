@@ -139,6 +139,8 @@ spent time. It needs the sensor's `occupancy_heatmap` entity
   gives the shortest and longest times.
   - Zones, excluded areas, interference and entrances (drawn or learned) are
     drawn as outlines over it, and their legend toggles still work.
+  - With live tracking on, the people in the room are shown on it too
+    (**People** in the legend hides them).
   - Hover over or tap a square for its time, where it is, its zone and the
     split by posture.
 - **Table:** time per zone, and outside every zone, split by posture, plus
@@ -157,20 +159,39 @@ the recorder keeps (its `keep_days`), and says where the history starts.
 
 ![Map editor, renaming the Desk zone](../images/card-editor.png)
 
-1. Tap the pencil. Live tracking turns on so you can see where people are.
+1. Tap the pencil. Live tracking turns on so you can see where people are:
+   zones with someone in them stay highlighted, and each zone's button says
+   who is there ("Bed · 1 person").
 2. Pick a tab: **Zones**, **Excluded**, **Interference** or **Entrances**.
 3. On **Zones**, pick the zone, its **Name** and its **Sensitivity** (Low,
    Medium, High). The name is saved on the sensor and shown on every
    dashboard. Clear it to go back to the YAML name; entity names don't change.
-4. Drag on the map to paint. Starting on a painted cell erases. Each zone is
-   one area with its own entities: painting a second desk into the same zone
-   makes it part of that zone.
-5. Press **Save** (it shows the number of changes), or **Cancel**.
+4. Draw on the map with a tool:
+   - **Brush** paints cell by cell, **Box** fills the rectangle you drag, and
+     **Move** drags the whole zone or layer (it stops at the grid's edge).
+   - **Paint** or **Erase** sets what Brush and Box do. Hold Shift to do the
+     opposite.
+   - **Undo** and **Redo** (Ctrl+Z, Ctrl+Shift+Z) step back and forward
+     through the edit.
+
+   Each zone is one area with its own entities: painting a second desk into
+   the same zone makes it part of that zone.
+5. Press **Save** (it shows the number of changes), or **Cancel**, which asks
+   before it discards changes.
+
+- **Changed elsewhere:** if what you are saving changed on the sensor since
+  you opened the editor (Auto-detect, another dashboard, a new install),
+  **Save** says what changed. **Save anyway** replaces it with yours; **Use
+  the sensor's map** starts again from the sensor's.
+- **Unsaved edits are kept** when the card goes away, for a dashboard view
+  change or a reload. Open the editor again and **Restore them**. They are
+  kept for the browser tab, and only while the sensor's map is unchanged.
 
 ![Add zone: a new Sofa zone, named and painted, with Save showing the change](../images/card-editor-add-zone.png)
 
 **Add zone** (on **Zones**) adds a zone, for example a second desk: name it,
-paint its area and press **Save**. It uses one of the sensor's spare zones
+paint its area and press **Save**. The button shows how many spare zones are
+left. It uses one of the sensor's spare zones
 ([`zone_slots`](configuration.md#zones-added-from-the-card), 4 by default).
 - The sensor stores the zone.
 - With the Aqara FP2 integration, its presence, motion and people-count

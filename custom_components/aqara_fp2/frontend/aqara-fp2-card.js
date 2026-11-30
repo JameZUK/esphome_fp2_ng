@@ -158,6 +158,31 @@ const emptyCells = () => Array.from({ length: GRID }, () => Array(GRID).fill(fal
 const cloneCells = (c) => c.map((r) => r.slice());
 const sameCells = (a, b) => a.every((r, y) => r.every((v, x) => v === b[y][x]));
 const countCells = (c) => c.reduce((n, r) => n + r.filter(Boolean).length, 0);
+// Copies b into a in place: the editor keeps references to its grids.
+const copyCellsInto = (a, b) => a.forEach((r, y) => r.forEach((_, x) => (r[x] = b[y][x])));
+// base with the rectangle between two cells set to value (the Box tool).
+const rectCells = (base, [x0, y0], [x1, y1], value) => {
+  const out = cloneCells(base);
+  for (let y = Math.min(y0, y1); y <= Math.max(y0, y1); y++)
+    for (let x = Math.min(x0, x1); x <= Math.max(x0, x1); x++) out[y][x] = value;
+  return out;
+};
+// base moved by (dx, dy) cells, held back so nothing painted leaves the grid
+// (the Move tool).
+const shiftCells = (base, dx, dy) => {
+  let minX = GRID, maxX = -1, minY = GRID, maxY = -1;
+  base.forEach((r, y) => r.forEach((v, x) => {
+    if (v) { minX = Math.min(minX, x); maxX = Math.max(maxX, x); minY = Math.min(minY, y); maxY = Math.max(maxY, y); }
+  }));
+  if (maxX < 0) return cloneCells(base);
+  dx = Math.max(-minX, Math.min(GRID - 1 - maxX, dx));
+  dy = Math.max(-minY, Math.min(GRID - 1 - maxY, dy));
+  const out = emptyCells();
+  base.forEach((r, y) => r.forEach((v, x) => { if (v) out[y + dy][x + dx] = true; }));
+  return out;
+};
+// " · 2 people" for a zone's live occupancy, or "".
+const liveText = (z) => (z.people ? ` · ${z.people} ${z.people === 1 ? "person" : "people"}` : z.occupied ? " · occupied" : "");
 
 // 56-hex card format (radar row words 0-13, bit 15 = radar column 0) <-> user cells.
 function hexToCells(hex, off) {
@@ -366,6 +391,7 @@ class AqaraFP2Card extends HTMLElement {
 
   connectedCallback() {
     if (this._config.auto_tracking && this._hass) this._setTracking(true, true);
+    if (this._edit) this._watchWindow(true);
   }
 
   disconnectedCallback() {
@@ -374,6 +400,8 @@ class AqaraFP2Card extends HTMLElement {
     if (this._pending) clearTimeout(this._pending);
     this._pending = null;
     if (this._autoTracked) this._setTracking(false, true);
+    if (this._edit) this._writeStash();
+    this._watchWindow(false);
   }
 
   getCardSize() {
@@ -731,7 +759,7 @@ class AqaraFP2Card extends HTMLElement {
       class: "icon-btn edit",
       "aria-label": "Edit map",
       title: "Edit map",
-      onclick: () => (this._edit ? this._cancelEdit() : this._startEdit()),
+      onclick: () => (this._edit ? this._requestCancel() : this._startEdit()),
     }, icon("mdi:pencil-ruler"));
     els.chips = h("div", { class: "chips" });
     els.banner = h("div", { class: "banner", hidden: true });
@@ -917,11 +945,12 @@ class AqaraFP2Card extends HTMLElement {
     svg.replaceChildren(...parts);
     svg.setAttribute("aria-label", heat ? `Heat map of where people spent time, last ${this._heatRangeLabel()}` : "Radar map");
     this._els.wrap.classList.toggle("editing", editing);
+    this._els.wrap.dataset.drawTool = editing ? this._edit.tool : "";
     this._els.wrap.classList.toggle("heat", heat);
     this._els.wrap.classList.toggle("loading", heat && this._heat.loading);
-    this._els.labels.replaceChildren(...(showLabels ? zones.map((z) => this._zoneLabel(z, editing && !(active === "zones" && this._edit.zone === zones.indexOf(z)))).filter(Boolean) : []));
+    this._els.labels.replaceChildren(...(showLabels ? zones.map((z) => this._zoneLabel(z, editing && !z.occupied && !z.people && !(active === "zones" && this._edit.zone === zones.indexOf(z)))).filter(Boolean) : []));
 
-    const layerKeys = heat ? ["zones", "edge", "interference", "exit"] : Object.keys(LAYERS);
+    const layerKeys = heat ? ["zones", "edge", "interference", "exit", "targets"] : Object.keys(LAYERS);
     this._els.legend.classList.toggle("heat", heat);
     this._els.legend.replaceChildren(
       ...(heat ? [this._heatScale()] : []),
@@ -1133,6 +1162,7 @@ class AqaraFP2Card extends HTMLElement {
 
     if (this._edit) {
       this._els.panel.replaceChildren();
+      this._refreshEditorLive(zones);
       return;
     }
 
@@ -1632,8 +1662,19 @@ class AqaraFP2Card extends HTMLElement {
       saving: false,
       error: null,
       confirmReset: false,
+      confirmDiscard: false,
       yaml: null,
+      tool: "brush", // brush | box | move
+      erase: false,
+      undo: [],
+      redo: [],
+      baseMap: this._mapConfig, // the map this edit started from, for the check on Save
+      conflict: null,
+      forceSave: false,
+      restore: null,
     };
+    this._edit.restore = this._readStash();
+    this._watchWindow(true);
     this._setTracking(true, true);
     this._panelSig = null;
     this._renderStatic(true);
@@ -1643,10 +1684,210 @@ class AqaraFP2Card extends HTMLElement {
 
   _cancelEdit() {
     this._edit = null;
+    this._clearStash();
+    this._watchWindow(false);
     this._els.editor.hidden = true;
     this._panelSig = null;
     this._renderStatic(true);
     this._renderPanels();
+  }
+
+  // Cancel, asking first when there are unsaved changes.
+  _requestCancel() {
+    const e = this._edit;
+    if (!e) return;
+    if (!this._changes().count || e.confirmDiscard) {
+      this._cancelEdit();
+      return;
+    }
+    e.confirmDiscard = true;
+    e.confirmReset = false;
+    this._renderEditor();
+  }
+
+  // ---------- undo ----------
+
+  // Everything the editor can change, for one undo step.
+  _snapshot() {
+    const e = this._edit;
+    return {
+      layer: e.layer,
+      zone: e.zone,
+      layers: Object.fromEntries(Object.entries(e.layers).map(([k, v]) => [k, cloneCells(v)])),
+      zones: e.zones.map((z) => ({
+        cells: cloneCells(z.cells), sensitivity: z.sensitivity, label: z.label, adding: !!z.adding,
+        beforeAdd: z.beforeAdd ? { label: z.beforeAdd.label, cells: cloneCells(z.beforeAdd.cells) } : null,
+      })),
+      drafts: e.drafts.map((d) => ({ cells: cloneCells(d.cells), sensitivity: d.sensitivity, label: d.label })),
+    };
+  }
+
+  _restoreSnapshot(snap) {
+    const e = this._edit;
+    e.layer = snap.layer;
+    e.zone = snap.zone;
+    for (const k of Object.keys(snap.layers)) e.layers[k] = cloneCells(snap.layers[k]);
+    snap.zones.forEach((sz, i) => {
+      const z = e.zones[i];
+      if (!z) return;
+      Object.assign(z, { cells: cloneCells(sz.cells), sensitivity: sz.sensitivity, label: sz.label, adding: sz.adding });
+      if (sz.beforeAdd) z.beforeAdd = { label: sz.beforeAdd.label, cells: cloneCells(sz.beforeAdd.cells) };
+      else delete z.beforeAdd;
+    });
+    // In place: the card keeps new YAML-only zones between edits in this array.
+    e.drafts.splice(0, e.drafts.length, ...snap.drafts.map((d) => ({ ...d, cells: cloneCells(d.cells) })));
+    e.yaml = null;
+    e.error = null;
+    e.conflict = null;
+  }
+
+  // Call just before a change: it becomes one undo step.
+  _record() {
+    const e = this._edit;
+    e.undo.push(this._snapshot());
+    if (e.undo.length > 100) e.undo.shift();
+    e.redo.length = 0;
+    e.conflict = null;
+    this._stashSoon();
+  }
+
+  _undo(redo) {
+    const e = this._edit;
+    if (!e || e.saving) return;
+    const from = redo ? e.redo : e.undo, to = redo ? e.undo : e.redo;
+    if (!from.length) return;
+    to.push(this._snapshot());
+    this._restoreSnapshot(from.pop());
+    e.confirmDiscard = false;
+    e.rev++;
+    this._stashSoon();
+    this._renderStatic();
+    this._renderEditor();
+  }
+
+  // ---------- unsaved edits ----------
+
+  // An edit in progress is kept in sessionStorage while the card is away (a
+  // dashboard view change, a reload), so it can be restored. Per device, and
+  // only on the map it was made on.
+  _stashKey() {
+    const id = this._resolve().deviceId;
+    return id ? `aqara-fp2-card:edit:${id}` : null;
+  }
+
+  _mapSig(map) {
+    return JSON.stringify([
+      ...["edge_grid", "interference_grid", "exit_grid"].map((k) => map?.[k] ?? null),
+      ...(map?.zones || []).map((z) => [z.grid ?? null, z.label ?? "", z.sensitivity ?? 2]),
+    ]);
+  }
+
+  _stashSoon() {
+    clearTimeout(this._stashTimer);
+    this._stashTimer = setTimeout(() => this._writeStash(), 500);
+  }
+
+  _writeStash() {
+    clearTimeout(this._stashTimer);
+    const key = this._stashKey(), e = this._edit;
+    if (!key || !e) return;
+    try {
+      if (this._changes().count) sessionStorage.setItem(key, JSON.stringify({ at: Date.now(), base: this._mapSig(e.baseMap), snap: this._snapshot() }));
+      else sessionStorage.removeItem(key);
+    } catch (_) {
+      // No storage (a private window, blocked site data): nothing to restore later.
+    }
+  }
+
+  _readStash() {
+    const key = this._stashKey();
+    if (!key) return null;
+    try {
+      const s = JSON.parse(sessionStorage.getItem(key) || "null");
+      if (s?.snap && s.base === this._mapSig(this._mapConfig) && s.snap.zones?.length === (this._mapConfig?.zones || []).length) return s;
+      if (s) sessionStorage.removeItem(key);
+    } catch (_) {
+      // Unreadable or unavailable: start fresh.
+    }
+    return null;
+  }
+
+  _clearStash() {
+    clearTimeout(this._stashTimer);
+    const key = this._stashKey();
+    try {
+      if (key) sessionStorage.removeItem(key);
+    } catch (_) {
+      // nothing kept
+    }
+  }
+
+  // While editing: Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y, and a prompt before the
+  // tab is closed or reloaded with changes unsaved.
+  _watchWindow(on) {
+    if (on && !this._winHandlers) {
+      const keydown = (ev) => {
+        if (!this._edit || !this.isConnected || !(ev.ctrlKey || ev.metaKey) || ev.altKey) return;
+        const t = ev.composedPath()[0];
+        if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName || ""))) return;
+        const k = (ev.key || "").toLowerCase();
+        if (k === "z" && !ev.shiftKey) this._undo(false);
+        else if ((k === "z" && ev.shiftKey) || k === "y") this._undo(true);
+        else return;
+        ev.preventDefault();
+      };
+      const beforeunload = (ev) => {
+        if (!this._edit || this._edit.saving || !this._changes().count) return;
+        this._writeStash();
+        ev.preventDefault();
+        ev.returnValue = "";
+      };
+      window.addEventListener("keydown", keydown);
+      window.addEventListener("beforeunload", beforeunload);
+      this._winHandlers = { keydown, beforeunload };
+    } else if (!on && this._winHandlers) {
+      window.removeEventListener("keydown", this._winHandlers.keydown);
+      window.removeEventListener("beforeunload", this._winHandlers.beforeunload);
+      this._winHandlers = null;
+    }
+  }
+
+  // The editor's zone chips: live occupancy, updated in place so typing in
+  // the name field keeps its focus.
+  _refreshEditorLive(zones) {
+    for (const el of this._els.editor.querySelectorAll(".zone-pick[data-zone] .zone-live")) {
+      const pick = el.closest(".zone-pick");
+      const z = zones[Number(pick.dataset.zone)];
+      const text = z ? liveText(z) : "";
+      if (el.textContent !== text) el.textContent = text;
+      pick.classList.toggle("occupied", !!(z && (z.occupied || z.people)));
+    }
+  }
+
+  // Whether what this save would write changed on the sensor since the editor
+  // opened (Auto-detect, another dashboard, a new install): the names of those
+  // grids and zones, and the sensor's map; else null. Can't tell: null.
+  async _checkConflict(e, ch) {
+    const r = this._resolve();
+    let now;
+    try {
+      const res = await this._hass.callService("esphome", `${r.servicePrefix}_get_map_config`, {}, undefined, false, true);
+      now = res?.response;
+    } catch (err) {
+      console.warn("[FP2 card] get_map_config before saving failed", err);
+      return null;
+    }
+    if (!now) return null;
+    const base = e.baseMap || {};
+    if ((now.zones || []).length !== (base.zones || []).length) return { names: ["the list of zones"], map: now };
+    const names = [];
+    for (const k of ch.layers) if ((now[LAYERS[k].key] ?? null) !== (base[LAYERS[k].key] ?? null)) names.push(LAYERS[k].label);
+    for (const i of ch.zones) {
+      const a = now.zones[i], b = base.zones[i];
+      if (a.grid !== b.grid || (a.label || "") !== (b.label || "") || (a.sensitivity || 2) !== (b.sensitivity || 2))
+        names.push(b.label || e.zones[i].label.trim() || `Zone ${i + 1}`);
+    }
+    return names.length ? { names, map: now } : null;
   }
 
   _changes() {
@@ -1691,7 +1932,7 @@ class AqaraFP2Card extends HTMLElement {
 
     const hints = {
       zones: zones.some((z) => !z.unused)
-        ? "Drag on the map to paint the selected zone. Start on a painted cell to erase. Each zone is one area with its own entities: for another desk or area, use Add zone."
+        ? "Draw the selected zone on the map. Each zone is one area with its own entities: for another desk or area, use Add zone."
         : "No zones yet. Use Add zone to draw one.",
       edge: "Cells the radar ignores, such as space outside the room or behind a wall. Leave empty to track everywhere.",
       interference: "Spots with moving objects (fans, curtains, plants) that cause false targets.",
@@ -1699,24 +1940,56 @@ class AqaraFP2Card extends HTMLElement {
     };
     children.push(h("div", { class: "hint", text: hints[e.layer] }));
 
+    if (e.restore) {
+      const at = new Date(e.restore.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      children.push(h("div", { class: "note" },
+        h("div", {}, h("b", { text: "Unsaved changes. " }), `You left this map with changes at ${at}, before saving them.`),
+        h("div", { class: "row" },
+          btn({ dataset: { act: "restore-yes" } }, icon("mdi:restore"), "Restore them"),
+          btn({ dataset: { act: "restore-no" } }, "Discard"))));
+    }
+
+    // Drawing tools, for every tab. Shift while drawing does the opposite.
+    const tools = [["brush", "Brush", "mdi:brush", "Paint cell by cell"], ["box", "Box", "mdi:selection-drag", "Drag a rectangle"],
+      ["move", "Move", "mdi:cursor-move", e.layer === "zones" ? "Drag the whole zone" : "Drag the whole layer"]];
+    children.push(h("div", { class: "row draw" },
+      h("div", { class: "segs small", role: "radiogroup", "aria-label": "Drawing tool" },
+        ...tools.map(([k, l, ic, t]) => h("button", { class: `seg${e.tool === k ? " active" : ""}`, role: "radio", "aria-checked": String(e.tool === k), title: t, dataset: { tool: k } }, icon(ic), l))),
+      e.tool === "move" ? null : h("div", { class: "segs small", role: "radiogroup", "aria-label": "Paint or erase" },
+        ...[["paint", "Paint", "mdi:format-paint", false], ["erase", "Erase", "mdi:eraser-variant", true]].map(([k, l, ic, er]) =>
+          h("button", { class: `seg${e.erase === er ? " active" : ""}`, role: "radio", "aria-checked": String(e.erase === er), title: `${l} (hold Shift to ${er ? "paint" : "erase"})`, dataset: { paint: k } }, icon(ic), l))),
+      h("span", { class: "spacer" }),
+      btn({ class: "btn icon", dataset: { act: "undo" }, disabled: !e.undo.length || e.saving, "aria-label": "Undo", title: "Undo (Ctrl+Z)" }, icon("mdi:undo")),
+      btn({ class: "btn icon", dataset: { act: "redo" }, disabled: !e.redo.length || e.saving, "aria-label": "Redo", title: "Redo (Ctrl+Shift+Z)" }, icon("mdi:redo"))));
+
     if (e.layer === "zones") {
-      const freeSlot = e.zones.findIndex((z) => z.slot && !this._slotInUse(z));
-      const full = freeSlot < 0 && zones.length >= MAX_ZONES;
+      const spare = e.zones.filter((z) => z.slot && !this._slotInUse(z)).length;
+      const full = !spare && zones.length >= MAX_ZONES;
       children.push(h("div", { class: "zone-picker" },
-        ...zones.map((z, i) => (z.unused ? null : h("button", { class: `zone-pick${z.draft ? " draft" : ""}${e.zone === i ? " active" : ""}`, style: { "--zc": z.color }, dataset: { zone: String(i) } },
-          h("span", { class: "zone-dot" }), z.label, h("small", { text: z.draft || e.zones[i]?.adding ? `new, ${countCells(z.cells)} cells` : `${countCells(z.cells)} cells` })))).filter(Boolean),
+        ...zones.map((z, i) => (z.unused ? null : h("button", { class: `zone-pick${z.draft ? " draft" : ""}${e.zone === i ? " active" : ""}${z.occupied || z.people ? " occupied" : ""}`, style: { "--zc": z.color }, dataset: { zone: String(i) } },
+          h("span", { class: "zone-dot" }), z.label,
+          h("small", {}, z.draft || e.zones[i]?.adding ? `new, ${countCells(z.cells)} cells` : `${countCells(z.cells)} cells`, h("span", { class: "zone-live", text: z.draft ? "" : liveText(z) }))))).filter(Boolean),
         h("button", { class: "zone-pick add", dataset: { act: "add-zone" }, disabled: full,
-          title: full ? `The radar takes at most ${MAX_ZONES} zones` : "Draw and name a new zone" },
-          icon("mdi:plus"), "Add zone")));
+          title: full ? `The radar takes at most ${MAX_ZONES} zones`
+            : spare ? `Draw and name a new zone: ${spare} spare zone${spare > 1 ? "s" : ""} left on the sensor`
+            : "No spare zone left on the sensor (zone_slots): a new zone is drawn here and added in YAML" },
+          icon("mdi:plus"), "Add zone", h("small", { text: full ? "" : spare ? `${spare} left` : "YAML" }))));
       const ez = this._editZone();
       const isDraft = e.zone >= e.zones.length;
       if (ez && (ez.canRename || isDraft)) {
         const input = h("input", { type: "text", maxlength: 31, placeholder: isDraft || ez.adding ? "Name, e.g. Standing Desk" : ez.yamlLabel || "Zone name", "aria-label": "Zone name", spellcheck: "false" });
         input.value = ez.label;
         // Typing updates the Save button only; the map catches up on change,
-        // so the field keeps focus.
+        // so the field keeps focus. One undo step per edit of the name.
+        let recorded = false;
+        input.addEventListener("focus", () => (recorded = false));
         input.addEventListener("input", () => {
+          if (!recorded) {
+            this._record();
+            recorded = true;
+          }
           ez.label = input.value;
+          this._stashSoon();
           this._refreshSaveButton();
         });
         input.addEventListener("change", () => {
@@ -1768,11 +2041,26 @@ class AqaraFP2Card extends HTMLElement {
       children.push(ta);
     }
     if (e.error) children.push(h("div", { class: "error", text: e.error }));
+    if (e.conflict) {
+      children.push(h("div", { class: "note warn-note" },
+        h("div", {}, h("b", { text: "Changed on the sensor. " }),
+          `${e.conflict.names.join(", ")} changed since you opened the editor (Auto-detect, another dashboard or a new install). Saving now replaces that with yours.`),
+        h("div", { class: "row" },
+          h("button", { class: "btn danger", dataset: { act: "save-anyway" } }, "Save anyway"),
+          btn({ dataset: { act: "use-sensor" } }, icon("mdi:refresh"), "Use the sensor's map"))));
+    }
     if (!canSave)
       children.push(h("div", { class: "warn" }, "To save from here, add the ", h("code", { text: "set_map_config" }),
         " action to the device YAML (see docs/dashboard.md in the esphome_fp2_ng repo). Until then, use YAML to copy the grid into your config."));
 
     const footer = [];
+    if (e.confirmDiscard) {
+      footer.push(h("span", { class: "row-label", text: `Discard ${ch.count} unsaved change${ch.count > 1 ? "s" : ""}?` }), h("span", { class: "spacer" }),
+        h("button", { class: "btn danger", dataset: { act: "discard-yes" } }, "Discard"), btn({ dataset: { act: "discard-no" } }, "Keep editing"));
+      children.push(h("div", { class: "row footer" }, ...footer));
+      el.replaceChildren(...children);
+      return;
+    }
     if (e.confirmReset) {
       footer.push(h("button", { class: "btn danger", dataset: { act: "reset-yes" } }, "Reset every grid to YAML"), btn({ dataset: { act: "reset-no" } }, "Keep"));
     } else {
@@ -1800,6 +2088,7 @@ class AqaraFP2Card extends HTMLElement {
     if (!e) return;
     const b = ev.target.closest("button");
     if (!b || b.disabled) return;
+    if (!["discard-yes", "discard-no"].includes(b.dataset.act)) e.confirmDiscard = false;
     if (b.dataset.tab) {
       e.layer = b.dataset.tab;
       e.yaml = null;
@@ -1807,11 +2096,53 @@ class AqaraFP2Card extends HTMLElement {
     } else if (b.dataset.zone !== undefined) {
       e.zone = Number(b.dataset.zone);
       e.yaml = null;
+    } else if (b.dataset.tool) {
+      e.tool = b.dataset.tool;
+    } else if (b.dataset.paint) {
+      e.erase = b.dataset.paint === "erase";
     } else if (b.dataset.sens) {
       const ez = this._editZone();
-      if (ez) ez.sensitivity = Number(b.dataset.sens);
+      const v = Number(b.dataset.sens);
+      if (ez && ez.sensitivity !== v) {
+        this._record();
+        ez.sensitivity = v;
+      }
     } else {
+      const changes = ["add-zone", "cancel-add", "delete-zone", "remove-zone", "clear"];
+      if (changes.includes(b.dataset.act)) this._record();
       switch (b.dataset.act) {
+        case "undo":
+        case "redo":
+          this._undo(b.dataset.act === "redo");
+          return;
+        case "discard-yes":
+          this._cancelEdit();
+          return;
+        case "discard-no":
+          e.confirmDiscard = false;
+          break;
+        case "restore-yes":
+          this._record();
+          this._restoreSnapshot(e.restore.snap);
+          e.restore = null;
+          break;
+        case "restore-no":
+          e.restore = null;
+          this._clearStash();
+          break;
+        case "save-anyway":
+          e.forceSave = true;
+          this._save(false);
+          return;
+        case "use-sensor": {
+          // Drop this edit and start again from the sensor's map.
+          const map = e.conflict.map;
+          this._cancelEdit();
+          this._mapConfig = map;
+          this._resolved = null;
+          this._startEdit();
+          return;
+        }
         case "add-zone": {
           // A spare zone if there is one; otherwise a YAML draft.
           const free = e.zones.findIndex((z) => z.slot && !this._slotInUse(z));
@@ -1887,7 +2218,7 @@ class AqaraFP2Card extends HTMLElement {
           this._save(true);
           return;
         case "cancel":
-          this._cancelEdit();
+          this._requestCancel();
           return;
         case "save":
           this._save(false);
@@ -1901,43 +2232,74 @@ class AqaraFP2Card extends HTMLElement {
     this._renderEditor();
   }
 
+  // Brush paints or erases cell by cell, Box fills the rectangle dragged out,
+  // Move drags the whole zone or layer. Each drag is one undo step.
   _bindPainting() {
     const svg = this._els.svg;
-    const cellAt = (ev) => {
+    // The cell under the pointer: null off the grid, or (clamp) the nearest.
+    const cellAt = (ev, clamp) => {
       const ctm = svg.getScreenCTM();
       if (!ctm) return null;
       const p = new DOMPoint(ev.clientX, ev.clientY).matrixTransform(ctm.inverse());
-      const x = Math.floor(p.x), y = Math.floor(p.y);
+      let x = Math.floor(p.x), y = Math.floor(p.y);
+      if (clamp) {
+        x = Math.max(0, Math.min(GRID - 1, x));
+        y = Math.max(0, Math.min(GRID - 1, y));
+      }
       return x >= 0 && y >= 0 && x < GRID && y < GRID ? [x, y] : null;
     };
-    const paint = (ev) => {
-      const c = cellAt(ev);
-      if (!c || !this._paint || !this._edit) return;
-      const cells = this._activeCells();
-      if (!cells) return;
-      const [x, y] = c;
-      if (cells[y][x] !== this._paint.value) {
-        cells[y][x] = this._paint.value;
-        this._edit.rev++;
-        this._renderStatic();
-        this._renderEditor();
+    const changed = () => {
+      this._edit.rev++;
+      this._renderStatic();
+      this._renderEditor();
+    };
+    const step = (ev) => {
+      const pt = this._paint;
+      const cells = this._edit && this._activeCells();
+      if (!pt || !cells) return;
+      if (pt.tool === "brush") {
+        const c = cellAt(ev);
+        if (!c || cells[c[1]][c[0]] === pt.value) return;
+        cells[c[1]][c[0]] = pt.value;
+        changed();
+        return;
       }
+      const c = cellAt(ev, true);
+      const next = pt.tool === "box" ? rectCells(pt.base, pt.start, c, pt.value) : shiftCells(pt.base, c[0] - pt.start[0], c[1] - pt.start[1]);
+      if (sameCells(cells, next)) return;
+      copyCellsInto(cells, next);
+      changed();
     };
     svg.addEventListener("pointerdown", (ev) => {
-      if (!this._edit || this._edit.saving) return;
+      const e = this._edit;
+      if (!e || e.saving) return;
       const c = cellAt(ev);
       const cells = this._activeCells();
       if (!c || !cells) return;
       ev.preventDefault();
-      this._paint = { value: !cells[c[1]][c[0]] };
+      const redo = e.redo.slice();
+      this._record();
+      // Shift does the opposite of Paint/Erase.
+      this._paint = { tool: e.tool, value: e.erase === ev.shiftKey, start: c, base: cloneCells(cells), redo };
       if (svg.setPointerCapture) svg.setPointerCapture(ev.pointerId);
-      paint(ev);
+      step(ev);
     });
     svg.addEventListener("pointermove", (ev) => {
-      if (this._paint) paint(ev);
+      if (this._paint) step(ev);
     });
     const end = () => {
+      const pt = this._paint, e = this._edit;
       this._paint = null;
+      if (!pt || !e) return;
+      const cells = this._activeCells();
+      if (cells && !sameCells(pt.base, cells)) {
+        this._stashSoon();
+        return;
+      }
+      // Nothing changed: no undo step after all.
+      e.undo.pop();
+      e.redo.splice(0, e.redo.length, ...pt.redo);
+      this._renderEditor();
     };
     svg.addEventListener("pointerup", end);
     svg.addEventListener("pointercancel", end);
@@ -2031,8 +2393,20 @@ class AqaraFP2Card extends HTMLElement {
     }
     e.saving = true;
     e.error = null;
+    e.conflict = null;
     e.confirmReset = false;
     this._renderEditor();
+    if (!reset && !e.forceSave) {
+      const conflict = await this._checkConflict(e, this._changes());
+      if (this._edit !== e) return;
+      if (conflict) {
+        e.saving = false;
+        e.conflict = conflict;
+        this._renderEditor();
+        return;
+      }
+    }
+    e.forceSave = false;
     try {
       const res = await this._hass.callService("esphome", `${r.servicePrefix}_set_map_config`, { config: JSON.stringify(payload) }, undefined, false, true);
       const out = res?.response || {};
@@ -2041,6 +2415,8 @@ class AqaraFP2Card extends HTMLElement {
       this._mapConfig = out.map || null;
       this._resolved = null;
       this._edit = null;
+      this._clearStash();
+      this._watchWindow(false);
       this._els.editor.hidden = true;
       this._panelSig = null;
       this._toast(reset ? "Map reset to the YAML grids" : "Map saved to the sensor");
@@ -2050,6 +2426,7 @@ class AqaraFP2Card extends HTMLElement {
       this._renderPanels();
     } catch (err) {
       e.saving = false;
+      e.forceSave = false;
       e.error = `Couldn't save: ${err?.message || err}`;
       this._renderEditor();
     }
@@ -2131,7 +2508,8 @@ const STYLES = `
     padding: 6px 9px; font-size: 0.8rem; box-shadow: 0 4px 12px rgba(0,0,0,.25); }
   .target .tip span { color: var(--fp2-text2); }
   .target:hover .tip, .target.selected .tip, .target:focus-visible .tip { display: flex; }
-  .map-wrap.editing .target { pointer-events: none; opacity: 0.75; }
+  .map-wrap.editing .target { pointer-events: none; opacity: 0.9; }
+  .map-wrap.editing[data-draw-tool="move"] .hit { cursor: move; }
   @media (prefers-reduced-motion: reduce) { .target { transition: none; } .target.moving .ping { animation: none; } }
   .legend { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 8px 4px 2px; }
   .legend-item { display: inline-flex; align-items: center; gap: 6px; border: none; background: none; cursor: pointer; padding: 2px 0; font-size: 0.8rem; color: var(--fp2-text2); }
@@ -2174,6 +2552,11 @@ const STYLES = `
   .zone-pick { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 16px; border: 1px solid var(--divider-color);
     background: var(--card-background-color); cursor: pointer; font-size: 0.85rem; }
   .zone-pick small { color: var(--fp2-text2); }
+  .zone-pick.occupied .zone-live { color: var(--zc); font-weight: 500; }
+  .zone-pick.add small { color: inherit; opacity: 0.75; }
+  .row.draw { column-gap: 14px; row-gap: 6px; }
+  .btn.icon { padding: 6px 8px; }
+  .note.warn-note { border-color: var(--warning-color, #ffa000); }
   .zone-pick.active { border-color: var(--zc); box-shadow: inset 0 0 0 1px var(--zc); }
   .zone-pick.draft { border-style: dashed; }
   .zone-pick.add { color: var(--primary-color); border-style: dashed; }
@@ -2203,7 +2586,7 @@ const STYLES = `
   .legend.heat .l-exit .swatch { background: none; border: 1.5px solid rgba(76,175,80,0.8); }
   .heat-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 4px 10px; }
   .map-wrap.heat .target, .map-wrap.heat .zone-tag { pointer-events: none; }
-  .map-wrap.heat .target { display: none; }
+  .map-wrap.heat .target .ping { display: none; }
   .map-wrap.heat .zone-tag { opacity: 0.85; }
   .map-wrap.loading .heat-cells { opacity: 0.5; transition: opacity .2s; }
   .zone.heat-outline .zone-fill { fill: none; }
