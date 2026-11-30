@@ -395,11 +395,15 @@ def _expand_zone_slots(config):
     if not isinstance(config, dict):
         return config
     config = dict(config)
-    count = cv.int_range(min=0, max=MAX_ZONES)(config.get(CONF_ZONE_SLOTS, DEFAULT_ZONE_SLOTS))
-    config[CONF_ZONE_SLOTS] = count
     zones = list(cv.ensure_list(lambda v: v)(config.get(CONF_ZONES) or []))
     if any(isinstance(z, dict) and CONF_SLOT in z for z in zones):
         raise cv.Invalid(f"'{CONF_SLOT}' is set by {CONF_ZONE_SLOTS}; remove it from the zone", [CONF_ZONES])
+    if CONF_ZONE_SLOTS in config:
+        count = cv.int_range(min=0, max=MAX_ZONES)(config[CONF_ZONE_SLOTS])
+    else:
+        # The default never makes a config that validated before invalid.
+        count = max(0, min(DEFAULT_ZONE_SLOTS, MAX_ZONES - len(zones)))
+    config[CONF_ZONE_SLOTS] = count
     if len(zones) + count > MAX_ZONES:
         raise cv.Invalid(
             f"{len(zones)} YAML zone(s) plus {CONF_ZONE_SLOTS}: {count} make {len(zones) + count}, more than the "

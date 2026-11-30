@@ -842,7 +842,11 @@ protected:
   void persist_layer_(MapLayer layer);
   void persist_zone_(FP2Zone *zone);
   void send_layer_(MapLayer layer);
-  void send_zone_(FP2Zone *zone);
+  // send_activation: also resend the zone list (0x0202) when a spare zone
+  // changes; reset_map_to_yaml_ sends it once for all of them instead.
+  void send_zone_(FP2Zone *zone, bool send_activation = true);
+  void send_zone_activation_();
+  bool zone_active_(const FP2Zone *zone) const;
   void reset_map_to_yaml_();
   void apply_map_json_(const std::string &config, JsonObject root);
   static uint32_t map_hash_(const GridMap &grid, uint8_t extra);

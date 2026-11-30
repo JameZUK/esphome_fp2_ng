@@ -123,8 +123,9 @@ static uint32_t crc32_update(uint32_t crc, const uint8_t *data, size_t len) {
   return ~crc;
 }
 
-static uint16_t crc16(const uint8_t *data, size_t len) {
-  uint16_t crc = 0xFFFF;
+// CRC-16/MODBUS, continued from crc (start at 0xFFFF), so a frame can be
+// checked in parts without copying it.
+static uint16_t crc16_update(uint16_t crc, const uint8_t *data, size_t len) {
   for (size_t i = 0; i < len; i++) {
     crc ^= data[i];
     for (int j = 0; j < 8; j++) {
@@ -138,6 +139,8 @@ static uint16_t crc16(const uint8_t *data, size_t len) {
   }
   return crc;
 }
+
+static uint16_t crc16(const uint8_t *data, size_t len) { return crc16_update(0xFFFF, data, len); }
 
 void FP2Component::publish_radar_state_(const char *state) {
   if (radar_state_sensor_ != nullptr) {
@@ -1008,9 +1011,11 @@ void FP2Component::check_initialization_() {
       }
     }
 
-    // 3. Zones
-    std::vector<uint8_t> activations(32, 0);
+    // 3. Zones. A spare zone with no area isn't sent, and stays 0 in the zone
+    // list, so the radar keeps no empty zones.
     for (const auto &zone : zones_) {
+      if (!zone_active_(zone))
+        continue;
       // a. Send Zone Detect Setting (0x0114)
       // Structure: [ZoneID] [40 byte Map]
       std::vector<uint8_t> payload;
@@ -1022,11 +1027,9 @@ void FP2Component::check_initialization_() {
       // Structure: UINT16 (High=ID, Low=Sens)
       uint16_t sens_val = (zone->id << 8) | (zone->sensitivity & 0xFF);
       enqueue_command_(OpCode::WRITE, AttrId::ZONE_SENSITIVITY, sens_val);
-
-      activations[zone->id] = zone->id;
     }
 
-    enqueue_command_blob2_(AttrId::ZONE_ACTIVATION_LIST, activations);
+    send_zone_activation_();
 
     // 0x0153 = 0 per zone turns off the radar's approach/away events (0x0115
     // codes 0x10 and 0x20). FW1 FUN_0000f2c0 / FW2 FUN_00009048 send them when
@@ -1040,6 +1043,8 @@ void FP2Component::check_initialization_() {
     // keep 0 for all other zones so 0x0115 approach/away (0x10/0x20) events do
     // not fire outside the zone unnecessarily.
     for (const auto &zone : zones_) {
+        if (!zone_active_(zone))
+          continue;
         uint16_t val = static_cast<uint16_t>((zone->id << 8) | (zone->approach_sensor != nullptr ? 1 : 0));
         enqueue_command_(OpCode::WRITE, AttrId::ZONE_CLOSE_AWAY_ENABLE, val);
     }
@@ -1345,6 +1350,7 @@ void FP2Component::handle_incoming_byte_(uint8_t byte) {
       } else if (rx_len_ == 0) {
         state_ = CRC_L;
       } else {
+        rx_payload_.reserve(rx_len_);
         state_ = PAYLOAD;
       }
     }
@@ -1365,19 +1371,11 @@ void FP2Component::handle_incoming_byte_(uint8_t byte) {
 
   case CRC_H: {
     rx_crc_ |= (byte << 8);
-    // Validate CRC
-    std::vector<uint8_t> frame;
-    frame.push_back(0x55);
-    frame.push_back(0x00);
-    frame.push_back(0x01);
-    frame.push_back(rx_seq_);
-    frame.push_back(rx_opcode_);
-    frame.push_back((rx_len_ >> 8) & 0xFF);
-    frame.push_back(rx_len_ & 0xFF);
-    frame.push_back((uint8_t)(~((header_sum_ - 1))));
-    frame.insert(frame.end(), rx_payload_.begin(), rx_payload_.end());
-
-    uint16_t calc = crc16(frame.data(), frame.size());
+    // Validate the CRC over the header and the payload in place: no copy,
+    // no allocation per frame.
+    const uint8_t header[8] = {0x55, 0x00, 0x01, rx_seq_, rx_opcode_, (uint8_t) ((rx_len_ >> 8) & 0xFF),
+                               (uint8_t) (rx_len_ & 0xFF), (uint8_t) (~((header_sum_ - 1)))};
+    uint16_t calc = crc16_update(crc16(header, sizeof(header)), rx_payload_.data(), rx_payload_.size());
     if (calc == rx_crc_) {
       // Parse Payload
       // Note: rx_len_ >= 2 to allow Reverse Read Requests (RESPONSE with just SubID, no data)
@@ -3012,18 +3010,41 @@ void FP2Component::send_layer_(MapLayer layer) {
   if (sensor != nullptr) sensor->publish_state(grid_to_hex_card_format(grid));
 }
 
-void FP2Component::send_zone_(FP2Zone *zone) {
+// A YAML zone, or a spare zone (zone_slots) that has an area.
+bool FP2Component::zone_active_(const FP2Zone *zone) const {
+  return zone->slot == 0 || std::any_of(zone->grid.begin(), zone->grid.end(), [](uint8_t b) { return b != 0; });
+}
+
+// The zone list (0x0202): byte[ID] = ID for each active zone; a 0 deletes it.
+void FP2Component::send_zone_activation_() {
+  std::vector<uint8_t> activations(32, 0);
+  for (const FP2Zone *z : zones_)
+    if (zone_active_(z))
+      activations[z->id] = z->id;
+  enqueue_command_blob2_(AttrId::ZONE_ACTIVATION_LIST, activations);
+}
+
+void FP2Component::send_zone_(FP2Zone *zone, bool send_activation) {
   if (init_done_) {
-    std::vector<uint8_t> payload;
-    payload.push_back(zone->id);
-    payload.insert(payload.end(), zone->grid.begin(), zone->grid.end());
-    enqueue_command_blob2_(AttrId::ZONE_MAP, payload);
-    uint16_t sens_val = (zone->id << 8) | (zone->sensitivity & 0xFF);
-    enqueue_command_(OpCode::WRITE, AttrId::ZONE_SENSITIVITY, sens_val);
-    // A zone that was empty comes back with approach/away events on
-    // (FW1 FUN_0000ca10 clears cfg+0xb01+id); restore per-zone setting.
-    uint16_t close_away = static_cast<uint16_t>((zone->id << 8) | (zone->approach_sensor != nullptr ? 1 : 0));
-    enqueue_command_(OpCode::WRITE, AttrId::ZONE_CLOSE_AWAY_ENABLE, close_away);
+    const bool active = zone_active_(zone);
+    if (active) {
+      std::vector<uint8_t> payload;
+      payload.push_back(zone->id);
+      payload.insert(payload.end(), zone->grid.begin(), zone->grid.end());
+      enqueue_command_blob2_(AttrId::ZONE_MAP, payload);
+      uint16_t sens_val = (zone->id << 8) | (zone->sensitivity & 0xFF);
+      enqueue_command_(OpCode::WRITE, AttrId::ZONE_SENSITIVITY, sens_val);
+    }
+    // A spare zone comes and goes with its area: the zone list adds it, or
+    // deletes it, before its approach setting (as at init).
+    if (zone->slot != 0 && send_activation)
+      send_zone_activation_();
+    if (active) {
+      // A zone that was empty comes back with approach/away events on
+      // (FW1 FUN_0000ca10 clears cfg+0xb01+id); restore per-zone setting.
+      uint16_t close_away = static_cast<uint16_t>((zone->id << 8) | (zone->approach_sensor != nullptr ? 1 : 0));
+      enqueue_command_(OpCode::WRITE, AttrId::ZONE_CLOSE_AWAY_ENABLE, close_away);
+    }
   }
   zone->publish_map(grid_to_hex_card_format(zone->grid));
 }
@@ -3050,8 +3071,10 @@ void FP2Component::reset_map_to_yaml_() {
     z->label_overridden = false;
     MapZoneLabelPref no_label{};
     z->label_pref.save(&no_label);
-    send_zone_(z);
+    send_zone_(z, false);
   }
+  if (init_done_ && std::any_of(zones_.begin(), zones_.end(), [](const FP2Zone *z) { return z->slot != 0; }))
+    send_zone_activation_();  // the spare zones are empty again: deleted on the radar
   global_preferences->sync();
 }
 
