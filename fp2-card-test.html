@@ -123,7 +123,10 @@
         zoneOverride: [false, false, false, false],
         labels: [null, null, null, null],
         mount: "wall", lr: false, // as set from the card; the YAML has wall, no mirror
+        yamlSettings: { presence_sensitivity: 2, fall_detection_sensitivity: 1, sleep_mount_position: 0, sleep_bed_height: 45, overhead_height: null, sleep_zone_size: { width: 160, length: 200 } },
+        settings: null,
       };
+      fw.settings = JSON.parse(JSON.stringify(fw.yamlSettings));
       const MOUNT_NAMES = { wall: "wall", left_corner: "left_upper_corner", right_corner: "right_upper_corner", left_upper_corner: "left_upper_corner", right_upper_corner: "right_upper_corner" };
       const MOUNT_OFF = { wall: 1, left_upper_corner: 0, right_upper_corner: 2 };
       const zoneEntityNames = [
@@ -138,6 +141,9 @@
       const mapJson = () => ({
         version: 2, mounting_position: MOUNT_NAMES[fw.mount], grid_col_offset: MOUNT_OFF[MOUNT_NAMES[fw.mount]], left_right_reverse: fw.lr,
         mount_settable: true, mount_overridden: fw.mount !== "wall" || fw.lr, yaml_mounting_position: "wall", yaml_left_right_reverse: false,
+        settings_settable: true, settings: JSON.parse(JSON.stringify(fw.settings)), yaml_settings: JSON.parse(JSON.stringify(fw.yamlSettings)),
+        settings_overridden: Object.fromEntries(Object.keys(fw.settings).map((k) => [k, JSON.stringify(fw.settings[k]) !== JSON.stringify(fw.yamlSettings[k])])),
+        pet_filter: false,
         posture_reports: true, heatmap: true,
         edge_grid: fw.live.edge_grid, exit_grid: fw.live.exit_grid, interference_grid: fw.live.interference_grid,
         overrides: { ...fw.overrides },
@@ -158,6 +164,7 @@
           fw.zoneOverride = fw.yamlLabels.map(() => false);
           fw.labels = fw.yamlLabels.map(() => null);
           fw.mount = "wall"; fw.lr = false;
+          fw.settings = JSON.parse(JSON.stringify(fw.yamlSettings));
           return { success: true, map: mapJson() };
         }
         const hexOk = (v) => typeof v === "string" && /^[0-9a-fA-F]{56}$/.test(v);
@@ -165,6 +172,13 @@
         if ("left_right_reverse" in cfg && typeof cfg.left_right_reverse !== "boolean") return { success: false, error: "left_right_reverse must be true or false" };
         if ("mounting_position" in cfg) fw.mount = cfg.mounting_position.replace("_upper", "");
         if ("left_right_reverse" in cfg) fw.lr = cfg.left_right_reverse;
+        const RANGES = { presence_sensitivity: [1, 3], fall_detection_sensitivity: [0, 3], sleep_mount_position: [0, 3], sleep_bed_height: [1, 150], overhead_height: [150, 400] };
+        for (const [k, v] of Object.entries(cfg.settings || {})) {
+          if (k === "sleep_zone_size") {
+            if (!(v && v.width >= 50 && v.width <= 1000 && v.length >= 50 && v.length <= 1000)) return { success: false, error: "sleep_zone_size needs width and length of 50-1000 cm" };
+          } else if (!RANGES[k] || !Number.isInteger(v) || v < RANGES[k][0] || v > RANGES[k][1]) return { success: false, error: `${k} out of range` };
+        }
+        for (const [k, v] of Object.entries(cfg.settings || {})) fw.settings[k] = k === "sleep_zone_size" ? { width: v.width, length: v.length } : v;
         for (const k of ["edge_grid", "exit_grid", "interference_grid"]) if (k in cfg && !hexOk(cfg[k])) return { success: false, error: "grids must be 56-character hex strings" };
         for (const z of cfg.zones || []) {
           if (!(z.index >= 0 && z.index < fw.yamlLabels.length)) return { success: false, error: "zone index out of range" };

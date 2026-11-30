@@ -32,10 +32,14 @@ Compared with upstream it:
 
 **Added**
 
-- **Sensor tab in the card's map editor** ([dashboard.md](dashboard.md#sensor-tab)): set the
-  mount (wall, left or right corner) and the left/right mirror. Zones keep
-  their place in the room, cells the new mount doesn't cover are listed, and
-  the change is undoable and saved with the rest of the edit.
+- **Sensor tab in the card's map editor** ([dashboard.md](dashboard.md#sensor-tab)):
+  - The mount (wall, left or right corner) and the left/right mirror. Zones
+    keep their place in the room, and cells the new mount doesn't cover are
+    listed.
+  - Room and fall sensitivity.
+  - The Sleep Monitoring bed (size, position, mattress height) and the
+    ceiling height.
+  - Changes are undoable and saved with the rest of the edit.
 - **Settings from Home Assistant** ([dashboard.md](dashboard.md#set_map_config-request)):
   - `set_map_config` takes `settings`: room sensitivity, fall sensitivity,
     and for Sleep Monitoring the bed's size, position and height, and the

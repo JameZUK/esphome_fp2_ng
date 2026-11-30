@@ -224,20 +224,32 @@ most 30 zones.
 
 ### Sensor tab
 
-![The Sensor tab: Left corner picked, with the cells it doesn't cover listed](../images/card-editor-sensor.png)
+![The Sensor tab: Left corner picked, with the cells it doesn't cover listed, then the detection and Sleep Monitoring settings](../images/card-editor-sensor.png)
 
 **Sensor** sets how the sensor is mounted (**Wall**, **Left corner**, **Right
 corner**) and **Mirror left and right**, for when people move the wrong way
-across the map.
+across the map. Below them:
 
-- **Saving:** a change counts as one change. It is sent to the sensor and
-  saved there, and replaces the YAML `mounting_position` and
-  `left_right_reverse` until those change.
+- **Detection:** **Room sensitivity** (the global zone's) and **Fall
+  sensitivity**. While the pet filter is on, the radar holds the room
+  sensitivity at High; a new one applies once the filter is off.
+- **Sleep Monitoring:** the bed's size and position (centred, or shifted a
+  quarter of its width to one side), the mattress height and the ceiling
+  height, which Fall Detection uses too. A blank field is not set: the radar
+  keeps the last value it was given.
+
+- **Saving:** each change counts as one. It is sent to the sensor and saved
+  there, and replaces the YAML value (`mounting_position`,
+  `left_right_reverse`, `presence_sensitivity`, `fall_detection_sensitivity`,
+  `sleep_zone_size`, `sleep_mount_position`, `sleep_bed_height`,
+  `overhead_height`) until that changes. The hint under the settings shows the
+  YAML values.
 - **Zones and areas stay where they are in the room.** The map shows the part
   the radar covers for the new mount; cells outside it are listed, because the
   radar ignores them.
-- **Older firmware:** the tab needs firmware that can take the mount from Home
-  Assistant (`mount_settable` in the map); with older firmware it isn't shown.
+- **Older firmware:** the tab needs firmware that can take these from Home
+  Assistant (`mount_settable`, `settings_settable` in the map); with older
+  firmware it isn't shown.
 
 Saved grids replace the YAML ones until that YAML grid changes
 ([details](configuration.md#editing-grids-from-the-card)). How many zones

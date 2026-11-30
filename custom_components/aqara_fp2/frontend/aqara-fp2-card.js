@@ -30,6 +30,10 @@ const MAX_ZONES = 30; // the radar's limit
 // column 0 for each (GRID_COL_OFFSETS in the component).
 const MOUNTS = [["wall", "Wall", "mdi:wall"], ["left_corner", "Left corner", "mdi:arrow-top-left"], ["right_corner", "Right corner", "mdi:arrow-top-right"]];
 const MOUNT_OFFSETS = { wall: 1, left_corner: 0, right_corner: 2 };
+// Settings the Sensor tab can change (set_map_config "settings"): numbers
+// in cm with their ranges; the rest are picked from segments.
+const SETTING_NUMBERS = { sleep_bed_height: [1, 150], overhead_height: [150, 400], width: [50, 1000], length: [50, 1000] };
+const sameSetting = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 const mountName = (m) => (/left/.test(m || "") ? "left_corner" : /right/.test(m || "") ? "right_corner" : "wall");
 const TRAIL_MS = 12000;
 const TRAIL_POINTS = 40;
@@ -1665,6 +1669,7 @@ class AqaraFP2Card extends HTMLElement {
         zones: zones.map((z) => ({ cells: cloneCells(z.cells), sensitivity: z.sensitivity, label: z.label, inUse: !z.slot || this._slotInUse(z) })),
         mount: this._mapConfig.mount_settable ? mountName(this._mapConfig.mounting_position) : null,
         lr: !!this._mapConfig.left_right_reverse,
+        settings: this._mapConfig.settings_settable && this._mapConfig.settings ? JSON.parse(JSON.stringify(this._mapConfig.settings)) : null,
       },
       rev: 0,
       saving: false,
@@ -1679,6 +1684,7 @@ class AqaraFP2Card extends HTMLElement {
       baseMap: this._mapConfig, // the map this edit started from, for the check on Save
       mount: this._mapConfig.mount_settable ? mountName(this._mapConfig.mounting_position) : null,
       lr: !!this._mapConfig.left_right_reverse,
+      settings: this._mapConfig.settings_settable && this._mapConfig.settings ? JSON.parse(JSON.stringify(this._mapConfig.settings)) : null,
       conflict: null,
       forceSave: false,
       restore: null,
@@ -1725,6 +1731,7 @@ class AqaraFP2Card extends HTMLElement {
       zone: e.zone,
       mount: e.mount,
       lr: e.lr,
+      settings: e.settings ? JSON.parse(JSON.stringify(e.settings)) : null,
       layers: Object.fromEntries(Object.entries(e.layers).map(([k, v]) => [k, cloneCells(v)])),
       zones: e.zones.map((z) => ({
         cells: cloneCells(z.cells), sensitivity: z.sensitivity, label: z.label, adding: !!z.adding,
@@ -1744,6 +1751,7 @@ class AqaraFP2Card extends HTMLElement {
       this._rebaseOrig();
     }
     if ("lr" in snap) e.lr = snap.lr;
+    if (snap.settings && e.settings) e.settings = JSON.parse(JSON.stringify(snap.settings));
     for (const k of Object.keys(snap.layers)) e.layers[k] = cloneCells(snap.layers[k]);
     snap.zones.forEach((sz, i) => {
       const z = e.zones[i];
@@ -1847,7 +1855,7 @@ class AqaraFP2Card extends HTMLElement {
 
   _mapSig(map) {
     return JSON.stringify([
-      map?.mounting_position ?? null, !!map?.left_right_reverse,
+      map?.mounting_position ?? null, !!map?.left_right_reverse, map?.settings ?? null,
       ...["edge_grid", "interference_grid", "exit_grid"].map((k) => map?.[k] ?? null),
       ...(map?.zones || []).map((z) => [z.grid ?? null, z.label ?? "", z.sensitivity ?? 2]),
     ]);
@@ -1923,6 +1931,50 @@ class AqaraFP2Card extends HTMLElement {
     }
   }
 
+  // The Sensor tab's settings. Segments go through the normal click path;
+  // number fields update in place on change (a rebuild would lose the click
+  // that took the focus away).
+  _settingsRows(e) {
+    const st = e.settings, ys = this._mapConfig.yaml_settings || {};
+    const row = (label, ...kids) => h("div", { class: "row" }, h("span", { class: "row-label", text: label }), ...kids);
+    const seg = (key, opts) => h("div", { class: "segs small", role: "radiogroup", "aria-label": key.replace(/_/g, " ") },
+      ...opts.map(([v, l]) => h("button", { class: `seg${st[key] === v ? " active" : ""}`, role: "radio", "aria-checked": String(st[key] === v), dataset: { setting: key, value: String(v) } }, l)));
+    const num = (key, sub, label) => {
+      const [lo, hi] = SETTING_NUMBERS[sub || key];
+      const cur = sub ? st[key]?.[sub] : st[key];
+      const input = h("input", { type: "number", class: "num", min: lo, max: hi, step: 1, placeholder: "not set", "aria-label": label });
+      input.value = cur ?? "";
+      input.addEventListener("change", () => {
+        const v = Number(input.value);
+        if (!Number.isInteger(v) || v < lo || v > hi) {
+          input.value = cur ?? "";
+          this._toast(`${label} must be ${lo}–${hi} cm`);
+          return;
+        }
+        this._record();
+        if (sub) st[key] = { width: 200, length: 200, ...(st[key] || {}), [sub]: v };  // the radar's default for the other side
+        else st[key] = v;
+        e.rev++;
+        this._stashSoon();
+        this._refreshSaveButton();
+      });
+      return input;
+    };
+    const fromYaml = (key, fmt) => (ys[key] == null ? "not set" : fmt ? fmt(ys[key]) : String(ys[key]));
+    const out = [h("div", { class: "subhead", text: "Detection" }),
+      row("Room sensitivity", seg("presence_sensitivity", [[1, "Low"], [2, "Medium"], [3, "High"]])),
+      row("Fall sensitivity", seg("fall_detection_sensitivity", [[0, "0"], [1, "1"], [2, "2"], [3, "3"]]))];
+    if (this._mapConfig.pet_filter) out.push(h("div", { class: "hint small", text: "The pet filter is on: the radar holds the room sensitivity at High, and a new one applies once the filter is off." }));
+    out.push(h("div", { class: "subhead", text: "Sleep Monitoring" }),
+      row("Bed size", num("sleep_zone_size", "width", "Bed width"), h("span", { text: "×" }), num("sleep_zone_size", "length", "Bed length"), h("span", { class: "row-label", text: "cm (width × length)" })),
+      row("Bed position", seg("sleep_mount_position", [[0, "Centred"], [1, "Shifted 1"], [2, "Shifted 2"]])),
+      row("Mattress height", num("sleep_bed_height", null, "Mattress height"), h("span", { class: "row-label", text: "cm" })),
+      row("Ceiling height", num("overhead_height", null, "Ceiling height"), h("span", { class: "row-label", text: "cm" })),
+      h("div", { class: "hint small", text:
+        `Used in Sleep Monitoring; the ceiling height also in Fall Detection. Shifted moves the bed region a quarter of its width to one side. Blank: not set, so the radar keeps the last value it was given. In the YAML: room ${["", "low", "medium", "high"][ys.presence_sensitivity] || "?"}, fall ${fromYaml("fall_detection_sensitivity")}, bed ${fromYaml("sleep_zone_size", (z) => `${z.width} × ${z.length} cm`)}, mattress ${fromYaml("sleep_bed_height", (v) => `${v} cm`)}, ceiling ${fromYaml("overhead_height", (v) => `${v} cm`)}.` }));
+    return out;
+  }
+
   // The editor's zone chips: live occupancy, updated in place so typing in
   // the name field keeps its focus.
   _refreshEditorLive(zones) {
@@ -1955,6 +2007,7 @@ class AqaraFP2Card extends HTMLElement {
     if (ch.mount && (now.mounting_position !== base.mounting_position || !!now.left_right_reverse !== !!base.left_right_reverse)) names.push("the mount");
     // Another mount on the sensor means other columns: the grids can't be compared.
     if (now.mounting_position !== base.mounting_position && !names.length) return { names: ["the mount"], map: now };
+    for (const k of ch.settings || []) if (!sameSetting(now.settings?.[k], base.settings?.[k])) names.push(k.replace(/_/g, " "));
     for (const k of ch.layers) if ((now[LAYERS[k].key] ?? null) !== (base[LAYERS[k].key] ?? null)) names.push(LAYERS[k].label);
     for (const i of ch.zones) {
       const a = now.zones[i], b = base.zones[i];
@@ -1972,7 +2025,8 @@ class AqaraFP2Card extends HTMLElement {
       .filter((i) => !sameCells(e.zones[i].cells, e.orig.zones[i].cells) || e.zones[i].sensitivity !== e.orig.zones[i].sensitivity ||
         e.zones[i].label.trim() !== e.orig.zones[i].label);
     const mount = e.mount !== e.orig.mount || e.lr !== e.orig.lr;
-    return { layers, zones, mount, count: layers.length + zones.length + (mount ? 1 : 0) };
+    const settings = e.settings ? Object.keys(e.settings).filter((k) => !sameSetting(e.settings[k], e.orig.settings[k])) : [];
+    return { layers, zones, mount, settings, count: layers.length + zones.length + (mount ? 1 : 0) + settings.length };
   }
 
   // The selected zone in the editor: one of the sensor's, or a new one.
@@ -2003,7 +2057,7 @@ class AqaraFP2Card extends HTMLElement {
     const children = [];
 
     const tabs = [["zones", "Zones", LAYERS.zones.icon], ["edge", "Excluded", LAYERS.edge.icon], ["interference", "Interference", LAYERS.interference.icon], ["exit", "Entrances", LAYERS.exit.icon]];
-    if (e.mount) tabs.push(["sensor", "Sensor", "mdi:cog-outline"]);
+    if (e.mount || e.settings) tabs.push(["sensor", "Sensor", "mdi:cog-outline"]);
     children.push(h("div", { class: "segs", role: "tablist" },
       ...tabs.map(([k, label, ic]) => h("button", { class: `seg${e.layer === k ? " active" : ""}`, role: "tab", "aria-selected": String(e.layer === k), dataset: { tab: k } }, icon(ic), label))));
 
@@ -2027,7 +2081,7 @@ class AqaraFP2Card extends HTMLElement {
           btn({ dataset: { act: "restore-no" } }, "Discard"))));
     }
 
-    if (e.layer === "sensor") {
+    if (e.layer === "sensor" && e.mount) {
       const yamlMount = mountName(this._mapConfig.yaml_mounting_position);
       const yamlLr = !!this._mapConfig.yaml_left_right_reverse;
       children.push(h("div", { class: "row" }, h("span", { class: "row-label", text: "Mounting" }),
@@ -2041,6 +2095,7 @@ class AqaraFP2Card extends HTMLElement {
       const outside = this._cellsOutsideMount();
       if (outside.length) children.push(h("div", { class: "warn", text: `Outside what this mount covers, so the radar ignores them: ${outside.join(", ")}.` }));
     }
+    if (e.layer === "sensor" && e.settings) children.push(...this._settingsRows(e));
 
     // Drawing tools, for every tab but Sensor. Shift while drawing does the opposite.
     const tools = [["brush", "Brush", "mdi:brush", "Paint cell by cell"], ["box", "Box", "mdi:selection-drag", "Drag a rectangle"],
@@ -2198,6 +2253,12 @@ class AqaraFP2Card extends HTMLElement {
       if (b.dataset.mount !== e.mount) {
         this._record();
         this._setMount(b.dataset.mount);
+      }
+    } else if (b.dataset.setting) {
+      const v = Number(b.dataset.value);
+      if (e.settings && e.settings[b.dataset.setting] !== v) {
+        this._record();
+        e.settings[b.dataset.setting] = v;
       }
     } else if (b.dataset.mirror) {
       const v = b.dataset.mirror === "true";
@@ -2480,6 +2541,7 @@ class AqaraFP2Card extends HTMLElement {
         if (e.mount !== e.orig.mount) payload.mounting_position = e.mount;
         if (e.lr !== e.orig.lr) payload.left_right_reverse = e.lr;
       }
+      if (ch.settings.length) payload.settings = Object.fromEntries(ch.settings.map((k) => [k, e.settings[k]]));
       for (const k of ch.layers) payload[LAYERS[k].key] = cellsToHex(e.layers[k], off, this._mapConfig[LAYERS[k].key]);
       // Only what changed, so a rename doesn't resend the radar's zone map.
       if (ch.zones.length)
@@ -2668,6 +2730,8 @@ const STYLES = `
   .zone-pick.occupied .zone-live { color: var(--zc); font-weight: 500; }
   .zone-pick.add small { color: inherit; opacity: 0.75; }
   .row.draw { column-gap: 14px; row-gap: 6px; }
+  .subhead { font-weight: 500; font-size: 0.9rem; margin-top: 4px; }
+  input.num { width: 5.5em; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--divider-color); background: var(--card-background-color); color: var(--primary-text-color); font: inherit; }
   .btn.icon { padding: 6px 8px; }
   .note.warn-note { border-color: var(--warning-color, #ffa000); }
   .zone-pick.active { border-color: var(--zc); box-shadow: inset 0 0 0 1px var(--zc); }
