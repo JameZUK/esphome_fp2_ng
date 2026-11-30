@@ -539,22 +539,25 @@ for it. The component doesn't send it.
   - about 2.8 s: frame 8, the first heartbeat from the per-frame function
     (`0x7fa8`), with 0x0128 and another 0x0143 read. Heartbeats then come
     every 8 frames.
-- **Unresponsive second** (OBSERVED, cause unknown): early on, the radar can
-  drop every frame for up to about 1.05 s. The frames are lost, not delayed:
-  three sends of a WRITE got one ACK. Seen on 2026-11-30:
-  - in 3 of 5 resets where the ESP had written during the boot (from the
-    0.3 s heartbeat): once straight after the reverse reads, twice about
-    60 ms after frame 8;
-  - with init on the second heartbeat, in none of 6 resets (bursts at frame 8,
-    about 120 ms long);
-  - once about 5.7 s after a reset (FW1, around frame 24), with no config
-    write before it, and once in FW2 at its first per-frame heartbeat after a
-    mode change.
-
-  So it isn't caused only by writing during the boot. It has never been seen
-  in a burst sent later (the 45 s re-init). Every gap so far ended within
-  about 1 s of the first send, so the third try got through; a longer gap
-  would drop that WRITE (`### TIMEOUT DROP`).
+- **Short pauses** (CONFIRMED, 2026-11-30): the radar stops reading frames
+  for 100–200 ms at two points of every boot. A READ of 0x0102 sent every
+  100 ms for 12 s after 5 resets went unanswered at the same slots each time:
+  straight after the reverse reads (about 1.9–2.0 s from NRESET release), and
+  about 100 ms after frame 8, where an init burst ends. Everything else was
+  answered within 30 ms. What the radar does in those pauses is unknown.
+- **Parser recovery** (CONFIRMED by sending cut-off frames on purpose): the
+  radar's parser takes the payload length from a frame's header and finishes
+  the frame with whatever bytes follow, then hunts for the next 0x55. So a
+  frame it got only part of also costs the frames after it, until the owed
+  bytes are used up: a header owing 38 bytes cost the next four 12-byte READs.
+  Zero bytes after the cut-off frame finish it harmlessly.
+- **What that did to WRITEs:** a WRITE sent into a pause can arrive in part,
+  and its retry 500 ms later then went to finishing it. That is the "radar
+  ignored every frame for a second" seen in 3 of 5 resets on 2026-11-30: the
+  first send and the first retry lost, the second retry ACKed. The component
+  now sends 64 zero bytes before every retry (longer than the rest of any
+  frame it sends), so the first retry gets through. Tested: a cut-off frame
+  owing 38 bytes followed by a real WRITE cost one retry.
 - **Persistence:** each config handler compares the new value with the stored
   one and saves only on a change, 30 frames later. The whole 3000-byte block
   goes to QSPI 0x31000 (`0x21310`); grids have their own save flags. Re-sending
@@ -591,7 +594,9 @@ for it. The component doesn't send it.
    buttons, the mode select or the card ask for until the radar runs, and the
    init burst goes ahead of it. ACKs and answers to the radar's own reads
    bypass the queue. A radar reset drops whatever is still queued (logged).
-3. Send the init burst, one WRITE at a time:
+3. Send the init burst, one WRITE at a time. Each WRITE waits up to 500 ms
+   for its ACK and is sent at most 3 times; before each retry the component
+   sends 64 zero bytes (see Parser recovery above).
    1. Settings: 0x0105, 0x0122, 0x0111, 0x0106, 0x0123,
       0x0158, 0x0162, 0x0163, 0x0157, 0x0112, 0x0170, 0x0172, 0x0173, then
       0x0168, 0x0169 (UINT32), 0x0179, 0x0177, 0x0178 and 0x0180 when

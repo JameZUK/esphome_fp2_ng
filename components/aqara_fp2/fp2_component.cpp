@@ -1204,8 +1204,14 @@ void FP2Component::process_command_queue_() {
         } else {
           ESP_LOGE(TAG, "### TIMEOUT RETRY: 0x%04X retry %d/%d",
                    (uint16_t) cmd.attr_id, cmd.retry_count, MAX_RETRIES);
-          // Resend handled by send_next_command_ logic once waiting state calls
-          // reset? Actually, we should just resend immediately
+          // The radar can stop reading for 100-200 ms (after its boot reads,
+          // around frame 8). A WRITE sent then may arrive in part, and the
+          // radar's parser would finish that frame with the retry's bytes,
+          // losing the retry too. The zeros finish it instead; the parser
+          // skips the rest while it looks for 0x55 (docs/protocol.md,
+          // Startup).
+          static const uint8_t ZEROS[RESYNC_ZERO_BYTES] = {};
+          write_array(ZEROS, sizeof(ZEROS));
           send_next_command_();
         }
       } else {
@@ -1536,11 +1542,9 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
       // about 0.3 s after reset, before its init task has finished (FW1
       // 0x3a4e). From then on heartbeats come only from its per-frame
       // function (every 8 frames in FW1, 10 in FW2, 15 in FW3), so the second
-      // one means the frame loop runs and init can go out. Writes sent
-      // straight after the boot heartbeat often ran into a second in which
-      // the radar ignored every frame. Such gaps were also seen later in the
-      // radar's first seconds of running; the WRITE retries covered them
-      // (docs/protocol.md, Startup).
+      // one means the frame loop runs and init can go out. Before then the
+      // radar hasn't finished starting up; it also pauses reading for
+      // 100-200 ms after its boot reads (docs/protocol.md, Startup).
       if (heartbeats_this_boot_ < 255) {
         heartbeats_this_boot_++;
       }

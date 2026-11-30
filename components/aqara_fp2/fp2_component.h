@@ -1027,6 +1027,11 @@ protected:
   uint32_t last_command_sent_millis_{0};
   static const uint32_t ACK_TIMEOUT_MS = 500;
   static const uint8_t MAX_RETRIES = 3;
+  // Zero bytes sent before a retry, so a WRITE the radar got only part of
+  // can't swallow the retry: its parser finishes a frame with whatever bytes
+  // follow (from the header's length), then hunts for the next 0x55. 64 is
+  // more than the rest of the longest frame we send (0x0114, 56 bytes).
+  static const size_t RESYNC_ZERO_BYTES = 64;
 
   void enqueue_command_(OpCode type, AttrId attr_id, uint8_t byte_val);
   void enqueue_command_(OpCode type, AttrId attr_id, uint16_t word_val);

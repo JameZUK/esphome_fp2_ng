@@ -68,9 +68,11 @@ Compared with upstream it:
   - The settings now go out on the second heartbeat, the first from the
     radar's running frame loop (about 3 s after a reset), and again 45 s later
     as before. 6 resets in a row needed no retries.
-  - The radar can still ignore frames for about a second in its first
-    seconds of running (seen once after a mode change and once 5.7 s after a
-    reset); the retries covered it each time
+  - **Why the radar seemed deaf for a second:** it stops reading for
+    100–200 ms at two points of every boot, and a WRITE that arrived in part
+    then swallowed its own retry, because the radar's parser finished the
+    broken frame with the retry's bytes. The component now sends 64 zero
+    bytes before every retry, so the first retry gets through
     ([protocol.md](protocol.md#startup)).
   - The burst on the first temperature report is gone. Only Zone Detection's
     radar image sends that report early; Fall Detection's sends it every 300
