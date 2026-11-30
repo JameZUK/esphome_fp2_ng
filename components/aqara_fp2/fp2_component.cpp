@@ -267,10 +267,25 @@ void FP2Component::setup() {
   perform_reset_();
   publish_radar_state_("Booting");
 
-  // Telnet bridge: debug-only, started only when telnet_port is configured.
-  if (telnet_port_ != 0) {
-    start_telnet_();
+#ifdef USE_FP2_DEBUG_PORT
+  // Debug port: off unless its switch says otherwise (ALWAYS_OFF by default).
+  debug_server_.set_command_handler(
+      [this](const std::string &cmd, const std::string &args) { return this->debug_command_(cmd, args); });
+  debug_server_.set_on_idle([this]() {
+    if (debug_raw_mode_) {
+      debug_raw_mode_ = false;  // never leave the radar gagged with nobody connected
+      last_radar_frame_millis_ = millis();
+      ESP_LOGW(TAG, "Debug port: last client left, raw mode off");
+    }
+  });
+  bool debug_on = false;
+  if (debug_port_switch_ != nullptr) {
+    auto initial = debug_port_switch_->get_initial_state_with_restore_mode();
+    debug_on = initial.has_value() && *initial;
+    debug_port_switch_->publish_state(debug_on);
   }
+  set_debug_port_enabled(debug_on);
+#endif
 }
 
 void FP2Component::perform_reset_() {
@@ -627,13 +642,11 @@ void FP2CalibrateInterferenceButton::press_action() {
 }
 
 void FP2Component::loop() {
-  // Run any commands the telnet debug bridge received (main thread only).
-  telnet_drain_commands_();
-
-  // Poll non-blocking read-only NDJSON telemetry TCP server (no-op when port == 0).
-  if (radar_stream_port_ != 0) {
-    radar_stream_poll_();
-  }
+#ifdef USE_FP2_DEBUG_PORT
+  // Encrypted debug port: accept, handshake, commands, and send what the
+  // last loop queued (no-op while it is off).
+  debug_loop_();
+#endif
 
   // Publish restored operating mode once HA API client is connected
   if (!operating_mode_published_ && operating_mode_select_ != nullptr) {
@@ -709,16 +722,20 @@ void FP2Component::loop() {
     uint8_t byte;
     read_byte(&byte);
     last_rx_byte_millis_ = millis();
-    telnet_observe_rx_(byte);
-    // In raw mode the telnet client owns the UART — skip ESPHome's frame
-    // decode so no ACKs/commands get injected underneath the client.
-    if (!telnet_is_raw_mode_()) {
+#ifdef USE_FP2_DEBUG_PORT
+    debug_observe_rx_(byte);
+#endif
+    // In raw mode a debug-port client owns the UART: skip the frame decode
+    // so no ACKs or commands get injected underneath it.
+    if (!debug_raw_mode_) {
       handle_incoming_byte_(byte);
     }
     bytes_read++;
   }
-  // Flush accumulated RX bytes to the telnet client as one line per idle gap.
-  telnet_flush_rx_burst_();
+#ifdef USE_FP2_DEBUG_PORT
+  // Send the bytes read in this pass as one raw-channel line.
+  debug_flush_rx_burst_();
+#endif
 
 
   if (debug_mode_ && bytes_read > 0) {
@@ -1236,17 +1253,10 @@ void FP2Component::write_frame_(OpCode op, uint8_t seq, const std::vector<uint8_
   frame.push_back((crc >> 8) & 0xFF);
 
   write_array(frame);
-  // Telnet client sees our TX frames too — useful for Python scripts to see
-  // what the ESP is injecting vs what it's receiving.
-  if (telnet_client_fd_ >= 0) {
-    char line[256];
-    int pos = snprintf(line, sizeof(line), "TXLOG t=%u", (unsigned) millis());
-    for (size_t i = 0; i < frame.size() && pos + 4 < (int) sizeof(line); i++) {
-      pos += snprintf(line + pos, sizeof(line) - pos, " %02X", frame[i]);
-    }
-    pos += snprintf(line + pos, sizeof(line) - pos, "\n");
-    telnet_send_line_(line);
-  }
+#ifdef USE_FP2_DEBUG_PORT
+  // Raw-channel clients see the frames the component sends too.
+  debug_emit_tx_(frame);
+#endif
 }
 
 // ACK a radar REPORT immediately, in stock format: payload
@@ -1549,7 +1559,7 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
 
     case AttrId::DEBUG_LOG:
         // 0x0201 — Debug log string from radar MCU
-        if ((debug_mode_ || debug_log_sensor_ != nullptr || radar_stream_has_clients_()) &&
+        if ((debug_mode_ || debug_log_sensor_ != nullptr || debug_wants_(DEBUG_CH_EVENTS)) &&
             payload.size() >= 5 && payload[2] == 0x05) {
             // STRING type: [SubID 2B] [Type 0x05] [Len_HI] [Len_LO] [chars...]
             uint16_t str_len = (payload[3] << 8) | payload[4];
@@ -1568,8 +1578,8 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
                         debug_log_sensor_->publish_state(msg);
                     }
                 }
-                if (radar_stream_has_clients_()) {
-                    radar_stream_emit_debug_(msg);
+                if (debug_wants_(DEBUG_CH_EVENTS)) {
+                    debug_emit_debug_(msg);
                 }
             }
         }
@@ -1598,12 +1608,12 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
             // 0x08. 0x10 / 0x20 (approach / move away) fire for targets in a
             // margin around the zone, outside it, so they change nothing;
             // the component turns them off with 0x0153 = 0.
-            if (radar_stream_has_clients_()) {
+            if (debug_wants_(DEBUG_CH_EVENTS)) {
                 char buf[96];
                 int n = snprintf(buf, sizeof(buf),
                                  "{\"t\":%" PRIu32 ",\"type\":\"zone_motion\",\"zone\":%u,\"code\":%u}\n",
                                  millis(), (unsigned) zone_id, (unsigned) state);
-                if (n > 0) radar_stream_broadcast_(buf, std::min<size_t>(n, sizeof(buf) - 1));
+                if (n > 0) debug_emit_(DEBUG_CH_EVENTS, buf, std::min<size_t>(n, sizeof(buf) - 1));
             }
             bool known = true, active = false;
             switch (state) {
@@ -1654,18 +1664,18 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
             if (global_motion_sensor_ != nullptr) {
                 global_motion_sensor_->publish_state(active);
             }
-            if (proximity_event_sensor_ != nullptr || radar_stream_has_clients_()) {
+            if (proximity_event_sensor_ != nullptr || debug_wants_(DEBUG_CH_EVENTS)) {
                 std::string ev = proximity_event_name(state);
                 if (proximity_event_sensor_ != nullptr &&
                     (!proximity_event_sensor_->has_state() || proximity_event_sensor_->state != ev)) {
                     proximity_event_sensor_->publish_state(ev);
                 }
-                if (radar_stream_has_clients_()) {
+                if (debug_wants_(DEBUG_CH_EVENTS)) {
                     char buf[96];
                     int n = snprintf(buf, sizeof(buf),
                                      "{\"t\":%" PRIu32 ",\"type\":\"motion\",\"code\":%u,\"event\":\"%s\"}\n",
                                      millis(), (unsigned) state, ev.c_str());
-                    if (n > 0) radar_stream_broadcast_(buf, std::min<size_t>(n, sizeof(buf) - 1));
+                    if (n > 0) debug_emit_(DEBUG_CH_EVENTS, buf, std::min<size_t>(n, sizeof(buf) - 1));
                 }
             }
             ESP_LOGD(TAG, "Global motion report: state=%u active=%s", state, active ? "yes" : "no");
@@ -1677,12 +1687,12 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
             uint8_t state = payload[3];
             bool present = (state != 0);
 
-            if (radar_stream_has_clients_()) {
+            if (debug_wants_(DEBUG_CH_EVENTS)) {
                 char buf[96];
                 int n = snprintf(buf, sizeof(buf),
                                  "{\"t\":%" PRIu32 ",\"type\":\"presence\",\"state\":%u,\"present\":%s}\n",
                                  millis(), (unsigned) state, present ? "true" : "false");
-                if (n > 0) radar_stream_broadcast_(buf, std::min<size_t>(n, sizeof(buf) - 1));
+                if (n > 0) debug_emit_(DEBUG_CH_EVENTS, buf, std::min<size_t>(n, sizeof(buf) - 1));
             }
 
             // Sleep-mode guard: FW3 emits 0x0104=0 for a stationary sleeper
@@ -1794,12 +1804,12 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
             if (people_count_sensor_ != nullptr) {
                 people_count_sensor_->publish_state((float) count);
             }
-            if (radar_stream_has_clients_()) {
+            if (debug_wants_(DEBUG_CH_EVENTS)) {
                 char buf[80];
                 int n = snprintf(buf, sizeof(buf),
                                  "{\"t\":%" PRIu32 ",\"type\":\"people\",\"count\":%" PRIu32 "}\n",
                                  millis(), count);
-                if (n > 0) radar_stream_broadcast_(buf, std::min<size_t>(n, sizeof(buf) - 1));
+                if (n > 0) debug_emit_(DEBUG_CH_EVENTS, buf, std::min<size_t>(n, sizeof(buf) - 1));
             }
         }
         break;
@@ -2005,7 +2015,7 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
                          "Vitals 0x0159: tid=%u HR=%u bpm (conf=%u) BR=%u br/min (conf=%u) "
                          "state=%u stage=%u evt=%u",
                          tid, hr_bpm, hr_cnf, br_bpm, br_cnf, sstate, sstage, evt);
-                if (radar_stream_has_clients_()) {
+                if (debug_wants_(DEBUG_CH_EVENTS)) {
                     char buf[192];
                     int n = snprintf(buf, sizeof(buf),
                                      "{\"t\":%" PRIu32 ",\"type\":\"vitals\",\"tid\":%u,"
@@ -2014,7 +2024,7 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
                                      millis(), (unsigned) tid, (unsigned) hr_bpm, (unsigned) hr_cnf,
                                      (unsigned) br_bpm, (unsigned) br_cnf, (unsigned) sstate,
                                      (unsigned) sstage, (unsigned) evt);
-                    if (n > 0) radar_stream_broadcast_(buf, std::min<size_t>(n, sizeof(buf) - 1));
+                    if (n > 0) debug_emit_(DEBUG_CH_EVENTS, buf, std::min<size_t>(n, sizeof(buf) - 1));
                 }
                 if (heart_rate_sensor_ != nullptr) {
                     heart_rate_sensor_->publish_state(hr_bpm > 0 ? (float) hr_bpm : NAN);
@@ -2087,14 +2097,14 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
             uint8_t zone_id = track_id < track_zone_.size() ? track_zone_[track_id] : 0;
             const char *pname = posture_name(pos_raw);
             ESP_LOGD(TAG, "Target Posture: track %u (zone %u) = %s", track_id, zone_id, pname);
-            if (radar_stream_has_clients_()) {
+            if (debug_wants_(DEBUG_CH_EVENTS)) {
                 char buf[128];
                 int n = snprintf(buf, sizeof(buf),
                                  "{\"t\":%" PRIu32 ",\"type\":\"posture\",\"slot\":%u,"
                                  "\"zone\":%u,\"pos\":%u,\"name\":\"%s\"}\n",
                                  millis(), (unsigned) track_id, (unsigned) zone_id,
                                  (unsigned) pos_raw, pname);
-                if (n > 0) radar_stream_broadcast_(buf, std::min<size_t>(n, sizeof(buf) - 1));
+                if (n > 0) debug_emit_(DEBUG_CH_EVENTS, buf, std::min<size_t>(n, sizeof(buf) - 1));
             }
         }
         break;
@@ -2122,12 +2132,12 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
             uint8_t state = payload[4];
             if (zone_id == 0) break;  // Zone 0 is invalid (stock rejects it)
             ESP_LOGI(TAG, "Zone Presence Report: Zone %d = %s (raw=%u)", zone_id, state ? "ON" : "OFF", state);
-            if (radar_stream_has_clients_()) {
+            if (debug_wants_(DEBUG_CH_EVENTS)) {
                 char buf[96];
                 int n = snprintf(buf, sizeof(buf),
                                  "{\"t\":%" PRIu32 ",\"type\":\"zone_presence\",\"zone\":%u,\"present\":%s}\n",
                                  millis(), (unsigned) zone_id, state ? "true" : "false");
-                if (n > 0) radar_stream_broadcast_(buf, std::min<size_t>(n, sizeof(buf) - 1));
+                if (n > 0) debug_emit_(DEBUG_CH_EVENTS, buf, std::min<size_t>(n, sizeof(buf) - 1));
             }
 
             for (auto &z : zones_) {
@@ -2248,8 +2258,8 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
   // When sleep_mode_active_ we route to the vitals decode; otherwise to the
   // tracking decode.
   // Unthrottled live NDJSON radar stream (zero-cost when no clients connected).
-  if (radar_stream_has_clients_()) {
-    radar_stream_emit_targets_(payload);
+  if (debug_wants_(DEBUG_CH_TARGETS)) {
+    debug_emit_targets_(payload);
   }
 
   if (this->sleep_mode_active_) {
@@ -2488,12 +2498,12 @@ void FP2Component::handle_temperature_report_(const std::vector<uint8_t> &payloa
         if (radar_temperature_sensor_ != nullptr) {
             radar_temperature_sensor_->publish_state(temp);
         }
-        if (radar_stream_has_clients_()) {
+        if (debug_wants_(DEBUG_CH_EVENTS)) {
             char buf[64];
             int n = snprintf(buf, sizeof(buf),
                              "{\"t\":%" PRIu32 ",\"type\":\"temp\",\"c\":%u}\n",
                              millis(), (unsigned) temp);
-            if (n > 0) radar_stream_broadcast_(buf, std::min<size_t>(n, sizeof(buf) - 1));
+            if (n > 0) debug_emit_(DEBUG_CH_EVENTS, buf, std::min<size_t>(n, sizeof(buf) - 1));
         }
         ESP_LOGV(TAG, "Radar temperature report: %d", temp);
     } else {
@@ -2756,9 +2766,13 @@ void FP2Component::dump_config() {
   ESP_LOGCONFIG(TAG, "  Emulate Stock (skip init burst): %s", emulate_stock_ ? "ON" : "OFF");
   ESP_LOGCONFIG(TAG, "  Mounting Position: %d", mounting_position_);
   ESP_LOGCONFIG(TAG, "  Zones: %d", zones_.size());
-  if (radar_stream_port_ != 0) {
-    ESP_LOGCONFIG(TAG, "  Radar NDJSON TCP Stream Port: %u (read-only, unthrottled)", (unsigned) radar_stream_port_);
+#ifdef USE_FP2_DEBUG_PORT
+  {
+    ESP_LOGCONFIG(TAG, "  Debug Port: %u (Noise with the pre-shared key; commands %s; %s)",
+                  (unsigned) debug_server_.port(), debug_server_.commands_allowed() ? "on" : "off",
+                  debug_server_.is_enabled() ? "on" : "off until its switch is turned on");
   }
+#endif
   if (reset_pin_ != nullptr) {
     LOG_PIN("  Reset Pin: ", reset_pin_);
   }
@@ -4184,7 +4198,7 @@ void FP2Component::check_radar_watchdog_() {
   // Runs in every mode: FW3 sends the 0x0102 heartbeat every 15 frames at
   // the top of its per-frame function (fw3 0x6d66-0x6d7c), whether or not
   // anyone is in bed, as FW1/FW2 do every 8/10 frames.
-  if (telnet_raw_mode_ || post_ota_reset_deadline_ != 0)
+  if (debug_raw_mode_ || post_ota_reset_deadline_ != 0)
     return;
   uint32_t now = millis();
   if (last_radar_frame_millis_ == 0) {
@@ -4219,351 +4233,6 @@ void FP2Component::trigger_reboot_sensor() {
   // safe_reboot() runs ESPHome's shutdown hooks (flushes preferences, closes
   // the API cleanly) before restarting; esp_restart() skipped them.
   App.safe_reboot();
-}
-
-// ---------------------------------------------------------------------------
-// Telnet server — TCP bridge on telnet_port_ (default 6666)
-// ---------------------------------------------------------------------------
-//
-// Text protocol, one line per command. Line endings may be \n or \r\n.
-// Commands:
-//   TX <hex> [<hex> ...]   Write raw bytes to UART (hex pairs, space-separated
-//                          or packed). Checksum/CRC is caller's responsibility.
-//   MODE RAW               Stop ESPHome's UART decode path; client owns UART.
-//   MODE NORMAL            Resume normal ESPHome operation.
-//   RESET RADAR            Pulse GPIO13 and clear ESP-side init state.
-//   REBOOT ESP             esp_restart() — client will be disconnected.
-//   STATUS                 One line with mode, uptime, connection state.
-//   HELP                   List commands.
-// Asynchronous stream:
-//   RX t=<ms> <hex> ...    Each contiguous UART burst from the radar.
-//   TXLOG t=<ms> <hex> ... ESPHome's own TX frames (observability only).
-
-void FP2Component::start_telnet_() {
-  telnet_client_fd_ = -1;
-  telnet_listen_fd_ = -1;
-  telnet_cmd_mutex_ = xSemaphoreCreateMutex();
-  if (telnet_cmd_mutex_ == nullptr) {
-    ESP_LOGE(TAG, "Telnet: failed to create command mutex");
-    return;
-  }
-  BaseType_t ok = xTaskCreate(
-      &FP2Component::telnet_task_entry_,
-      "fp2_telnet",
-      6144,
-      this,
-      tskIDLE_PRIORITY + 1,
-      nullptr);
-  if (ok != pdPASS) {
-    ESP_LOGE(TAG, "Telnet: failed to create accept task");
-    return;
-  }
-  ESP_LOGW(TAG, "Telnet debug bridge listening on port %u — NO authentication; "
-           "anyone on the network can send raw radar frames. Remove telnet_port "
-           "from the YAML when you're done debugging.", (unsigned) telnet_port_);
-}
-
-// Runs on the main loop. Executes the command lines the telnet task queued.
-void FP2Component::telnet_drain_commands_() {
-  if (telnet_cmd_mutex_ == nullptr)
-    return;
-  std::deque<std::string> pending;
-  if (xSemaphoreTake(telnet_cmd_mutex_, 0) != pdTRUE)
-    return;
-  pending.swap(telnet_cmd_queue_);
-  xSemaphoreGive(telnet_cmd_mutex_);
-  for (const auto &line : pending) {
-    telnet_handle_command_(line);
-  }
-}
-
-void FP2Component::telnet_task_entry_(void *arg) {
-  auto *self = static_cast<FP2Component *>(arg);
-  self->telnet_task_run_();
-  vTaskDelete(nullptr);
-}
-
-void FP2Component::telnet_task_run_() {
-  // Wait for the lwip tcpip_thread mutex to be valid before calling
-  // lwip_socket() — otherwise we hit an assertion in sys_mutex_lock and the
-  // whole app panics. The mutex is initialized once esp_netif_init()
-  // completes. Easiest portable check: wait until any netif exists.
-  for (int i = 0; i < 200; i++) {  // up to ~20 s
-    esp_netif_t *any = esp_netif_next_unsafe(nullptr);
-    if (any != nullptr) {
-      break;
-    }
-    vTaskDelay(pdMS_TO_TICKS(100));
-  }
-  // Extra grace period so WiFi sta has actually started, not just esp_netif.
-  vTaskDelay(pdMS_TO_TICKS(2000));
-
-  struct sockaddr_in server_addr = {};
-  server_addr.sin_family = AF_INET;
-  server_addr.sin_addr.s_addr = htonl(INADDR_ANY);
-  server_addr.sin_port = htons(telnet_port_);
-
-  // Use lwip-prefixed names to avoid symbol collisions with ESPHome's own
-  // esphome::socket::Socket class and similar wrappers.
-  telnet_listen_fd_ = lwip_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-  if (telnet_listen_fd_ < 0) {
-    ESP_LOGE(TAG, "Telnet: socket() failed");
-    return;
-  }
-  int yes = 1;
-  lwip_setsockopt(telnet_listen_fd_, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
-  if (lwip_bind(telnet_listen_fd_, (struct sockaddr *) &server_addr, sizeof(server_addr)) < 0) {
-    ESP_LOGE(TAG, "Telnet: bind(%u) failed", (unsigned) telnet_port_);
-    lwip_close(telnet_listen_fd_);
-    telnet_listen_fd_ = -1;
-    return;
-  }
-  if (lwip_listen(telnet_listen_fd_, 1) < 0) {
-    ESP_LOGE(TAG, "Telnet: listen() failed");
-    lwip_close(telnet_listen_fd_);
-    telnet_listen_fd_ = -1;
-    return;
-  }
-
-  while (true) {
-    struct sockaddr_in client_addr = {};
-    socklen_t addrlen = sizeof(client_addr);
-    int new_fd = lwip_accept(telnet_listen_fd_, (struct sockaddr *) &client_addr, &addrlen);
-    if (new_fd < 0) {
-      vTaskDelay(pdMS_TO_TICKS(100));
-      continue;
-    }
-    // Only one client at a time — kick any existing client.
-    xSemaphoreTake(telnet_cmd_mutex_, portMAX_DELAY);
-    if (telnet_client_fd_ >= 0) {
-      const char *bye = "NOTICE new client connected, closing\n";
-      lwip_send(telnet_client_fd_, bye, strlen(bye), MSG_DONTWAIT);
-      lwip_close(telnet_client_fd_);
-    }
-    telnet_client_fd_ = new_fd;
-    xSemaphoreGive(telnet_cmd_mutex_);
-    ESP_LOGI(TAG, "Telnet: client connected (fd=%d)", new_fd);
-    const char *banner =
-        "# FP2 telnet bridge. TX <hex>, MODE RAW|NORMAL, RESET RADAR, "
-        "REBOOT ESP, STATUS, HELP\n";
-    lwip_send(new_fd, banner, strlen(banner), 0);
-
-    // Per-client read loop — parses commands line by line.
-    std::string line_buf;
-    char recv_buf[256];
-    while (true) {
-      ssize_t n = lwip_recv(new_fd, recv_buf, sizeof(recv_buf), 0);
-      if (n <= 0) {
-        ESP_LOGI(TAG, "Telnet: client disconnected");
-        break;
-      }
-      for (ssize_t i = 0; i < n; i++) {
-        char c = recv_buf[i];
-        if (c == '\r')
-          continue;
-        if (c == '\n') {
-          if (!line_buf.empty()) {
-            // Hand the command to loop(); never touch component state here.
-            bool queued = false;
-            if (xSemaphoreTake(telnet_cmd_mutex_, pdMS_TO_TICKS(100)) == pdTRUE) {
-              if (telnet_cmd_queue_.size() < 16) {
-                telnet_cmd_queue_.push_back(line_buf);
-                queued = true;
-              }
-              xSemaphoreGive(telnet_cmd_mutex_);
-            }
-            if (!queued) {
-              const char *busy = "ERR busy, command dropped\n";
-              lwip_send(new_fd, busy, strlen(busy), 0);
-            }
-            line_buf.clear();
-          }
-        } else {
-          if (line_buf.size() < 512)
-            line_buf.push_back(c);
-        }
-      }
-    }
-    telnet_close_client_();
-  }
-}
-
-void FP2Component::telnet_close_client_() {
-  // Close under the mutex so loop()'s telnet_send_line_ never acts on an fd
-  // number that has been closed and possibly reused by another socket.
-  xSemaphoreTake(telnet_cmd_mutex_, portMAX_DELAY);
-  if (telnet_client_fd_ >= 0) {
-    lwip_close(telnet_client_fd_);
-    telnet_client_fd_ = -1;
-  }
-  xSemaphoreGive(telnet_cmd_mutex_);
-  if (telnet_raw_mode_) {
-    telnet_raw_mode_ = false;  // failsafe — never leave radio gagged
-    last_radar_frame_millis_ = millis();  // frames weren't decoded in raw mode
-  }
-}
-
-void FP2Component::telnet_send_line_(const char *line) {
-  if (telnet_client_fd_ < 0 || telnet_cmd_mutex_ == nullptr)
-    return;
-  if (xSemaphoreTake(telnet_cmd_mutex_, pdMS_TO_TICKS(5)) != pdTRUE)
-    return;  // telnet task is busy; drop this debug line rather than stall loop()
-  int fd = telnet_client_fd_;
-  if (fd >= 0) {
-    ssize_t n = lwip_send(fd, line, strlen(line), MSG_DONTWAIT);
-    if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
-      // Client likely dropped. Only the telnet task closes the fd; shutting
-      // it down here wakes that task's recv() so it can clean up.
-      lwip_shutdown(fd, SHUT_RDWR);
-    }
-  }
-  xSemaphoreGive(telnet_cmd_mutex_);
-}
-
-static int hex_nibble_(char c) {
-  if (c >= '0' && c <= '9')
-    return c - '0';
-  if (c >= 'a' && c <= 'f')
-    return 10 + c - 'a';
-  if (c >= 'A' && c <= 'F')
-    return 10 + c - 'A';
-  return -1;
-}
-
-void FP2Component::telnet_handle_command_(const std::string &line) {
-  // Uppercase the first word for matching
-  size_t space = line.find(' ');
-  std::string cmd = line.substr(0, space);
-  std::string rest = space == std::string::npos ? "" : line.substr(space + 1);
-  for (auto &c : cmd)
-    c = (c >= 'a' && c <= 'z') ? (c - 'a' + 'A') : c;
-
-  // Nothing but STATUS/HELP while a radar firmware update owns the UART.
-  if (radar_update_busy_() && cmd != "STATUS" && cmd != "HELP" && cmd != "?") {
-    telnet_send_line_("ERR radar firmware staging/OTA in progress\n");
-    return;
-  }
-
-  if (cmd == "TX") {
-    // Parse hex pairs (ignore whitespace)
-    std::vector<uint8_t> bytes;
-    int hi = -1;
-    for (char c : rest) {
-      if (c == ' ' || c == '\t')
-        continue;
-      int n = hex_nibble_(c);
-      if (n < 0) {
-        telnet_send_line_("ERR bad hex digit\n");
-        return;
-      }
-      if (hi < 0) {
-        hi = n;
-      } else {
-        bytes.push_back((uint8_t)((hi << 4) | n));
-        hi = -1;
-      }
-    }
-    if (hi >= 0) {
-      telnet_send_line_("ERR odd hex digit count\n");
-      return;
-    }
-    if (bytes.empty()) {
-      telnet_send_line_("ERR TX needs hex bytes\n");
-      return;
-    }
-    write_array(bytes.data(), bytes.size());
-    flush();
-    char reply[64];
-    snprintf(reply, sizeof(reply), "OK TX %u bytes\n", (unsigned) bytes.size());
-    telnet_send_line_(reply);
-    return;
-  }
-  if (cmd == "MODE") {
-    // MODE RAW / MODE NORMAL
-    std::string arg = rest;
-    for (auto &c : arg)
-      c = (c >= 'a' && c <= 'z') ? (c - 'a' + 'A') : c;
-    if (arg == "RAW") {
-      telnet_raw_mode_ = true;
-      telnet_send_line_("OK MODE RAW (ESPHome UART decode suspended)\n");
-    } else if (arg == "NORMAL") {
-      telnet_raw_mode_ = false;
-      last_radar_frame_millis_ = millis();  // frames weren't decoded in raw mode
-      telnet_send_line_("OK MODE NORMAL\n");
-    } else {
-      telnet_send_line_("ERR MODE needs RAW or NORMAL\n");
-    }
-    return;
-  }
-  if (cmd == "RESET" && rest == "RADAR") {
-    trigger_reset_radar();
-    telnet_send_line_("OK RESET RADAR\n");
-    return;
-  }
-  if (cmd == "REBOOT" && rest == "ESP") {
-    telnet_send_line_("OK REBOOT ESP (goodbye)\n");
-    delay(50);
-    trigger_reboot_sensor();
-    return;
-  }
-  if (cmd == "STATUS") {
-    char reply[256];
-    snprintf(reply, sizeof(reply),
-             "STATUS mode=%s uptime_ms=%u hb=%u init=%d rdy=%d q=%d ack=%u drop=%u\n",
-             telnet_raw_mode_ ? "RAW" : "NORMAL",
-             (unsigned) millis(),
-             (unsigned) last_heartbeat_millis_,
-             (int) init_done_,
-             (int) radar_ready_,
-             (int) command_queue_.size(),
-             (unsigned) diag_acks,
-             (unsigned) diag_drops);
-    telnet_send_line_(reply);
-    return;
-  }
-  if (cmd == "HELP" || cmd == "?") {
-    telnet_send_line_(
-        "HELP\n"
-        "  TX <hex>           Write raw bytes to radar UART\n"
-        "  MODE RAW           Suspend ESPHome UART decode (client exclusive)\n"
-        "  MODE NORMAL        Resume ESPHome UART decode\n"
-        "  RESET RADAR        Pulse GPIO13, clear ESP-side init state\n"
-        "  REBOOT ESP         esp_restart() (connection drops)\n"
-        "  STATUS             Print current state\n"
-        "Stream: RX t=<ms> <hex>... | TXLOG t=<ms> <hex>...\n"
-        "OK HELP\n");
-    return;
-  }
-  telnet_send_line_("ERR unknown command — try HELP\n");
-}
-
-void FP2Component::telnet_observe_rx_(uint8_t byte) {
-  if (telnet_client_fd_ < 0)
-    return;
-  if (telnet_rx_burst_len_ == 0) {
-    telnet_rx_burst_start_ms_ = millis();
-  }
-  if (telnet_rx_burst_len_ < sizeof(telnet_rx_burst_)) {
-    telnet_rx_burst_[telnet_rx_burst_len_++] = byte;
-  }
-}
-
-void FP2Component::telnet_flush_rx_burst_() {
-  if (telnet_rx_burst_len_ == 0)
-    return;
-  if (telnet_client_fd_ < 0) {
-    telnet_rx_burst_len_ = 0;
-    return;
-  }
-  // Format: "RX t=<ms> HH HH HH ...\n" with enough buffer for the max burst
-  char out[4 + 12 + 3 * 256 + 2];
-  int pos = snprintf(out, sizeof(out), "RX t=%u", (unsigned) telnet_rx_burst_start_ms_);
-  for (size_t i = 0; i < telnet_rx_burst_len_ && pos + 4 < (int) sizeof(out); i++) {
-    pos += snprintf(out + pos, sizeof(out) - pos, " %02X", telnet_rx_burst_[i]);
-  }
-  pos += snprintf(out + pos, sizeof(out) - pos, "\n");
-  telnet_send_line_(out);
-  telnet_rx_burst_len_ = 0;
 }
 
 void FP2Component::ota_transfer_task_run_() {
@@ -4858,132 +4527,9 @@ void FP2Component::ota_loop_() {
   }
 }
 
-// --- Read-only unthrottled NDJSON radar telemetry TCP stream ---
+// --- Debug port: JSON lines for the targets and events channels ---
 
-bool FP2Component::radar_stream_has_clients_() const {
-  for (size_t i = 0; i < RADAR_STREAM_MAX_CLIENTS; i++) {
-    if (radar_stream_fds_[i] >= 0) return true;
-  }
-  return false;
-}
-
-void FP2Component::radar_stream_close_client_(size_t idx) {
-  if (idx < RADAR_STREAM_MAX_CLIENTS && radar_stream_fds_[idx] >= 0) {
-    lwip_close(radar_stream_fds_[idx]);
-    radar_stream_fds_[idx] = -1;
-  }
-}
-
-void FP2Component::radar_stream_poll_() {
-  if (radar_stream_port_ == 0) return;
-  const uint32_t now = millis();
-  if (radar_stream_last_poll_ms_ != 0 && (now - radar_stream_last_poll_ms_) < 50) {
-    return;
-  }
-  radar_stream_last_poll_ms_ = now == 0 ? 1 : now;
-
-  // Lazily open listen socket only after lwIP netif is initialized so we never
-  // trip lwIP's tcpip_thread mutex assertion during early boot.
-  if (radar_stream_listen_fd_ < 0) {
-    if (esp_netif_next_unsafe(nullptr) == nullptr) {
-      return;
-    }
-    if (radar_stream_netif_ready_ms_ == 0) {
-      radar_stream_netif_ready_ms_ = now == 0 ? 1 : now;
-      return;
-    }
-    if ((now - radar_stream_netif_ready_ms_) < 2000) {
-      return;
-    }
-    if (radar_stream_last_bind_ms_ != 0 && (now - radar_stream_last_bind_ms_) < 10000) {
-      return;
-    }
-    radar_stream_last_bind_ms_ = now == 0 ? 1 : now;
-
-    int fd = lwip_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (fd < 0) {
-      ESP_LOGW(TAG, "Radar stream: socket() failed (errno=%d)", errno);
-      return;
-    }
-    int yes = 1;
-    lwip_setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
-    int flags = lwip_fcntl(fd, F_GETFL, 0);
-    if (flags >= 0) {
-      lwip_fcntl(fd, F_SETFL, flags | O_NONBLOCK);
-    }
-    struct sockaddr_in addr = {};
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_ANY);
-    addr.sin_port = htons(radar_stream_port_);
-    if (lwip_bind(fd, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)) < 0 ||
-        lwip_listen(fd, RADAR_STREAM_MAX_CLIENTS) < 0) {
-      ESP_LOGW(TAG, "Radar stream: bind/listen(%u) failed (errno=%d)",
-               (unsigned) radar_stream_port_, errno);
-      lwip_close(fd);
-      return;
-    }
-    radar_stream_listen_fd_ = fd;
-    ESP_LOGI(TAG, "Radar stream: listening on TCP port %u (max %u clients, read-only NDJSON)",
-             (unsigned) radar_stream_port_, (unsigned) RADAR_STREAM_MAX_CLIENTS);
-  }
-
-  // Reap closed clients and drain/discard any inbound bytes (strictly read-only).
-  char discard[32];
-  for (size_t i = 0; i < RADAR_STREAM_MAX_CLIENTS; i++) {
-    int cfd = radar_stream_fds_[i];
-    if (cfd < 0) continue;
-    ssize_t r = lwip_recv(cfd, discard, sizeof(discard), MSG_DONTWAIT);
-    if (r == 0 || (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
-      ESP_LOGD(TAG, "Radar stream: client %u disconnected", (unsigned) i);
-      radar_stream_close_client_(i);
-    }
-  }
-
-  // Non-blocking accept.
-  while (true) {
-    struct sockaddr_in caddr = {};
-    socklen_t clen = sizeof(caddr);
-    int cfd = lwip_accept(radar_stream_listen_fd_, reinterpret_cast<struct sockaddr *>(&caddr), &clen);
-    if (cfd < 0) break;
-
-    int flags = lwip_fcntl(cfd, F_GETFL, 0);
-    if (flags >= 0) {
-      lwip_fcntl(cfd, F_SETFL, flags | O_NONBLOCK);
-    }
-    int nodelay = 1;
-    lwip_setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
-
-    bool placed = false;
-    for (size_t i = 0; i < RADAR_STREAM_MAX_CLIENTS; i++) {
-      if (radar_stream_fds_[i] < 0) {
-        radar_stream_fds_[i] = cfd;
-        placed = true;
-        ESP_LOGI(TAG, "Radar stream: client %u connected", (unsigned) i);
-        break;
-      }
-    }
-    if (!placed) {
-      lwip_close(cfd);
-    }
-  }
-}
-
-void FP2Component::radar_stream_broadcast_(const char *data, size_t len) {
-  if (len == 0) return;
-  for (size_t i = 0; i < RADAR_STREAM_MAX_CLIENTS; i++) {
-    int cfd = radar_stream_fds_[i];
-    if (cfd < 0) continue;
-    ssize_t sent = lwip_send(cfd, data, len, MSG_DONTWAIT);
-    if (sent != static_cast<ssize_t>(len)) {
-      // Backpressure or write error: drop client immediately so loop() never stalls.
-      ESP_LOGD(TAG, "Radar stream: dropping slow/closed client %u (sent=%d errno=%d)",
-               (unsigned) i, (int) sent, errno);
-      radar_stream_close_client_(i);
-    }
-  }
-}
-
-void FP2Component::radar_stream_emit_targets_(const std::vector<uint8_t> &payload) {
+void FP2Component::debug_emit_targets_(const std::vector<uint8_t> &payload) {
   if (payload.size() < 6) return;
   char buf[1024];
   size_t pos = 0;
@@ -5014,7 +4560,7 @@ void FP2Component::radar_stream_emit_targets_(const std::vector<uint8_t> &payloa
                       "{\"t\":%" PRIu32 ",\"type\":\"targets\",\"mode\":\"sleep\",\"targets\":[]}\n",
                       millis()));
     }
-    radar_stream_broadcast_(buf, pos);
+    debug_emit_(DEBUG_CH_TARGETS, buf, pos);
     return;
   }
 
@@ -5042,11 +4588,11 @@ void FP2Component::radar_stream_emit_targets_(const std::vector<uint8_t> &payloa
   }
   if (sizeof(buf) - pos >= 4) {
     append(snprintf(buf + pos, sizeof(buf) - pos, "]}\n"));
-    radar_stream_broadcast_(buf, pos);
+    debug_emit_(DEBUG_CH_TARGETS, buf, pos);
   }
 }
 
-void FP2Component::radar_stream_emit_debug_(const std::string &msg) {
+void FP2Component::debug_emit_debug_(const std::string &msg) {
   char buf[384];
   int n = snprintf(buf, sizeof(buf), "{\"t\":%" PRIu32 ",\"type\":\"debug\",\"msg\":\"", millis());
   if (n <= 0) return;
@@ -5076,9 +4622,187 @@ void FP2Component::radar_stream_emit_debug_(const std::string &msg) {
     buf[pos++] = '"';
     buf[pos++] = '}';
     buf[pos++] = '\n';
-    radar_stream_broadcast_(buf, pos);
+    debug_emit_(DEBUG_CH_EVENTS, buf, pos);
   }
 }
+
+void FP2DebugPortSwitch::write_state(bool state) {
+#ifdef USE_FP2_DEBUG_PORT
+  if (this->parent_ != nullptr)
+    this->parent_->set_debug_port_enabled(state);
+#endif
+  this->publish_state(state);
+}
+
+#ifdef USE_FP2_DEBUG_PORT
+// --- Debug port glue: commands, raw channel, accelerometer channel ---
+
+void FP2Component::set_debug_port(uint16_t port, bool commands, std::array<uint8_t, 32> psk) {
+  debug_server_.configure(port, psk, commands);
+}
+
+void FP2Component::set_debug_port_enabled(bool enabled) {
+  debug_server_.set_enabled(enabled);
+  if (!enabled && debug_raw_mode_) {
+    debug_raw_mode_ = false;
+    last_radar_frame_millis_ = millis();
+  }
+}
+
+void FP2Component::debug_loop_() {
+  debug_server_.loop();
+  if (fp2_accel_ == nullptr)
+    return;
+  const bool want_accel = debug_server_.wants(DEBUG_CH_ACCEL);
+  fp2_accel_->set_fast_sampling(want_accel);
+  if (!want_accel)
+    return;
+  aqara_fp2_accel::AccelSample samples[16];
+  for (int round = 0; round < 8; round++) {
+    size_t n = fp2_accel_->drain_samples(samples, 16);
+    for (size_t i = 0; i < n; i++) {
+      char line[80];
+      int len = snprintf(line, sizeof(line), "{\"t\":%" PRIu32 ",\"type\":\"accel\",\"x\":%d,\"y\":%d,\"z\":%d}\n",
+                         samples[i].t_ms, (int) samples[i].x, (int) samples[i].y, (int) samples[i].z);
+      if (len > 0)
+        debug_server_.emit(DEBUG_CH_ACCEL, line, std::min<size_t>(static_cast<size_t>(len), sizeof(line) - 1));
+    }
+    if (n < 16)
+      break;
+  }
+}
+
+void FP2Component::debug_observe_rx_(uint8_t byte) {
+  if (!debug_server_.wants(DEBUG_CH_RAW))
+    return;
+  if (debug_rx_burst_len_ == 0)
+    debug_rx_burst_start_ms_ = millis();
+  if (debug_rx_burst_len_ < sizeof(debug_rx_burst_))
+    debug_rx_burst_[debug_rx_burst_len_++] = byte;
+}
+
+static void append_hex_(char *out, size_t cap, size_t &pos, const uint8_t *data, size_t len) {
+  static const char HEX[] = "0123456789ABCDEF";
+  for (size_t i = 0; i < len && pos + 3 < cap; i++) {
+    out[pos++] = HEX[data[i] >> 4];
+    out[pos++] = HEX[data[i] & 0x0f];
+  }
+}
+
+void FP2Component::debug_flush_rx_burst_() {
+  if (debug_rx_burst_len_ == 0)
+    return;
+  char out[48 + 2 * sizeof(debug_rx_burst_)];
+  int n = snprintf(out, sizeof(out), "{\"t\":%" PRIu32 ",\"type\":\"rx\",\"hex\":\"", debug_rx_burst_start_ms_);
+  size_t pos = n > 0 ? static_cast<size_t>(n) : 0;
+  append_hex_(out, sizeof(out), pos, debug_rx_burst_, debug_rx_burst_len_);
+  if (pos + 3 < sizeof(out)) {
+    out[pos++] = '"';
+    out[pos++] = '}';
+    out[pos++] = '\n';
+    debug_server_.emit(DEBUG_CH_RAW, out, pos);
+  }
+  debug_rx_burst_len_ = 0;
+}
+
+void FP2Component::debug_emit_tx_(const std::vector<uint8_t> &frame) {
+  if (!debug_server_.wants(DEBUG_CH_RAW))
+    return;
+  char out[48 + 2 * 256];
+  int n = snprintf(out, sizeof(out), "{\"t\":%" PRIu32 ",\"type\":\"tx\",\"hex\":\"", millis());
+  size_t pos = n > 0 ? static_cast<size_t>(n) : 0;
+  append_hex_(out, sizeof(out), pos, frame.data(), std::min<size_t>(frame.size(), 256));
+  if (pos + 3 < sizeof(out)) {
+    out[pos++] = '"';
+    out[pos++] = '}';
+    out[pos++] = '\n';
+    debug_server_.emit(DEBUG_CH_RAW, out, pos);
+  }
+}
+
+static int hex_nibble_(char c) {
+  if (c >= '0' && c <= '9')
+    return c - '0';
+  if (c >= 'a' && c <= 'f')
+    return 10 + c - 'a';
+  if (c >= 'A' && c <= 'F')
+    return 10 + c - 'A';
+  return -1;
+}
+
+// Runs on the main loop. `cmd` is upper-cased. Only STATUS reaches here
+// unless debug_port has commands: true.
+std::string FP2Component::debug_command_(const std::string &cmd, const std::string &args_in) {
+  std::string args = args_in;
+  for (auto &c : args)
+    c = (c >= 'a' && c <= 'z') ? static_cast<char>(c - 'a' + 'A') : c;
+
+  if (cmd == "STATUS") {
+    char reply[256];
+    snprintf(reply, sizeof(reply),
+             "{\"type\":\"status\",\"mode\":\"%s\",\"uptime_ms\":%" PRIu32 ",\"heartbeat_ms\":%" PRIu32
+             ",\"init\":%s,\"ready\":%s,\"queue\":%u,\"acks\":%" PRIu32 ",\"drops\":%" PRIu32 ",\"clients\":%u}\n",
+             debug_raw_mode_ ? "RAW" : "NORMAL", millis(), last_heartbeat_millis_, init_done_ ? "true" : "false",
+             radar_ready_ ? "true" : "false", (unsigned) command_queue_.size(), (uint32_t) diag_acks,
+             (uint32_t) diag_drops, (unsigned) debug_server_.client_count());
+    return reply;
+  }
+  // Nothing else while a radar firmware update owns the UART.
+  if (radar_update_busy_())
+    return "{\"type\":\"error\",\"msg\":\"radar firmware staging or OTA in progress\"}\n";
+
+  if (cmd == "TX") {
+    std::vector<uint8_t> bytes;
+    int hi = -1;
+    for (char c : args_in) {
+      if (c == ' ' || c == '\t')
+        continue;
+      int n = hex_nibble_(c);
+      if (n < 0)
+        return "{\"type\":\"error\",\"msg\":\"TX: bad hex digit\"}\n";
+      if (hi < 0) {
+        hi = n;
+      } else {
+        bytes.push_back(static_cast<uint8_t>((hi << 4) | n));
+        hi = -1;
+      }
+    }
+    if (hi >= 0)
+      return "{\"type\":\"error\",\"msg\":\"TX: odd number of hex digits\"}\n";
+    if (bytes.empty())
+      return "{\"type\":\"error\",\"msg\":\"TX needs hex bytes\"}\n";
+    write_array(bytes.data(), bytes.size());
+    flush();
+    char reply[64];
+    snprintf(reply, sizeof(reply), "{\"type\":\"ok\",\"cmd\":\"TX\",\"bytes\":%u}\n", (unsigned) bytes.size());
+    return reply;
+  }
+  if (cmd == "MODE") {
+    if (args == "RAW") {
+      debug_raw_mode_ = true;
+      ESP_LOGW(TAG, "Debug port: raw mode on, the component stops decoding the radar UART");
+      return "{\"type\":\"ok\",\"cmd\":\"MODE\",\"mode\":\"RAW\"}\n";
+    }
+    if (args == "NORMAL") {
+      debug_raw_mode_ = false;
+      last_radar_frame_millis_ = millis();  // frames weren't decoded in raw mode
+      return "{\"type\":\"ok\",\"cmd\":\"MODE\",\"mode\":\"NORMAL\"}\n";
+    }
+    return "{\"type\":\"error\",\"msg\":\"MODE needs RAW or NORMAL\"}\n";
+  }
+  if (cmd == "RESET" && args == "RADAR") {
+    trigger_reset_radar();
+    return "{\"type\":\"ok\",\"cmd\":\"RESET RADAR\"}\n";
+  }
+  if (cmd == "REBOOT" && args == "ESP") {
+    // Reboot after the reply has gone out.
+    this->set_timeout("fp2_debug_reboot", 300, [this]() { this->trigger_reboot_sensor(); });
+    return "{\"type\":\"ok\",\"cmd\":\"REBOOT ESP\"}\n";
+  }
+  return "{\"type\":\"error\",\"msg\":\"unknown command; try HELP\"}\n";
+}
+#endif  // USE_FP2_DEBUG_PORT
+
 
 } // namespace aqara_fp2
 } // namespace esphome

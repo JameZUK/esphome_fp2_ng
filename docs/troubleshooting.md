@@ -104,7 +104,7 @@ component resets it (`No response`). After three resets it reports `Lost` and
 retries every 10 minutes.
 - Without `radar_reset_pin: GPIO13` it can't reset the radar and only reports
   `Lost`. Add the pin.
-- The watchdog pauses while the telnet bridge is in raw mode.
+- The watchdog pauses while a debug-port client has raw mode on.
 - If it stays `Lost`, power-cycle the sensor. Only if that fails, see
   [radar-ota.md](radar-ota.md).
 

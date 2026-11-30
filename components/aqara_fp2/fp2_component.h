@@ -14,6 +14,7 @@
 #include "esphome/core/preferences.h"
 
 #include "../aqara_fp2_accel/aqara_fp2_accel.h"
+#include "debug_server.h"
 
 #ifdef USE_FP2_RADAR_UPDATE
 #include "esphome/components/update/update_entity.h"
@@ -309,6 +310,17 @@ protected:
   FP2Component *parent_{nullptr};
 };
 
+// Turns the encrypted debug port on and off. Off at every boot by default
+// (restore_mode ALWAYS_OFF).
+class FP2DebugPortSwitch : public switch_::Switch {
+public:
+  void set_parent(FP2Component *parent) { parent_ = parent; }
+
+protected:
+  void write_state(bool state) override;
+  FP2Component *parent_{nullptr};
+};
+
 class FP2OperatingModeSelect : public select::Select {
 public:
   void set_parent(FP2Component *parent) { parent_ = parent; }
@@ -557,8 +569,12 @@ public:
     reboot_sensor_button_ = btn;
     btn->set_parent(this);
   }
-  void set_telnet_port(uint16_t port) { telnet_port_ = port; }
-  void set_radar_stream_port(uint16_t port) { radar_stream_port_ = port; }
+#ifdef USE_FP2_DEBUG_PORT
+  // Encrypted debug port (debug_server.h). Off until its switch turns it on.
+  void set_debug_port(uint16_t port, bool commands, std::array<uint8_t, 32> psk);
+  void set_debug_port_switch(FP2DebugPortSwitch *sw) { debug_port_switch_ = sw; }
+  void set_debug_port_enabled(bool enabled);
+#endif
 
   void trigger_edge_calibration();
   void trigger_interference_calibration();
@@ -862,46 +878,41 @@ protected:
   FP2ResetRadarButton *reset_radar_button_{nullptr};
   FP2RebootSensorButton *reboot_sensor_button_{nullptr};
 
-  // Telnet server state — TCP bridge for direct radar interaction.
-  // See start_telnet_() / telnet_task_entry_() in the .cpp for details.
-  uint16_t telnet_port_{0};  // 0 = bridge disabled (default)
-  // Command lines received by the telnet task are handed to loop() through
-  // this queue, so every command runs on the main thread.
-  SemaphoreHandle_t telnet_cmd_mutex_{nullptr};
-  std::deque<std::string> telnet_cmd_queue_;
-  void telnet_drain_commands_();
-  int telnet_listen_fd_{-1};
-  int telnet_client_fd_{-1};
-  volatile bool telnet_raw_mode_{false};
-  uint8_t telnet_rx_burst_[256];
-  size_t telnet_rx_burst_len_{0};
-  uint32_t telnet_rx_burst_start_ms_{0};
-  void start_telnet_();
-  static void telnet_task_entry_(void *arg);
-  void telnet_task_run_();
-  void telnet_send_line_(const char *line);
-  void telnet_send_line_(const std::string &line) { telnet_send_line_(line.c_str()); }
-  void telnet_handle_command_(const std::string &line);
-  void telnet_observe_rx_(uint8_t byte);
-  void telnet_flush_rx_burst_();
-  bool telnet_is_raw_mode_() const { return telnet_raw_mode_; }
-  void telnet_close_client_();
-
-  // Read-only unthrottled NDJSON radar telemetry TCP server (polled in loop(),
-  // zero-cost when 0 clients connected, never blocks loop() or pauses watchdog).
-  static constexpr size_t RADAR_STREAM_MAX_CLIENTS = 2;
-  uint16_t radar_stream_port_{0};
-  int radar_stream_listen_fd_{-1};
-  int radar_stream_fds_[RADAR_STREAM_MAX_CLIENTS]{-1, -1};
-  uint32_t radar_stream_netif_ready_ms_{0};
-  uint32_t radar_stream_last_bind_ms_{0};
-  uint32_t radar_stream_last_poll_ms_{0};
-  void radar_stream_poll_();
-  bool radar_stream_has_clients_() const;
-  void radar_stream_broadcast_(const char *data, size_t len);
-  void radar_stream_close_client_(size_t idx);
-  void radar_stream_emit_targets_(const std::vector<uint8_t> &payload);
-  void radar_stream_emit_debug_(const std::string &msg);
+  // Debug port (debug_server.h): raw mode lets a client own the radar UART.
+  // debug_wants_() and debug_emit_() are no-ops without the debug port, so
+  // the emit points need no #ifdefs.
+  volatile bool debug_raw_mode_{false};
+  bool debug_wants_(uint8_t channel) const {
+#ifdef USE_FP2_DEBUG_PORT
+    return debug_server_.wants(channel);
+#else
+    (void) channel;
+    return false;
+#endif
+  }
+  void debug_emit_(uint8_t channel, const char *line, size_t len) {
+#ifdef USE_FP2_DEBUG_PORT
+    debug_server_.emit(channel, line, len);
+#else
+    (void) channel;
+    (void) line;
+    (void) len;
+#endif
+  }
+  void debug_emit_targets_(const std::vector<uint8_t> &payload);
+  void debug_emit_debug_(const std::string &msg);
+#ifdef USE_FP2_DEBUG_PORT
+  DebugServer debug_server_;
+  FP2DebugPortSwitch *debug_port_switch_{nullptr};
+  uint8_t debug_rx_burst_[256];
+  size_t debug_rx_burst_len_{0};
+  uint32_t debug_rx_burst_start_ms_{0};
+  void debug_loop_();
+  std::string debug_command_(const std::string &cmd, const std::string &args);
+  void debug_observe_rx_(uint8_t byte);
+  void debug_flush_rx_burst_();
+  void debug_emit_tx_(const std::vector<uint8_t> &frame);
+#endif
   bool location_reporting_active_{false};
   uint32_t target_tracking_interval_ms_{500};
   uint32_t last_target_publish_millis_{0};

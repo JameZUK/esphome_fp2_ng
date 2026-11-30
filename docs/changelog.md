@@ -30,11 +30,13 @@ Compared with upstream it:
 
 ## Unreleased
 
-New opt-in radar and accelerometer entities, two opt-in TCP streams, full
-20 × 16 grids and a light sensor that ignores the LEDs, from
+New opt-in radar and accelerometer entities, full 20 × 16 grids and a light
+sensor that ignores the LEDs, from
 [#23](https://github.com/JameZUK/esphome_fp2_ng/pull/23)–[#27](https://github.com/JameZUK/esphome_fp2_ng/pull/27)
-by Syazvinski, merged with review fixes. Existing configs and dashboards keep
-working. The one default that changed is `pause_lux_on_led`.
+by Syazvinski, merged with review fixes, and one encrypted debug port in place
+of the telnet bridge and the streams those PRs proposed. Existing configs and
+dashboards keep working, except a config with `telnet_port` ⚠. The one
+default that changed is `pause_lux_on_led`.
 
 **Added**
 
@@ -59,14 +61,20 @@ working. The one default that changed is `pause_lux_on_led`.
   `vibration_sensor`, `tilt_angle_sensor` and calibrated `accel_x` /
   `accel_y` / `accel_z` in g. The boot log prints the da218B's rate
   registers.
-- **Two read-only TCP streams, off unless a port is set:**
-  `accel_stream_port` (#24) streams raw accelerometer samples at 100 Hz while
-  a client is connected, and `radar_stream_port`
-  ([#26](https://github.com/JameZUK/esphome_fp2_ng/pull/26)) streams decoded
-  targets and radar events as NDJSON. Neither has authentication, and both
-  listen on the fallback hotspot too; the radar stream shows where people are
-  and, in Sleep Monitoring, heart rate and breathing
-  ([configuration.md](configuration.md#debugging)).
+- **Encrypted debug port** (`debug_port`;
+  [configuration.md](configuration.md#debug-port)). One TCP port for live
+  targets and events (the NDJSON stream from
+  [#26](https://github.com/JameZUK/esphome_fp2_ng/pull/26)), raw radar
+  traffic (the old telnet bridge) and raw 100 Hz accelerometer samples (the
+  stream from #24), each a channel a client subscribes to.
+  - It uses the native API's Noise handshake and, by default, its encryption
+    key, so only a client with the key connects and everything is encrypted.
+  - It isn't built without a `debug_port:` block, and its **Debug Port**
+    switch keeps it off until you turn it on, after every boot.
+  - It is read-only unless `commands: true` allows `TX`, `MODE RAW`,
+    `RESET RADAR` and `REBOOT ESP`.
+  - `scripts/fp2_debug.py` is the client. Its `--bridge` mode lets tools
+    written for the telnet bridge keep working.
 - **20 × 16 grids** ([#27](https://github.com/JameZUK/esphome_fp2_ng/pull/27);
   [configuration.md](configuration.md#mounting)): YAML grids can be 14 × 14
   or the radar's full 20 × 16, which reaches the outer columns and 7–10 m on a
@@ -82,8 +90,11 @@ working. The one default that changed is `pause_lux_on_led`.
   lit and for 1.8 s after, so the value holds instead of jumping. It no
   longer publishes 0 lx at boot before the first reading. Set
   `pause_lux_on_led: false` for the old behaviour.
-- `telnet_port` reserves its sockets with ESPHome (#26), so it can't run the
-  device out of them.
+- ⚠ **`telnet_port` is gone; use `debug_port`.** The telnet bridge had no
+  authentication. A config that still sets it fails to validate with a pointer
+  to the debug port. For scripts that spoke telnet,
+  `scripts/fp2_debug.py --bridge 127.0.0.1:6666` serves the same text lines
+  locally and talks to the device encrypted.
 
 **Fixed**
 

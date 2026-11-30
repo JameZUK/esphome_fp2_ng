@@ -1,3 +1,4 @@
+import binascii
 import json
 
 import esphome.codegen as cg
@@ -18,6 +19,7 @@ from esphome.const import (
     CONF_ICON,
     CONF_ID,
     CONF_NAME,
+    CONF_PORT,
     CONF_SECOND,
     CONF_MOTION,
     DEVICE_CLASS_TEMPERATURE,
@@ -30,6 +32,7 @@ from esphome.const import (
     ICON_THERMOMETER,
     ICON_MOTION_SENSOR,
 )
+import esphome.final_validate as fv
 from esphome.core import CORE
 from esphome.util import Registry
 
@@ -44,6 +47,7 @@ aqara_fp2_ns = cg.esphome_ns.namespace("aqara_fp2")
 FP2Component = aqara_fp2_ns.class_("FP2Component", cg.Component, uart.UARTDevice)
 FP2LocationSwitch = aqara_fp2_ns.class_("FP2LocationSwitch", switch.Switch)
 FP2PetFilterSwitch = aqara_fp2_ns.class_("FP2PetFilterSwitch", switch.Switch)
+FP2DebugPortSwitch = aqara_fp2_ns.class_("FP2DebugPortSwitch", switch.Switch)
 FP2RadarUpdate = aqara_fp2_ns.class_("FP2RadarUpdate", update.UpdateEntity)
 FP2OperatingModeSelect = aqara_fp2_ns.class_("FP2OperatingModeSelect", select.Select)
 FP2CalibrateEdgeButton = aqara_fp2_ns.class_("FP2CalibrateEdgeButton", button.Button)
@@ -145,6 +149,11 @@ CONF_SLEEP_EVENT = "sleep_event"
 CONF_DEBUG_LOG = "debug_log"
 CONF_PET_FILTER_SWITCH = "pet_filter_switch"
 CONF_RADAR_STREAM_PORT = "radar_stream_port"
+CONF_DEBUG_PORT = "debug_port"
+CONF_DEBUG_COMMANDS = "commands"
+CONF_DEBUG_KEY = "key"
+CONF_DEBUG_SWITCH = "switch"
+DEBUG_PORT_DEFAULT = 6060
 
 MOUNTING_POSITIONS = {
     "wall": 0x01,
@@ -310,28 +319,62 @@ ZONE_SCHEMA = (
 )
 
 def _consume_fp2_sockets(config):
-    if esphome_socket is not None and hasattr(esphome_socket, "consume_sockets"):
-        if config.get(CONF_RADAR_STREAM_PORT):
-            if hasattr(esphome_socket, "SocketType"):
-                esphome_socket.consume_sockets(
-                    1, "aqara_fp2_stream", esphome_socket.SocketType.TCP_LISTEN
-                )(config)
-                esphome_socket.consume_sockets(
-                    2, "aqara_fp2_stream", esphome_socket.SocketType.TCP
-                )(config)
-            else:
-                esphome_socket.consume_sockets(3, "aqara_fp2_stream")(config)
-        if config.get(CONF_TELNET_PORT):
-            if hasattr(esphome_socket, "SocketType"):
-                esphome_socket.consume_sockets(
-                    1, "aqara_fp2_telnet", esphome_socket.SocketType.TCP_LISTEN
-                )(config)
-                esphome_socket.consume_sockets(
-                    1, "aqara_fp2_telnet", esphome_socket.SocketType.TCP
-                )(config)
-            else:
-                esphome_socket.consume_sockets(2, "aqara_fp2_telnet")(config)
+    # The debug port: one listener and up to two clients.
+    if (
+        config.get(CONF_DEBUG_PORT)
+        and esphome_socket is not None
+        and hasattr(esphome_socket, "consume_sockets")
+    ):
+        if hasattr(esphome_socket, "SocketType"):
+            esphome_socket.consume_sockets(
+                1, "aqara_fp2_debug", esphome_socket.SocketType.TCP_LISTEN
+            )(config)
+            esphome_socket.consume_sockets(
+                2, "aqara_fp2_debug", esphome_socket.SocketType.TCP
+            )(config)
+        else:
+            esphome_socket.consume_sockets(3, "aqara_fp2_debug")(config)
     return config
+
+
+def _debug_key(value):
+    """A base64 32-byte key, as api: encryption: key: takes."""
+    value = cv.string_strict(value)
+    try:
+        decoded = binascii.a2b_base64(value)
+    except (ValueError, binascii.Error) as err:
+        raise cv.Invalid("debug_port key must be base64") from err
+    if len(decoded) != 32:
+        raise cv.Invalid("debug_port key must be 32 bytes, base64-encoded (like api: encryption: key:)")
+    if not any(decoded):
+        raise cv.Invalid("debug_port key must not be all zeros")
+    return value
+
+
+# cv.sensitive (hides the value in config dumps) is newer than ESPHome 2025.12.
+_sensitive = getattr(cv, "sensitive", lambda validator: validator)
+
+DEBUG_PORT_SCHEMA = cv.Schema(
+    {
+        cv.Optional(CONF_PORT, default=DEBUG_PORT_DEFAULT): cv.port,
+        # TX, MODE RAW|NORMAL, RESET RADAR, REBOOT ESP. Off: read-only.
+        cv.Optional(CONF_DEBUG_COMMANDS, default=False): cv.boolean,
+        # Pre-shared key; defaults to api: encryption: key:.
+        cv.Optional(CONF_DEBUG_KEY): _sensitive(_debug_key),
+        cv.Optional(CONF_DEBUG_SWITCH, default={CONF_NAME: "Debug Port"}): switch.switch_schema(
+            FP2DebugPortSwitch,
+            icon="mdi:console-network",
+            entity_category=ENTITY_CATEGORY_CONFIG,
+            default_restore_mode="ALWAYS_OFF",
+        ),
+    }
+)
+
+_REPLACED_BY_DEBUG_PORT = (
+    "{} was replaced by debug_port, which is encrypted and authenticated with the "
+    "API encryption key and off until its switch is turned on. See "
+    "docs/configuration.md#debugging"
+)
 
 
 CONFIG_SCHEMA = cv.All(
@@ -463,11 +506,13 @@ CONFIG_SCHEMA = cv.All(
                 icon="mdi:restart-alert",
                 entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
             ),
-            # Debug-only raw UART bridge. Off unless a port is given: it has no
-            # authentication and lets anyone on the network inject radar frames.
-            cv.Optional(CONF_TELNET_PORT): cv.port,
-            # Read-only unthrottled NDJSON radar telemetry stream (0 = disabled).
-            cv.Optional(CONF_RADAR_STREAM_PORT, default=0): cv.Any(0, cv.port),
+            # Encrypted debug port (docs/configuration.md#debugging). Absent:
+            # not built. Present: off until its switch is turned on.
+            cv.Optional(CONF_DEBUG_PORT): DEBUG_PORT_SCHEMA,
+            cv.Optional(CONF_TELNET_PORT): cv.invalid(_REPLACED_BY_DEBUG_PORT.format("telnet_port")),
+            cv.Optional(CONF_RADAR_STREAM_PORT): cv.invalid(
+                _REPLACED_BY_DEBUG_PORT.format("radar_stream_port")
+            ),
 
             cv.Optional("edge_label_grid_sensor"): text_sensor_.text_sensor_schema(entity_category=ENTITY_CATEGORY_DIAGNOSTIC),
             cv.Optional("entry_exit_grid_sensor"): text_sensor_.text_sensor_schema(entity_category=ENTITY_CATEGORY_DIAGNOSTIC),
@@ -650,6 +695,37 @@ ZONE_SENSOR_MAP = {
     "zone_map_sensor": (text_sensor_.new_text_sensor, "set_map_sensor"),
 }
 
+def _api_encryption_key(fv_config=None):
+    """The static api: encryption: key:, or None."""
+    full = fv_config if fv_config is not None else CORE.config
+    api = (full or {}).get("api") or {}
+    return (api.get("encryption") or {}).get("key") or None
+
+
+def _final_validate(config):
+    dp = config.get(CONF_DEBUG_PORT)
+    if not dp:
+        return config
+    full = fv.full_config.get()
+    api = full.get("api")
+    # The Noise library is linked by the API's encryption, so it must be on.
+    if not api or not api.get("encryption"):
+        raise cv.Invalid(
+            "debug_port needs the native API with encryption (api: encryption: key:): "
+            "the port uses the same Noise encryption, and by default the same key",
+            path=[CONF_DEBUG_PORT],
+        )
+    if CONF_DEBUG_KEY not in dp and not _api_encryption_key(full):
+        raise cv.Invalid(
+            "debug_port has no key: set api: encryption: key:, or give debug_port its own key:",
+            path=[CONF_DEBUG_PORT],
+        )
+    return config
+
+
+FINAL_VALIDATE_SCHEMA = _final_validate
+
+
 async def to_code(config):
     # All user grids (zones, edge, exit, interference, fall blind zone) share
     # one coordinate system; place them on the radar grid for this mount.
@@ -691,10 +767,15 @@ async def to_code(config):
     cg.add(var.set_disable_extended_reports(config[CONF_DISABLE_EXTENDED_REPORTS]))
     if CONF_FALL_DETECTION_SENSITIVITY in config:
         cg.add(var.set_fall_detection_sensitivity(config[CONF_FALL_DETECTION_SENSITIVITY]))
-    if CONF_TELNET_PORT in config:
-        cg.add(var.set_telnet_port(config[CONF_TELNET_PORT]))
-    if config[CONF_RADAR_STREAM_PORT]:
-        cg.add(var.set_radar_stream_port(config[CONF_RADAR_STREAM_PORT]))
+    if CONF_DEBUG_PORT in config:
+        dp = config[CONF_DEBUG_PORT]
+        key = dp.get(CONF_DEBUG_KEY) or _api_encryption_key(fv_config=None)
+        psk = list(binascii.a2b_base64(key))
+        cg.add_define("USE_FP2_DEBUG_PORT")
+        cg.add(var.set_debug_port(dp[CONF_PORT], dp[CONF_DEBUG_COMMANDS], psk))
+        sw = await switch.new_switch(dp[CONF_DEBUG_SWITCH])
+        cg.add(sw.set_parent(var))
+        cg.add(var.set_debug_port_switch(sw))
 
     if CONF_RADAR_FIRMWARE_URL in config or CONF_RADAR_FIRMWARE_UPDATE in config:
         cg.add_define("USE_RADAR_FW_HTTP")
@@ -821,3 +902,5 @@ async def to_code(config):
 
     accel = await cg.get_variable(config["accel"])
     cg.add(var.set_fp2_accel(accel))
+    if CONF_DEBUG_PORT in config:
+        cg.add(accel.enable_sample_queue())  # the debug port's accel channel

@@ -71,7 +71,7 @@ truncated downloads and stale tails, and is the only whole-image integrity
 check in the chain.
 
 **Exclusion.** While staging, the probe or an OTA runs, the component refuses
-the other two buttons, **Reset Radar**, mode changes and telnet radar
+the other two buttons, **Reset Radar**, mode changes and debug-port radar
 commands. Don't start an ESPHome OTA or power off during a transfer.
 
 ## Update entity

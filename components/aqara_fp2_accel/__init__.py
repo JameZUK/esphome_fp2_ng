@@ -1,10 +1,6 @@
 import esphome.codegen as cg
 import esphome.config_validation as cv
 from esphome.components import binary_sensor, esp32, sensor
-try:
-    from esphome.components import socket as esphome_socket
-except ImportError:
-    esphome_socket = None
 from esphome.const import (
     CONF_ID,
     DEVICE_CLASS_ILLUMINANCE,
@@ -34,24 +30,6 @@ aqara_fp2_accel_ns = cg.esphome_ns.namespace("aqara_fp2_accel")
 AqaraFP2Accel = aqara_fp2_accel_ns.class_(
     "AqaraFP2Accel", cg.Component
 )
-
-
-def _consume_accel_stream_sockets(config):
-    if (
-        config.get(CONF_ACCEL_STREAM_PORT)
-        and esphome_socket is not None
-        and hasattr(esphome_socket, "consume_sockets")
-    ):
-        if hasattr(esphome_socket, "SocketType"):
-            esphome_socket.consume_sockets(
-                1, "aqara_fp2_accel", esphome_socket.SocketType.TCP_LISTEN
-            )(config)
-            esphome_socket.consume_sockets(
-                2, "aqara_fp2_accel", esphome_socket.SocketType.TCP
-            )(config)
-        else:
-            esphome_socket.consume_sockets(3, "aqara_fp2_accel")(config)
-    return config
 
 
 CONFIG_SCHEMA = cv.All(
@@ -104,12 +82,13 @@ CONFIG_SCHEMA = cv.All(
                 accuracy_decimals=3,
                 state_class=STATE_CLASS_MEASUREMENT,
             ),
-            # Optional non-blocking TCP CSV stream (ms,x,y,z) at 100 Hz when >=1 client
-            # is connected; 0 = disabled (default).
-            cv.Optional(CONF_ACCEL_STREAM_PORT, default=0): cv.Any(0, cv.port),
+            # Replaced by aqara_fp2's debug_port (accel channel).
+            cv.Optional(CONF_ACCEL_STREAM_PORT): cv.invalid(
+                "accel_stream_port was replaced by aqara_fp2's debug_port (its accel "
+                "channel), which is encrypted with the API key. See docs/configuration.md#debugging"
+            ),
         }
     ).extend(cv.COMPONENT_SCHEMA),
-    _consume_accel_stream_sockets,
 )
 
 
@@ -127,8 +106,6 @@ async def to_code(config):
     # Set update interval in milliseconds
     cg.add(var.set_update_interval(config[CONF_UPDATE_INTERVAL].total_milliseconds))
     cg.add(var.set_pause_lux_on_led(config[CONF_PAUSE_LUX_ON_LED]))
-    if config[CONF_ACCEL_STREAM_PORT]:
-        cg.add(var.set_accel_stream_port(config[CONF_ACCEL_STREAM_PORT]))
 
     if CONF_LIGHT_SENSOR in config:
         sens = await sensor.new_sensor(config[CONF_LIGHT_SENSOR])

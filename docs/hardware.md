@@ -131,9 +131,10 @@ and EN. See [install.md](install.md).
   values are in [protocol.md](protocol.md#reverse-reads). Per-unit corrections
   are in `fctry`.
 - `aqara_fp2_accel` can also publish vibration, tilt angle and calibrated
-  3-axis acceleration to Home Assistant, or stream raw 100 Hz `ms,x,y,z` CSV
-  samples over TCP when `accel_stream_port` is set
-  ([configuration.md](configuration.md#presence-people-and-tracking)).
+  3-axis acceleration to Home Assistant
+  ([configuration.md](configuration.md#presence-people-and-tracking)), and
+  raw 100 Hz samples go out on the debug port's `accel` channel
+  ([configuration.md](configuration.md#debug-port)).
 
 ## Light sensor (OPT3001)
 

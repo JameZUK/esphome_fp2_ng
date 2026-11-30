@@ -9,6 +9,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <freertos/semphr.h>
+#include <freertos/queue.h>
 #include <driver/i2c_master.h>
 #include <atomic>
 
@@ -59,6 +60,15 @@ struct AccelState {
   bool is_vibrating{false};
 };
 
+// One raw accelerometer sample (factory calibration not applied), for the
+// debug port's accel channel.
+struct AccelSample {
+  uint32_t t_ms;
+  int16_t x;
+  int16_t y;
+  int16_t z;
+};
+
 class AqaraFP2Accel : public Component {
  public:
   void setup() override;
@@ -84,13 +94,20 @@ class AqaraFP2Accel : public Component {
   void set_i2c_errors_sensor(sensor::Sensor *sensor) { i2c_errors_sensor_ = sensor; }
   void set_pause_lux_on_led(bool pause) { pause_lux_on_led_ = pause; }
 
-  // Accelerometer telemetry sensors & live TCP stream
+  // Accelerometer telemetry sensors
   void set_vibration_sensor(binary_sensor::BinarySensor *sensor) { vibration_sensor_ = sensor; }
   void set_tilt_angle_sensor(sensor::Sensor *sensor) { tilt_angle_sensor_ = sensor; }
   void set_accel_x_sensor(sensor::Sensor *sensor) { accel_x_sensor_ = sensor; }
   void set_accel_y_sensor(sensor::Sensor *sensor) { accel_y_sensor_ = sensor; }
   void set_accel_z_sensor(sensor::Sensor *sensor) { accel_z_sensor_ = sensor; }
-  void set_accel_stream_port(uint16_t port) { accel_stream_port_ = port; }
+
+  // Fast sampling for aqara_fp2's debug port (accel channel). Call
+  // enable_sample_queue() before setup(); then, from the main loop only,
+  // set_fast_sampling() switches the task to 100 Hz and drain_samples()
+  // takes the raw samples it queued.
+  void enable_sample_queue() { sample_queue_wanted_ = true; }
+  void set_fast_sampling(bool on) { fast_sampling_.store(on && sample_queue_ != nullptr); }
+  size_t drain_samples(AccelSample *out, size_t max);
 
   // Task configuration
   void set_update_interval(uint32_t interval_ms) { update_interval_ms_ = interval_ms; }
@@ -117,16 +134,9 @@ class AqaraFP2Accel : public Component {
   void process_accel_sample_(int16_t x, int16_t y, int16_t z);
   void acc_data_deal(int32_t acc_raw_x, int32_t acc_raw_y, int32_t acc_raw_z, int acc_mag_sum);
 
-  // Non-blocking high-Hz TCP CSV stream (polled inside accel_task_)
-  static constexpr size_t ACCEL_STREAM_MAX_CLIENTS = 2;
-  // Stream sample rate while a client is connected (fixed-period wake-ups).
-  static constexpr uint32_t ACCEL_STREAM_RATE_HZ = 100;
-  static constexpr uint8_t ACCEL_STREAM_BATCH_SIZE = 5;
-  void stream_poll_();
-  bool stream_has_clients_() const;
-  void stream_append_sample_(uint32_t ts_ms, int16_t x, int16_t y, int16_t z);
-  void stream_flush_batch_();
-  void stream_close_client_(size_t idx);
+  // Sample rate while fast sampling (fixed-period wake-ups).
+  static constexpr uint32_t FAST_SAMPLE_RATE_HZ = 100;
+  static constexpr size_t SAMPLE_QUEUE_LEN = 64;  // 640 ms at 100 Hz
 
   // Sample buffers
   std::array<int16_t, ACC_SAMPLE_COUNT> read_acc_x_buf_{};
@@ -206,17 +216,10 @@ class AqaraFP2Accel : public Component {
   bool tilt_valid_{false};
   uint32_t last_accel_publish_ms_{0};
 
-  // High-Hz accelerometer TCP stream state (owned exclusively by accel_task_)
-  uint16_t accel_stream_port_{0};
-  int stream_listen_fd_{-1};
-  int stream_client_fds_[ACCEL_STREAM_MAX_CLIENTS]{-1, -1};
-  uint32_t stream_netif_ready_ms_{0};
-  uint32_t stream_last_bind_ms_{0};
-  uint32_t stream_last_poll_ms_{0};
-  char stream_batch_buf_[256]{};
-  size_t stream_batch_len_{0};
-  uint8_t stream_batch_count_{0};
-  std::atomic<bool> stream_netif_seen_{false};  // set by loop(), read by accel_task_
+  // Fast sampling: raw samples handed from accel_task_ to the main loop.
+  bool sample_queue_wanted_{false};
+  QueueHandle_t sample_queue_{nullptr};
+  std::atomic<bool> fast_sampling_{false};
   uint32_t last_process_ms_{0};
   uint32_t last_opt3001_read_ms_{0};
   // 0x0F, 0x10, 0x11 as read back at init; -1 if the read failed.

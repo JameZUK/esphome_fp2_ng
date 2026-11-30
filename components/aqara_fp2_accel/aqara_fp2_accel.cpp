@@ -6,9 +6,6 @@
 #include "esphome/core/log.h"
 #include "esphome/core/hal.h"
 #include <cmath>
-#include <fcntl.h>
-#include <esp_netif.h>
-#include <lwip/sockets.h>
 #include <nvs_flash.h>
 #include <nvs.h>
 #include <soc/gpio_sig_map.h>
@@ -397,6 +394,12 @@ void AqaraFP2Accel::setup() {
     return;
   }
 
+  if (sample_queue_wanted_) {
+    sample_queue_ = xQueueCreate(SAMPLE_QUEUE_LEN, sizeof(AccelSample));
+    if (sample_queue_ == nullptr)
+      ESP_LOGW(TAG, "Fast-sampling queue not created; the debug port's accel channel stays empty");
+  }
+
   // Seed LED blanking state before the task starts so an LED lit during boot
   // is already tracked.
   if (opt3001_initialized_) {
@@ -424,13 +427,6 @@ void AqaraFP2Accel::setup() {
 }
 
 void AqaraFP2Accel::loop() {
-  // The netif list is only changed on the main loop (Wi-Fi setup), so read it
-  // here rather than from accel_task_, where esp_netif_next_unsafe() could
-  // race it.
-  if (accel_stream_port_ != 0 && !stream_netif_seen_.load() && esp_netif_next_unsafe(nullptr) != nullptr) {
-    stream_netif_seen_.store(true);
-  }
-
   // Report I2C errors at most once a minute, only when there are new ones. A
   // failed transfer that the retry recovered is a debug message; a lost read
   // (both attempts failed) is a warning.
@@ -575,156 +571,13 @@ void AqaraFP2Accel::accel_task_(void *param) {
   accel->task_loop_();
 }
 
-bool AqaraFP2Accel::stream_has_clients_() const {
-  for (size_t i = 0; i < ACCEL_STREAM_MAX_CLIENTS; i++) {
-    if (stream_client_fds_[i] >= 0) return true;
-  }
-  return false;
-}
-
-void AqaraFP2Accel::stream_close_client_(size_t idx) {
-  if (idx < ACCEL_STREAM_MAX_CLIENTS && stream_client_fds_[idx] >= 0) {
-    lwip_close(stream_client_fds_[idx]);
-    stream_client_fds_[idx] = -1;
-  }
-}
-
-void AqaraFP2Accel::stream_poll_() {
-  if (accel_stream_port_ == 0) return;
-  const uint32_t now = millis();
-  if (stream_last_poll_ms_ != 0 && (now - stream_last_poll_ms_) < 100) {
-    return;
-  }
-  stream_last_poll_ms_ = now == 0 ? 1 : now;
-
-  // Lazily open listen socket only after lwIP netif is initialized so we never
-  // trip lwIP's tcpip_thread mutex assertion during early BUS-priority boot.
-  if (stream_listen_fd_ < 0) {
-    // Set by loop() once a network interface exists; lwIP sockets assert
-    // before the TCP/IP stack is up.
-    if (!stream_netif_seen_.load()) {
-      return;
-    }
-    if (stream_netif_ready_ms_ == 0) {
-      stream_netif_ready_ms_ = now == 0 ? 1 : now;
-      return;
-    }
-    if ((now - stream_netif_ready_ms_) < 2000) {
-      return;
-    }
-    if (stream_last_bind_ms_ != 0 && (now - stream_last_bind_ms_) < 10000) {
-      return;
-    }
-    stream_last_bind_ms_ = now == 0 ? 1 : now;
-
-    int fd = lwip_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (fd < 0) {
-      ESP_LOGW(TAG, "Accel stream: socket() failed (errno=%d)", errno);
-      return;
-    }
-    int yes = 1;
-    lwip_setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
-    int flags = lwip_fcntl(fd, F_GETFL, 0);
-    if (flags >= 0) {
-      lwip_fcntl(fd, F_SETFL, flags | O_NONBLOCK);
-    }
-    struct sockaddr_in addr = {};
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_ANY);
-    addr.sin_port = htons(accel_stream_port_);
-    if (lwip_bind(fd, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)) < 0 ||
-        lwip_listen(fd, ACCEL_STREAM_MAX_CLIENTS) < 0) {
-      ESP_LOGW(TAG, "Accel stream: bind/listen(%u) failed (errno=%d)",
-               (unsigned) accel_stream_port_, errno);
-      lwip_close(fd);
-      return;
-    }
-    stream_listen_fd_ = fd;
-    ESP_LOGI(TAG, "Accel stream: listening on TCP port %u (max %u clients)",
-             (unsigned) accel_stream_port_, (unsigned) ACCEL_STREAM_MAX_CLIENTS);
-  }
-
-  const bool had_clients = stream_has_clients_();
-
-  // Reap disconnected clients and discard any inbound bytes (read-only stream).
-  char discard[32];
-  for (size_t i = 0; i < ACCEL_STREAM_MAX_CLIENTS; i++) {
-    int cfd = stream_client_fds_[i];
-    if (cfd < 0) continue;
-    ssize_t r = lwip_recv(cfd, discard, sizeof(discard), MSG_DONTWAIT);
-    if (r == 0 || (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
-      ESP_LOGD(TAG, "Accel stream: client %u disconnected", (unsigned) i);
-      stream_close_client_(i);
-    }
-  }
-
-  // Non-blocking accept of new clients.
-  while (true) {
-    struct sockaddr_in caddr = {};
-    socklen_t clen = sizeof(caddr);
-    int cfd = lwip_accept(stream_listen_fd_, reinterpret_cast<struct sockaddr *>(&caddr), &clen);
-    if (cfd < 0) break;
-
-    int flags = lwip_fcntl(cfd, F_GETFL, 0);
-    if (flags >= 0) {
-      lwip_fcntl(cfd, F_SETFL, flags | O_NONBLOCK);
-    }
-    int nodelay = 1;
-    lwip_setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
-
-    bool placed = false;
-    for (size_t i = 0; i < ACCEL_STREAM_MAX_CLIENTS; i++) {
-      if (stream_client_fds_[i] < 0) {
-        stream_client_fds_[i] = cfd;
-        placed = true;
-        ESP_LOGI(TAG, "Accel stream: client %u connected (switching to 100 Hz)", (unsigned) i);
-        break;
-      }
-    }
-    if (!placed) {
-      lwip_close(cfd);
-    }
-  }
-
-  if (had_clients && !stream_has_clients_()) {
-    stream_batch_len_ = 0;
-    stream_batch_count_ = 0;
-    ESP_LOGI(TAG, "Accel stream: all clients disconnected (returning to %" PRIu32 " ms interval)",
-             update_interval_ms_);
-  }
-}
-
-void AqaraFP2Accel::stream_append_sample_(uint32_t ts_ms, int16_t x, int16_t y, int16_t z) {
-  int rem = static_cast<int>(sizeof(stream_batch_buf_) - stream_batch_len_);
-  if (rem > 1) {
-    int n = snprintf(stream_batch_buf_ + stream_batch_len_, rem, "%" PRIu32 ",%d,%d,%d\n",
-                     ts_ms, (int) x, (int) y, (int) z);
-    if (n > 0 && n < rem) {
-      stream_batch_len_ += static_cast<size_t>(n);
-    }
-  }
-  stream_batch_count_++;
-  if (stream_batch_count_ >= ACCEL_STREAM_BATCH_SIZE) {
-    stream_flush_batch_();
-  }
-}
-
-void AqaraFP2Accel::stream_flush_batch_() {
-  if (stream_batch_len_ > 0) {
-    for (size_t i = 0; i < ACCEL_STREAM_MAX_CLIENTS; i++) {
-      int cfd = stream_client_fds_[i];
-      if (cfd < 0) continue;
-      ssize_t sent = lwip_send(cfd, stream_batch_buf_, stream_batch_len_, MSG_DONTWAIT);
-      if (sent != static_cast<ssize_t>(stream_batch_len_)) {
-        // Backpressure or error: drop client immediately, never block.
-        ESP_LOGD(TAG, "Accel stream: dropping slow/closed client %u (sent=%d errno=%d)",
-                 (unsigned) i, (int) sent, errno);
-        stream_close_client_(i);
-      }
-    }
-  }
-  stream_batch_len_ = 0;
-  stream_batch_count_ = 0;
+size_t AqaraFP2Accel::drain_samples(AccelSample *out, size_t max) {
+  if (sample_queue_ == nullptr)
+    return 0;
+  size_t n = 0;
+  while (n < max && xQueueReceive(sample_queue_, &out[n], 0) == pdTRUE)
+    n++;
+  return n;
 }
 
 void AqaraFP2Accel::task_loop_() {
@@ -733,17 +586,15 @@ void AqaraFP2Accel::task_loop_() {
   TickType_t last_wake = xTaskGetTickCount();
 
   while (task_running_) {
-    if (accel_stream_port_ != 0) {
-      stream_poll_();
-    }
-    const bool streaming = (accel_stream_port_ != 0) && stream_has_clients_();
+    const bool streaming = fast_sampling_.load();
 
     // Read accelerometer XYZ in a single I2C transaction
     int16_t x = 0, y = 0, z = 0;
     if (i2c_read_accel_xyz(&x, &y, &z)) {
       const uint32_t sample_ms = millis();
       if (streaming) {
-        stream_append_sample_(sample_ms, x, y, z);
+        AccelSample sample{sample_ms, x, y, z};
+        xQueueSend(sample_queue_, &sample, 0);  // full: the main loop is behind, drop it
       }
       // Orientation, tilt and vibration run at the update_interval cadence
       // whether or not a stream client is connected.
@@ -787,7 +638,7 @@ void AqaraFP2Accel::task_loop_() {
     // Always block at least one tick so single-core ESP32 never starves
     // Wi-Fi/lwIP/OTA or the main loop.
     if (streaming) {
-      const TickType_t period = pdMS_TO_TICKS(1000 / ACCEL_STREAM_RATE_HZ);
+      const TickType_t period = pdMS_TO_TICKS(1000 / FAST_SAMPLE_RATE_HZ);
       if (xTaskDelayUntil(&last_wake, period > 0 ? period : 1) == pdFALSE) {
         // Behind schedule: yield anyway and restart the schedule from now.
         vTaskDelay(1);
@@ -856,9 +707,9 @@ void AqaraFP2Accel::dump_config() {
       snprintf(regs[i], sizeof(regs[i]), "%02X", (unsigned) (accel_cfg_regs_[i] & 0xFF));
   }
   ESP_LOGCONFIG(TAG, "  da218B registers: 0x0F=%s 0x10=%s 0x11=%s", regs[0], regs[1], regs[2]);
-  if (accel_stream_port_ != 0)
-    ESP_LOGCONFIG(TAG, "  Accel TCP Stream Port: %u (%u Hz while connected; unauthenticated)",
-                  (unsigned) accel_stream_port_, (unsigned) ACCEL_STREAM_RATE_HZ);
+  if (sample_queue_ != nullptr)
+    ESP_LOGCONFIG(TAG, "  Fast sampling: %u Hz while a debug-port client takes the accel channel",
+                  (unsigned) FAST_SAMPLE_RATE_HZ);
 
 }
 

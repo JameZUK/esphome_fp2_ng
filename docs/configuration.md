@@ -80,8 +80,7 @@ The full block is in [install.md](install.md#5-write-a-first-config).
 | `dwell_time_enable` | bool | `false` | Turns on the dwell field of 0x0155 (also enabled automatically when `dwell_time` is configured) |
 | `disable_extended_reports` | bool | `false` | Send the report-enables 0x0157/0x0158/0x0162/0x0163 as FALSE whatever entities exist. See [Report enables](#report-enables) |
 | `debug_mode` | bool | `false` | Verbose protocol logging. See [Debugging](#debugging) |
-| `telnet_port` | port | unset (off) | Raw TCP bridge to the radar UART. See [Debugging](#debugging) |
-| `radar_stream_port` | port | `0` (off) | Read-only, unthrottled NDJSON TCP stream of decoded radar frames and events. See [Debugging](#debugging) |
+| `debug_port` | block | — (not built) | Encrypted TCP port for live data and, if allowed, raw radar access; off until its switch is turned on. See [Debug port](#debug-port) |
 | `radar_firmware_url` | URL | — | Radar OTA repair: where to download `radar_firmware.bin`. See [radar-ota.md](radar-ota.md) |
 | `fall_overtime_period` | time | — | Deprecated. No effect; a warning is logged |
 
@@ -89,10 +88,8 @@ Options marked "not sent" are written to the radar only when set; zero counts
 as unset. `aqara_fp2_accel` takes `update_interval` (default `100ms`, the
 accelerometer sample period), `pause_lux_on_led` (default `true`, pause
 OPT3001 sampling while any onboard LED on GPIO14/26/27 is lit and for 1.8 s
-afterwards), `accel_stream_port` (default `0`, off; a read-only TCP port that
-streams raw CSV `ms,x,y,z` while a client is connected), and the
-`light_sensor`, `i2c_errors`, `vibration_sensor`, `tilt_angle_sensor`,
-`accel_x`, `accel_y` and `accel_z` entities.
+afterwards), and the `light_sensor`, `i2c_errors`, `vibration_sensor`,
+`tilt_angle_sensor`, `accel_x`, `accel_y` and `accel_z` entities.
 
 ## Entities
 
@@ -129,19 +126,9 @@ entities can have any names.
 | `aqara_fp2_accel.accel_x`, `accel_y`, `accel_z` | sensor (g) | da218B | Factory-calibrated 3-axis acceleration (~1024 LSB/g), published at most once a second or after 150 ms on a change over 0.03 g. Up to about 260,000 recorder rows a day for the three (about 150,000 on the test unit); exclude them from the recorder if you don't need the history. | — |
 | `orientation_sensor` | text_sensor (diagnostic) | accelerometer | `UP`, `SIDE`, `DOWN` and tilted variants, as reported to the radar (0x0143) | Sensor Orientation |
 
-`accel_stream_port` opens a read-only, non-blocking TCP server (up to two
-clients) on the given port. It has no authentication and stays closed unless a
-port is set. While no client is connected, sampling stays at `update_interval`
-with no extra load. While at least one client is connected, `accel_task_`
-reads the da218B every 10 ms (a fixed period, so the I2C and socket work
-doesn't slow it), batches five raw `ms,x,y,z` CSV lines per send, still feeds
-the orientation and vibration filter at `update_interval`, and keeps OPT3001
-reads at about 1 s. Slow clients are dropped rather than blocking the task.
-Nothing sets the da218B's output data rate (stock doesn't either), so the chip
-may repeat samples at 100 Hz; the boot log prints its rate registers
-(`da218B registers: 0x0F=… 0x10=… 0x11=…`). The stream listens on every
-interface, including the fallback hotspot, and shows movement and vibration in
-the room to anyone who connects.
+Raw accelerometer samples at 100 Hz are on the [debug port](#debug-port)'s
+`accel` channel. The accelerometer reads every 10 ms only while a client takes
+that channel, and still feeds orientation and vibration at `update_interval`.
 
 Light uses the unit's factory calibration when `fctry` is intact
 ([factory-data.md](factory-data.md)). Because the onboard LED shares the front
@@ -455,38 +442,71 @@ mode except Fall Detection, whatever **Report Targets** says.
 - **Watchdog.** If no radar frame arrives for 60 s, the component resets the
   radar (needs `radar_reset_pin`) and re-runs init. After three tries it
   reports `Lost` and retries every 10 minutes. Without a reset pin it only
-  reports `Lost`. It runs in every mode and pauses in telnet raw mode.
+  reports `Lost`. It runs in every mode and pauses while a debug-port client
+  has raw mode on.
 
 ## Debugging
 
-Leave both off on a working device.
+Leave these off on a working device.
 
 | Option | Effect |
 |--------|--------|
 | `debug_mode: true` | Logs each frame sent and received, ACKs, the grids sent, the command queue and the radar's own debug strings (0x0201) |
-| `telnet_port: <port>` | Starts a raw TCP bridge to the radar UART |
-| `radar_stream_port: <port>` | Starts a read-only NDJSON TCP stream of live decoded targets and radar events (`0` = off) |
+| `debug_port:` | An encrypted TCP port with live targets and events, raw radar traffic and raw accelerometer samples, and, if allowed, radar commands. See [Debug port](#debug-port) |
 
-`radar_stream_port` is strictly read-only (any inbound bytes are discarded)
-and never hijacks the UART or pauses the watchdog. Up to two clients can
-connect at once (for example `nc <sensor-ip> <port>`). When no client is
-connected, formatting and socket sends are skipped. Slow clients are dropped
-rather than blocking the main loop. Each
-line is one JSON object with `"t"` (`millis()`), `"type"` (`targets`,
-`presence`, `motion`, `zone_presence`, `zone_motion`, `people`, `posture`,
-`vitals`, `temp`, or `debug`) and the decoded fields.
+### Debug port
 
-Like the telnet bridge, the stream has **no authentication** and listens on
-every interface, including the fallback hotspot. Anyone who can reach the port
-sees, live, where each person in the room is, whether the room and each zone
-are occupied, and in Sleep Monitoring the sleeper's heart rate and breathing.
-Turn it on only while you need it.
+```yaml
+aqara_fp2:
+  debug_port:
+    port: 6060            # default
+    commands: false       # default; true allows TX, MODE RAW|NORMAL, RESET RADAR, REBOOT ESP
+    # key: "…"            # default: the api: encryption: key:
+    switch:
+      name: "Debug Port"  # off after every boot (restore_mode: ALWAYS_OFF)
+```
 
-The telnet bridge has **no authentication** and listens on every interface,
-including the fallback hotspot: anyone who can reach it can inject radar
-frames, reset the radar or reboot the ESP32. Enable it only while capturing
-traffic (for example with `nc <sensor-ip> <port>`). Commands, one per line:
-`TX <hex>`, `MODE RAW` / `MODE NORMAL` (pause or resume the component's own
-decoding), `RESET RADAR`, `REBOOT ESP`, `STATUS`, `HELP`. It streams
-`RX t=<ms> <hex>` for each burst from the radar and `TXLOG t=<ms> <hex>` for
-each frame the component sends.
+- **Off by default, twice.** Without a `debug_port:` block nothing is built.
+  With one, the **Debug Port** switch (a Configuration entity) opens and
+  closes the listener, and it is off after every boot. Turning it off drops
+  every client. To keep it on across reboots, set the switch's
+  `restore_mode`.
+- **Authentication and encryption.** The port uses the same Noise handshake
+  as the ESPHome native API (`Noise_NNpsk0_25519_ChaChaPoly_SHA256`), keyed
+  with the API encryption key unless `key:` gives it its own. A client without
+  the key is disconnected and gets nothing; everything after the handshake is
+  encrypted. The build refuses a `debug_port` without `api: encryption:`. Up
+  to two clients; each must finish the handshake within 5 s.
+- **Read-only unless you allow commands.** `STATUS`, `HELP`, `SUB` and `UNSUB`
+  always work. `commands: true` adds `TX <hex>` (raw bytes to the radar),
+  `MODE RAW` / `MODE NORMAL` (the client takes over the radar UART: the
+  component stops decoding it and the watchdog pauses, until `MODE NORMAL` or
+  the last client leaves), `RESET RADAR` and `REBOOT ESP`.
+- **Channels.** A client starts with `targets` and `events`; `SUB raw,accel`
+  and `UNSUB all` change that.
+  - `targets`: every 0x0117 target frame, unthrottled.
+  - `events`: presence, motion, zone presence and motion, people counts,
+    posture, vitals, radar temperature and the radar's debug strings.
+  - `raw`: every byte from the radar (`{"type":"rx","hex":"…"}`) and every
+    frame the component sends (`"tx"`).
+  - `accel`: raw accelerometer samples at 100 Hz. The accelerometer reads at
+    that rate only while a client takes this channel.
+- **Client.** `scripts/fp2_debug.py` needs the `noiseprotocol` package, which
+  ESPHome installs:
+
+  ```bash
+  # targets and events as JSON lines, key from your ESPHome secrets
+  scripts/fp2_debug.py fp2-office.local --secrets secrets.yaml
+  # raw radar bytes in the old telnet text format, plus a status line
+  scripts/fp2_debug.py fp2-office.local --key-file key.txt --channels raw --text --cmd STATUS
+  # tools written for the old telnet bridge: point them at 127.0.0.1:6666
+  scripts/fp2_debug.py fp2-office.local --key-file key.txt --bridge 127.0.0.1:6666
+  ```
+
+  The protocol, for writing your own client, is in
+  [development.md](development.md#debug-port-protocol).
+
+`telnet_port` and the unreleased `radar_stream_port` and `accel_stream_port`
+are replaced by `debug_port`; a config that still has them fails to validate
+with a pointer here.
+
