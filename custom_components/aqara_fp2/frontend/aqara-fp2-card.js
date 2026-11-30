@@ -529,6 +529,15 @@ class AqaraFP2Card extends HTMLElement {
     return !!ez.adding || countCells(ez.cells) > 0 || (!!ez.label.trim() && ez.label.trim() !== ez.yamlLabel);
   }
 
+  // The zone the editor selects when the current one goes: the first one in
+  // use, else a new (YAML) zone, else none (-1). Never an unused spare zone,
+  // which is hidden: painting it would claim it unnamed.
+  _fallbackZone(e) {
+    const inUse = e.zones.findIndex((z) => !z.slot || this._slotInUse(z));
+    if (inUse >= 0) return inUse;
+    return e.drafts.length ? e.zones.length : -1;
+  }
+
   // Drops an answer older than maxAge so the next fetch asks again: the node
   // may have been renamed while the card is open.
   _forgetLookup(deviceId, maxAge) {
@@ -1806,7 +1815,11 @@ class AqaraFP2Card extends HTMLElement {
           // A spare zone if there is one; otherwise a YAML draft.
           const free = e.zones.findIndex((z) => z.slot && !this._slotInUse(z));
           if (free >= 0) {
-            Object.assign(e.zones[free], { adding: true, label: "", cells: emptyCells() });
+            const ez = e.zones[free];
+            // Kept for "Don't add this zone": the slot as it was just before,
+            // which may be a zone deleted earlier in this edit.
+            ez.beforeAdd = { label: ez.label, cells: cloneCells(ez.cells) };
+            Object.assign(ez, { adding: true, label: "", cells: emptyCells() });
             e.zone = free;
           } else {
             e.drafts.push({ cells: emptyCells(), sensitivity: 2, label: "" });
@@ -1822,19 +1835,21 @@ class AqaraFP2Card extends HTMLElement {
           const ez = this._editZone();
           if (!ez || !ez.slot) break;
           // Empty and unnamed: the slot is free again. A cancelled add goes back
-          // to how it was (no change to save); a deletion is saved with Save.
-          const oz = e.orig.zones[e.zone];
-          if (b.dataset.act === "cancel-add") Object.assign(ez, { adding: false, label: oz.label, cells: cloneCells(oz.cells) });
-          else Object.assign(ez, { adding: false, label: "", cells: emptyCells() });
-          const first = e.zones.findIndex((z) => !z.slot || this._slotInUse(z));
-          e.zone = first >= 0 ? first : 0;
+          // to how the slot was just before it; a deletion is saved with Save.
+          if (b.dataset.act === "cancel-add") {
+            const prev = ez.beforeAdd || { label: e.orig.zones[e.zone].label, cells: e.orig.zones[e.zone].cells };
+            Object.assign(ez, { adding: false, label: prev.label, cells: cloneCells(prev.cells) });
+          } else Object.assign(ez, { adding: false, label: "", cells: emptyCells() });
+          delete ez.beforeAdd;
+          e.zone = this._fallbackZone(e);
           e.yaml = null;
           break;
         }
         case "remove-zone":
           if (e.zone >= e.zones.length) {
             e.drafts.splice(e.zone - e.zones.length, 1);
-            e.zone = Math.max(0, Math.min(e.zone, e.zones.length + e.drafts.length - 1));
+            // The next new zone if there is one, else a zone in use.
+            e.zone = e.zone < e.zones.length + e.drafts.length ? e.zone : this._fallbackZone(e);
             e.yaml = null;
           }
           break;
@@ -1944,6 +1959,19 @@ class AqaraFP2Card extends HTMLElement {
     return out.filter((n) => n.names.length);
   }
 
+  // Reset to YAML empties the spare zones and drops names set in the card:
+  // their entities follow (spare zones' disabled, every name back to YAML).
+  _zoneNamingForReset(e) {
+    return e.zones
+      .map((ez, i) => {
+        const oz = e.orig.zones[i], base = { yamlLabel: ez.yamlLabel, names: ez.names };
+        if (ez.slot && oz.inUse) return { ...base, label: null, enabled: false };
+        if (!ez.slot && oz.label && oz.label !== ez.yamlLabel) return { ...base, label: null };
+        return null;
+      })
+      .filter((n) => n && n.names.length);
+  }
+
   async _nameZones(deviceId, naming) {
     if (!deviceId || !this._hass.callWS) return;
     let failed = null;
@@ -2008,7 +2036,7 @@ class AqaraFP2Card extends HTMLElement {
       const res = await this._hass.callService("esphome", `${r.servicePrefix}_set_map_config`, { config: JSON.stringify(payload) }, undefined, false, true);
       const out = res?.response || {};
       if (!out.success) throw new Error(out.error || "the sensor didn't accept the map");
-      const naming = reset ? [] : this._zoneNaming(e);
+      const naming = reset ? this._zoneNamingForReset(e) : this._zoneNaming(e);
       this._mapConfig = out.map || null;
       this._resolved = null;
       this._edit = null;
