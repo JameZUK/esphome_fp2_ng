@@ -1,10 +1,16 @@
+#include <cerrno>
 #include <cinttypes>
+#include <cstdio>
+#include <cstring>
 #include "aqara_fp2_accel.h"
 #include "esphome/core/log.h"
 #include "esphome/core/hal.h"
 #include <cmath>
 #include <nvs_flash.h>
 #include <nvs.h>
+#include <soc/gpio_sig_map.h>
+#include <soc/gpio_struct.h>
+#include <soc/ledc_struct.h>
 
 namespace esphome {
 namespace aqara_fp2_accel {
@@ -21,6 +27,80 @@ static const int I2C_READ_ATTEMPTS = 2;
 // Same SDA/SCL glitch filter (APB cycles) the legacy driver, and so the stock
 // firmware, applies by default. Zero-initialised it would be off.
 static const uint8_t I2C_GLITCH_IGNORE_CNT = 7;
+
+// Onboard RGB LED pins on the Aqara FP2 (blue, red, green), all active low.
+// All three are < 32 so they live in GPIO.out / GPIO.enable.
+static constexpr uint8_t FP2_LED_PINS[3] = {14, 26, 27};
+
+// Inspect ESP32 GPIO matrix and LEDC peripheral registers directly so LED
+// state is detected regardless of how a user configures the pins (status_led,
+// gpio output/switch, or ledc PWM light) and without pulling esp_driver_ledc
+// into builds that do not configure LEDC.
+static bool is_active_low_led_pin_on(uint8_t pin) {
+  if (pin >= 32) {
+    return false;
+  }
+  const uint32_t mask = 1U << pin;
+  const uint32_t func_sel = GPIO.func_out_sel_cfg[pin].func_sel;
+  const bool inv = GPIO.func_out_sel_cfg[pin].inv_sel != 0;
+  const bool oen_sel = GPIO.func_out_sel_cfg[pin].oen_sel != 0;
+  const bool oen_inv = GPIO.func_out_sel_cfg[pin].oen_inv_sel != 0;
+
+  // Case 1: Plain GPIO output (e.g. status_led, gpio output/switch).
+  if (func_sel == SIG_GPIO_OUT_IDX) {
+    const bool output_enabled = ((GPIO.enable & mask) != 0) ^ oen_inv;
+    if (!output_enabled) {
+      return false;
+    }
+    const bool high = ((GPIO.out & mask) != 0) ^ inv;
+    return !high;
+  }
+
+  // Case 2: LEDC PWM output (high-speed or low-speed channel 0..7).
+  uint32_t speed_mode = 0;
+  uint32_t channel = 0;
+  if (func_sel >= LEDC_HS_SIG_OUT0_IDX && func_sel <= LEDC_HS_SIG_OUT7_IDX) {
+    speed_mode = 0;
+    channel = func_sel - LEDC_HS_SIG_OUT0_IDX;
+  } else if (func_sel >= LEDC_LS_SIG_OUT0_IDX && func_sel <= LEDC_LS_SIG_OUT7_IDX) {
+    speed_mode = 1;
+    channel = func_sel - LEDC_LS_SIG_OUT0_IDX;
+  } else {
+    return false;
+  }
+
+  if (oen_sel) {
+    const bool output_enabled = ((GPIO.enable & mask) != 0) ^ oen_inv;
+    if (!output_enabled) {
+      return false;
+    }
+  }
+
+  const volatile auto &ch = LEDC.channel_group[speed_mode].channel[channel];
+  if (ch.conf0.sig_out_en == 0) {
+    // Channel stopped (e.g. ledc_stop): pin is held at idle_lv before inv_sel.
+    const bool high = (ch.conf0.idle_lv != 0) ^ inv;
+    return !high;
+  }
+
+  const uint32_t timer_sel = ch.conf0.timer_sel;
+  const uint32_t res_bits = LEDC.timer_group[speed_mode].timer[timer_sel].conf.duty_resolution;
+  if (res_bits == 0 || res_bits > 20) {
+    return false;
+  }
+
+  // ESP32 LEDC stores duty in 25-bit fixed point with 4 fractional dithering
+  // bits, so 100% duty is 1 << (res_bits + 4). When a non-fade update is still
+  // waiting for the next PWM cycle to latch (duty_start=1, duty_scale=0, e.g.
+  // immediately after LEDCOutput::setup()), read the pending duty register;
+  // otherwise read the live duty_rd register (which also tracks hardware fades).
+  const uint32_t full_duty = 1U << (res_bits + 4);
+  const uint32_t duty_raw =
+      (ch.conf1.duty_start != 0 && ch.conf1.duty_scale == 0)
+          ? ch.duty.duty
+          : ch.duty_rd.duty_read;
+  return inv ? (duty_raw > 0) : (duty_raw < full_duty);
+}
 
 bool AqaraFP2Accel::i2c_init_bus() {
   ESP_LOGI(TAG, "Initializing I2C bus on port %d (SDA=%d, SCL=%d, freq=%" PRIu32 " Hz)",
@@ -190,6 +270,31 @@ float AqaraFP2Accel::get_lux() const {
   return value;
 }
 
+bool AqaraFP2Accel::is_any_led_on_() const {
+  for (uint8_t pin : FP2_LED_PINS) {
+    if (is_active_low_led_pin_on(pin)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool AqaraFP2Accel::update_lux_led_gate_() {
+  if (!pause_lux_on_led_) {
+    return false;
+  }
+  if (mutex_ != nullptr) {
+    xSemaphoreTake(mutex_, portMAX_DELAY);
+  }
+  // Sample LED hardware and millis() inside the mutex so timestamps across
+  // loop() and accel_task_ stay strictly monotonic.
+  bool paused = lux_led_gate_.update(is_any_led_on_(), millis());
+  if (mutex_ != nullptr) {
+    xSemaphoreGive(mutex_);
+  }
+  return paused;
+}
+
 void AqaraFP2Accel::load_factory_calibration_() {
   // Never erase or reformat fctry on error: it also holds the unit's HomeKit
   // identity and serial, which can only come back from the user's backup.
@@ -289,12 +394,24 @@ void AqaraFP2Accel::setup() {
     return;
   }
 
-  // Create FreeRTOS task for I2C operations
+  if (sample_queue_wanted_) {
+    sample_queue_ = xQueueCreate(SAMPLE_QUEUE_LEN, sizeof(AccelSample));
+    if (sample_queue_ == nullptr)
+      ESP_LOGW(TAG, "Fast-sampling queue not created; the debug port's accel channel stays empty");
+  }
+
+  // Seed LED blanking state before the task starts so an LED lit during boot
+  // is already tracked.
+  if (opt3001_initialized_) {
+    update_lux_led_gate_();
+  }
+
+  // Create FreeRTOS task for I2C operations (priority 1, never above Wi-Fi/lwIP/OTA)
   task_running_ = true;
   BaseType_t result = xTaskCreate(
     accel_task_,           // Task function
     "accel_task",          // Task name
-    4096,                  // Stack size
+    5120,                  // Stack size
     this,                  // Parameter (this pointer)
     1,                     // Priority
     &task_handle_          // Task handle
@@ -344,13 +461,107 @@ void AqaraFP2Accel::loop() {
     }
   }
 
+  // Update LED blanking state at main-loop cadence (~16 ms) so short
+  // status_led blinks are caught on the same thread that toggles them.
+  if (opt3001_initialized_) {
+    bool lux_paused = update_lux_led_gate_();
+    if (lux_paused != lux_paused_logged_) {
+      lux_paused_logged_ = lux_paused;
+      ESP_LOGD(TAG, "OPT3001: %s lux sampling (onboard LED %s)",
+               lux_paused ? "pausing" : "resuming",
+               lux_paused ? "active/settling" : "clear");
+    }
+  }
+
   // Publish lux from main loop (sensor publish is not thread-safe)
   if (opt3001_initialized_ && light_sensor_ != nullptr) {
-    float lux = get_lux();
-    // Only publish on meaningful change (>5% or crossing zero)
-    float last = light_sensor_->get_raw_state();
-    if (std::isnan(last) || std::abs(lux - last) > (last * 0.05f + 0.5f)) {
-      light_sensor_->publish_state(lux);
+    float lux = 0.0f;
+    bool valid = false;
+    if (mutex_ != nullptr) {
+      xSemaphoreTake(mutex_, portMAX_DELAY);
+      lux = lux_value_;
+      valid = lux_valid_;
+      xSemaphoreGive(mutex_);
+    }
+    if (valid) {
+      // Only publish on meaningful change (>5% or crossing zero)
+      float last = light_sensor_->get_raw_state();
+      if (std::isnan(last) || std::abs(lux - last) > (last * 0.05f + 0.5f)) {
+        light_sensor_->publish_state(lux);
+      }
+    }
+  }
+
+  // Publish vibration state on change
+  if (vibration_sensor_ != nullptr) {
+    bool vib = is_vibrating();
+    if (!vibration_sensor_->has_state() || vibration_sensor_->state != vib) {
+      vibration_sensor_->publish_state(vib);
+    }
+  }
+
+  // Publish tilt angle on change >= 1 degree
+  if (tilt_angle_sensor_ != nullptr) {
+    int angle = 0;
+    bool valid = false;
+    if (mutex_ != nullptr) {
+      xSemaphoreTake(mutex_, portMAX_DELAY);
+      angle = output_angle_z_;
+      valid = tilt_valid_;
+      xSemaphoreGive(mutex_);
+    }
+    if (valid) {
+      float last = tilt_angle_sensor_->get_raw_state();
+      if (std::isnan(last) || std::abs(static_cast<float>(angle) - last) >= 1.0f) {
+        tilt_angle_sensor_->publish_state(static_cast<float>(angle));
+      }
+    }
+  }
+
+  // Publish calibrated 3-axis acceleration (in g, ~1024 LSB/g) at most once per
+  // second, or sooner on >0.03 g delta (floored at 150 ms to avoid HA spam).
+  if (accel_x_sensor_ != nullptr || accel_y_sensor_ != nullptr || accel_z_sensor_ != nullptr) {
+    int16_t ax = 0, ay = 0, az = 0;
+    bool valid = false;
+    if (mutex_ != nullptr) {
+      xSemaphoreTake(mutex_, portMAX_DELAY);
+      ax = latest_acc_x_;
+      ay = latest_acc_y_;
+      az = latest_acc_z_;
+      valid = latest_acc_valid_;
+      xSemaphoreGive(mutex_);
+    }
+    if (valid) {
+      const float gx = static_cast<float>(ax) / 1024.0f;
+      const float gy = static_cast<float>(ay) / 1024.0f;
+      const float gz = static_cast<float>(az) / 1024.0f;
+      auto needs_initial = [](sensor::Sensor *s) {
+        return s != nullptr && std::isnan(s->get_raw_state());
+      };
+      auto delta_over = [](sensor::Sensor *s, float v, float thresh) {
+        if (s == nullptr) return false;
+        float last = s->get_raw_state();
+        return std::isnan(last) || std::abs(v - last) > thresh;
+      };
+      const bool initial = needs_initial(accel_x_sensor_) || needs_initial(accel_y_sensor_) ||
+                           needs_initial(accel_z_sensor_);
+      const bool big_delta = delta_over(accel_x_sensor_, gx, 0.03f) ||
+                             delta_over(accel_y_sensor_, gy, 0.03f) ||
+                             delta_over(accel_z_sensor_, gz, 0.03f);
+      const uint32_t elapsed = now - last_accel_publish_ms_;
+      if (initial || (big_delta && elapsed >= 150) || elapsed >= 1000) {
+        last_accel_publish_ms_ = now;
+        auto pub_if = [](sensor::Sensor *s, float v) {
+          if (s == nullptr) return;
+          float last = s->get_raw_state();
+          if (std::isnan(last) || std::abs(v - last) >= 0.005f) {
+            s->publish_state(v);
+          }
+        };
+        pub_if(accel_x_sensor_, gx);
+        pub_if(accel_y_sensor_, gy);
+        pub_if(accel_z_sensor_, gz);
+      }
     }
   }
 }
@@ -360,32 +571,84 @@ void AqaraFP2Accel::accel_task_(void *param) {
   accel->task_loop_();
 }
 
+size_t AqaraFP2Accel::drain_samples(AccelSample *out, size_t max) {
+  if (sample_queue_ == nullptr)
+    return 0;
+  size_t n = 0;
+  while (n < max && xQueueReceive(sample_queue_, &out[n], 0) == pdTRUE)
+    n++;
+  return n;
+}
+
 void AqaraFP2Accel::task_loop_() {
   ESP_LOGI(TAG, "Accelerometer task started (interval: %" PRIu32 " ms)", update_interval_ms_);
+  last_opt3001_read_ms_ = millis();
+  TickType_t last_wake = xTaskGetTickCount();
 
   while (task_running_) {
-    // Read and process accelerometer data
-    read_process_accel();
+    const bool streaming = fast_sampling_.load();
 
-    // Yield between I2C devices to let the bus settle on single-core ESP32
-    vTaskDelay(pdMS_TO_TICKS(5));
+    // Read accelerometer XYZ in a single I2C transaction
+    int16_t x = 0, y = 0, z = 0;
+    if (i2c_read_accel_xyz(&x, &y, &z)) {
+      const uint32_t sample_ms = millis();
+      if (streaming) {
+        AccelSample sample{sample_ms, x, y, z};
+        xQueueSend(sample_queue_, &sample, 0);  // full: the main loop is behind, drop it
+      }
+      // Orientation, tilt and vibration run at the update_interval cadence
+      // whether or not a stream client is connected.
+      if (!streaming || (sample_ms - last_process_ms_) >= update_interval_ms_) {
+        last_process_ms_ = sample_ms;
+        process_accel_sample_(x, y, z);
+      }
+    }
 
-    // Read OPT3001 light sensor every 10th cycle (~1s at 100ms interval)
+    // Yield between I2C devices to let the bus settle on single-core ESP32.
+    // Outside streaming this also keeps the read period of earlier releases
+    // (update_interval + 5 ms).
+    if (!streaming) {
+      vTaskDelay(pdMS_TO_TICKS(5));
+    }
+
+    // Read the OPT3001 about once a second whatever the accelerometer
+    // cadence, pausing while any onboard LED is lit or settling.
     if (opt3001_initialized_) {
-      opt3001_read_counter_++;
-      if (opt3001_read_counter_ >= 10) {
-        opt3001_read_counter_ = 0;
+      bool lux_paused = update_lux_led_gate_();
+      uint32_t now = millis();
+      if (!lux_paused && (now - last_opt3001_read_ms_) >= 1000) {
+        last_opt3001_read_ms_ = now;
+        if (streaming) {
+          vTaskDelay(pdMS_TO_TICKS(5));  // the yield above only runs when not streaming
+        }
         float lux = 0.0f;
-        if (opt3001_read_lux_(&lux)) {
+        // Re-check after the I2C read so a sample contaminated mid-read is
+        // discarded instead of published.
+        if (opt3001_read_lux_(&lux) && !update_lux_led_gate_()) {
           if (mutex_ != nullptr) xSemaphoreTake(mutex_, portMAX_DELAY);
           lux_value_ = lux;
+          lux_valid_ = true;
           if (mutex_ != nullptr) xSemaphoreGive(mutex_);
         }
       }
     }
 
-    // Delay for the configured interval
-    vTaskDelay(pdMS_TO_TICKS(update_interval_ms_));
+    // While streaming, wake every 10 ms from the last wake-up, so the I2C and
+    // socket work doesn't stretch the period. Otherwise sleep update_interval.
+    // Always block at least one tick so single-core ESP32 never starves
+    // Wi-Fi/lwIP/OTA or the main loop.
+    if (streaming) {
+      const TickType_t period = pdMS_TO_TICKS(1000 / FAST_SAMPLE_RATE_HZ);
+      if (xTaskDelayUntil(&last_wake, period > 0 ? period : 1) == pdFALSE) {
+        // Behind schedule: yield anyway and restart the schedule from now.
+        vTaskDelay(1);
+        last_wake = xTaskGetTickCount();
+      }
+    } else {
+      TickType_t ticks = pdMS_TO_TICKS(update_interval_ms_);
+      vTaskDelay(ticks > 0 ? ticks : 1);
+      last_wake = xTaskGetTickCount();
+    }
   }
 
   ESP_LOGI(TAG, "Accelerometer task stopped");
@@ -429,12 +692,24 @@ void AqaraFP2Accel::dump_config() {
   ESP_LOGCONFIG(TAG, "  Calibration Y: %d", accel_corr_y_);
   ESP_LOGCONFIG(TAG, "  Calibration Z: %d", accel_corr_z_);
   ESP_LOGCONFIG(TAG, "  OPT3001 Light Sensor: %s", opt3001_initialized_ ? "YES" : "NO");
+  ESP_LOGCONFIG(TAG, "  Pause Lux on LED: %s", pause_lux_on_led_ ? "YES" : "NO");
   ESP_LOGCONFIG(TAG, "  Lux Calibration: %s",
                 (lux_low_valid_ || lux_high_valid_) ? "factory NVS" : "stock built-in defaults");
   if (lux_low_valid_)
     ESP_LOGCONFIG(TAG, "    Low:  k=%.3f b=%.1f (raw <= %ld lux)", lux_low_k_, lux_low_b_, (long) lux_low_max_);
   if (lux_high_valid_)
     ESP_LOGCONFIG(TAG, "    High: k=%.3f b=%.1f (min %ld lux)", lux_high_k_, lux_high_b_, (long) lux_high_min_);
+  char regs[3][4];
+  for (size_t i = 0; i < 3; i++) {
+    if (accel_cfg_regs_[i] < 0)
+      snprintf(regs[i], sizeof(regs[i]), "??");
+    else
+      snprintf(regs[i], sizeof(regs[i]), "%02X", (unsigned) (accel_cfg_regs_[i] & 0xFF));
+  }
+  ESP_LOGCONFIG(TAG, "  da218B registers: 0x0F=%s 0x10=%s 0x11=%s", regs[0], regs[1], regs[2]);
+  if (sample_queue_ != nullptr)
+    ESP_LOGCONFIG(TAG, "  Fast sampling: %u Hz while a debug-port client takes the accel channel",
+                  (unsigned) FAST_SAMPLE_RATE_HZ);
 
 }
 
@@ -518,8 +793,26 @@ void AqaraFP2Accel::i2c_init_acc() {
     ESP_LOGW(TAG, "Failed to write to register 0x11");
   }
 
-  if (!i2c_write_reg(0x0f, 0x40)) {
+  // 0x0F (DA217 map): bit 6 wdt_en, bit 5 wdt_time (0 = 1 ms, 1 = 50 ms),
+  // bits 3:2 resolution (00 = 14 bit), bits 1:0 range (00 = +/-2 g). Stock
+  // writes 0x40: its I2C watchdog resets the chip's I2C interface if a
+  // transfer stalls for 1 ms. A 6-byte burst read can stall that long while
+  // the ESP32 refills the I2C controller, and the chip then NACKs or stops
+  // driving SDA mid-read (the rest reads 0xFF). 0x60 keeps the watchdog at
+  // 50 ms; on the office FP2 it took the retries from about 2 a minute to 0
+  // and the 0xFF reads from about 1 in 2,000 to none in 18,000.
+  if (!i2c_write_reg(0x0f, 0x60)) {
     ESP_LOGW(TAG, "Failed to write to register 0x0F");
+  }
+
+  // Neither stock nor the component sets the output data rate. Read back the
+  // rate-related registers for the config dump (on MiraMEMS' DA217 map: 0x0F
+  // resolution and range, 0x10 axes and ODR, 0x11 mode and bandwidth).
+  for (size_t i = 0; i < accel_cfg_regs_.size(); i++) {
+    uint8_t reg = static_cast<uint8_t>(0x0f + i);
+    uint8_t val = 0;
+    if (i2c_master_transmit_receive(device_handle_, &reg, 1, &val, 1, I2C_XFER_TIMEOUT_MS) == ESP_OK)
+      accel_cfg_regs_[i] = val;
   }
 }
 
@@ -588,6 +881,7 @@ void AqaraFP2Accel::acc_data_deal(int32_t acc_raw_x, int32_t acc_raw_y, int32_t 
 
     if (mutex_ != nullptr) xSemaphoreTake(mutex_, portMAX_DELAY);
     output_angle_z_ = 90 - c31;
+    tilt_valid_ = true;
     if (mutex_ != nullptr) xSemaphoreGive(mutex_);
 
     //ESP_LOGI(TAG, "Angles: %d Ax:%d Ay:%d Az:%d", output_angle_z_, i_angle_x, i_angle_y, i_angle_z);
@@ -758,19 +1052,31 @@ void AqaraFP2Accel::acc_data_deal(int32_t acc_raw_x, int32_t acc_raw_y, int32_t 
 }
 
 void AqaraFP2Accel::read_process_accel() {
+  int16_t rx = 0, ry = 0, rz = 0;
+  // Read all accelerometer axes in a single I2C transaction
+  if (!i2c_read_accel_xyz(&rx, &ry, &rz)) {
+    // Failed to read, skip this sample
+    return;
+  }
+  process_accel_sample_(rx, ry, rz);
+}
+
+void AqaraFP2Accel::process_accel_sample_(int16_t rx, int16_t ry, int16_t rz) {
   int z, y, x;
   int x2, y2, z2;
   uint8_t sampleIdx;
 
-  // Read all accelerometer axes in a single I2C transaction
-  if (!i2c_read_accel_xyz(
-      &read_acc_x_buf_[accel_samples_read_],
-      &read_acc_y_buf_[accel_samples_read_],
-      &read_acc_z_buf_[accel_samples_read_])) {
-    // Failed to read, skip this sample
-    return;
-  }
+  // Store latest factory-calibrated reading for loop() sensor publishing
+  if (mutex_ != nullptr) xSemaphoreTake(mutex_, portMAX_DELAY);
+  latest_acc_x_ = static_cast<int16_t>(rx + accel_corr_x_);
+  latest_acc_y_ = static_cast<int16_t>(ry + accel_corr_y_);
+  latest_acc_z_ = static_cast<int16_t>(rz + accel_corr_z_);
+  latest_acc_valid_ = true;
+  if (mutex_ != nullptr) xSemaphoreGive(mutex_);
 
+  read_acc_x_buf_[accel_samples_read_] = rx;
+  read_acc_y_buf_[accel_samples_read_] = ry;
+  read_acc_z_buf_[accel_samples_read_] = rz;
   accel_samples_read_++;
 
   // Once buffer is full (10 samples)

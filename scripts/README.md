@@ -1,7 +1,9 @@
 # Scripts
 
-Helper scripts for working with FP2 flash backups. Each one needs only the
-Python 3.9+ standard library. Radar firmware repair is described in
+Helper scripts for working with FP2 flash backups, and a client for the
+component's debug port and tools built on it. Each backup tool needs only the
+Python 3.9+ standard library; the debug-port tools also need `noiseprotocol`,
+which ESPHome installs. Radar firmware repair is described in
 [radar-ota.md](../docs/radar-ota.md), and the factory partition in
 [factory-data.md](../docs/factory-data.md).
 
@@ -71,6 +73,59 @@ python3 scripts/serve_once.py <bind-ip> <port> <sensor-ip> /fctry.bin fctry.bin 
 Any other client or path gets a 404. It exits 0 after one complete transfer,
 or 2 when the timeout (in seconds) passes first.
 
+## `fp2_debug.py`
+
+Client for the encrypted debug port (`debug_port`,
+[configuration.md](../docs/configuration.md#debug-port)). Turn on the device's
+**Debug Port** switch first. The key is the API encryption key unless the
+YAML gives the port its own.
+
+```bash
+# targets and events as JSON lines
+python3 scripts/fp2_debug.py fp2-office.local --secrets /path/to/secrets.yaml
+# raw radar bytes in the old telnet format, for 10 s
+python3 scripts/fp2_debug.py fp2-office.local --key-file key.txt --channels raw --text --duration 10
+# plain-text bridge on 127.0.0.1:6666 for tools written for the old telnet bridge
+python3 scripts/fp2_debug.py fp2-office.local --key-file key.txt --bridge 127.0.0.1:6666
+```
+
+Exit codes: 0 done, 1 the device closed the connection, 2 the key or the
+connection failed (a wrong key and a port that's off both end here).
+
+## Radar traffic tools
+
+These work on the radar's own UART frames, taken from the debug port's `raw`
+channel. `fp2_radar.py` is the shared part: it builds frames
+([protocol.md](../docs/protocol.md#frame-format)) and reassembles the radar's
+frames across reads, checking each header and CRC. Every tool takes the same
+key options as `fp2_debug.py`.
+
+| Tool | Does | Needs `commands: true` |
+|------|------|------------------------|
+| `overnight_logger.py` | Logs every radar frame with its SubID name, and the counts every 5 minutes. Reconnects when the connection drops. | No |
+| `probe_subids.py` | Writes SubIDs one by one and reports the ACK and any SubID the radar hadn't sent before. | Yes |
+| `validate_sleep_subids.py` | Reads the work mode, writes the Sleep Monitoring settings and reports the ACKs, side effects and sleep reports. | Yes |
+
+```bash
+python3 scripts/overnight_logger.py fp2-office.local --key-file key.txt /tmp/fp2.log
+python3 scripts/probe_subids.py fp2-office.local --key-file key.txt --start 0x0180 --end 0x0190
+python3 scripts/validate_sleep_subids.py fp2-office.local --key-file key.txt \
+    --bed-height 50 --overhead-height 250
+```
+
+Writes change the radar's settings, and some persist in its flash.
+- **The probe:** skips SubIDs that protocol.md names unless given
+  `--include-known`. It never writes WORK_MODE, SOFT_RESET, OTA_SET_FLAG or
+  FACTORY_RESET.
+- **The sleep check:** pass the values from your YAML, so it leaves them as
+  they were. It writes WORK_MODE and SLEEP_STAGE only when asked to.
+- **Both:** list the writes and ask before sending them; `--yes` skips the
+  question and `--dry-run` prints the frames without connecting.
+
+The logger only reads. The device's switch is off after every reboot, so an
+unattended run waits for it to be turned on again; set the switch's
+`restore_mode` for long runs.
+
 ## Tests
 
 ```bash
@@ -82,6 +137,15 @@ python3 -m unittest discover -s scripts -p 'test_*.py'
   extraction of synthetic dumps, and the CLI.
 - **`test_sanitize_flash_backup.py`** (14 tests): wiped and kept regions,
   layout rejection, and the CLI.
+- **`test_fp2_debug.py`** (7 tests): the debug-port client against a mock
+  device with the same handshake and framing: messages, frames batched and
+  split, a read timeout, a wrong key, channel changes, the old telnet text format and key
+  parsing. Skipped without `noiseprotocol`.
+- **`test_fp2_radar.py`** (10 tests): the frame codec against the example
+  frames in protocol.md, reassembly across reads with junk, a false sync and a
+  bad CRC, and each radar tool end to end against a mock device that ACKs
+  writes, answers a READ and sends a side-effect report. Also covers which
+  SubIDs the probe skips, and the sleep check's write plan.
 
 Each file has one test that runs against a real private full-flash backup
 (the paths are at the top of the test files) and is skipped when it's

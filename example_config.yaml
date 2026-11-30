@@ -94,6 +94,13 @@ aqara_fp2:
   radar_reset_pin: GPIO13
   mounting_position: wall          # wall | left_corner | right_corner
 
+  # Encrypted debug port for live data and raw radar traffic, keyed with the
+  # api: encryption: key: above. Off until its "Debug Port" switch is turned
+  # on, after every boot; read-only unless commands: true
+  # (docs/configuration.md#debug-port).
+  # debug_port:
+  #   commands: false
+
   # Grids (edge_grid, interference_grid, exit_grid) are optional and default
   # to empty. Draw them in the card's map editor, or add them here as 14 rows
   # of 14 '.'/'X' characters (docs/configuration.md#zones-and-grids).

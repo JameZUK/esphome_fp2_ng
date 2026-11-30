@@ -147,7 +147,7 @@ the stock cloud writer.
 | 0x0102 | RADAR_SW_VERSION | UINT8 | R→E | Firmware build number; also the heartbeat | FW1 sends it every 8 frames (`0x7fa8`), FW2 every 10, FW3 every 15 whatever the bed state (`0x6d66`). Not ACKed. Stock resets the radar when none arrives in a 5 s tick (`0x400e6078`); the component after 60 s of silence. |
 | 0x0124 | SOFT_RESET | any | E→R | Restarts the radar | FW1 `0x25e04` ACKs, then writes 0xAD to 0xFFFFE11C; FW2 and FW3 do the same (CONFIRMED). No stock handler. The component doesn't send it. |
 | 0x0127 | OTA_SET_FLAG | BOOL | E→R | Starts a radar firmware update | FW1 `0x1dd18` sets boot-parameter bytes 1 and 5 to 1. Stock writer `0x400e6e8c`. See [radar-ota.md](radar-ota.md). |
-| 0x0201 | DEBUG_LOG | STRING | R→E | Radar debug text | For example `begin uid:… x:… y:… zid:…` and `end uid:…`. Logged when `debug_mode` is on. |
+| 0x0201 | DEBUG_LOG | STRING | R→E | Radar debug text | For example `begin uid:… x:… y:… zid:…`, `end uid:…` and `ImportStatus:…`. Logged when `debug_mode` is on, and published to `debug_log` when configured (trailing NUL bytes stripped). |
 | 0x0901 | TRACE_OUTPUT | UINT8 | E→R | Where the radar's debug output goes | FW1 `0x27510` → `0x1d2f4` stores the mode; FW3 `0x2d660` is the same. The radar's `printf` (`0x254c8`) writes nothing for 0, to UART instance 0 for 1 (LIKELY the ESP link, so text would mix with frames), and to the logging UART (instance 1, opened by `0x1b434`) for 2. Boot (`0xa500`) sets 2. While it is non-zero, a task (`0x1b818`) also streams point-cloud and target records (magic `0xE1E2E3E4`, `0xEEEEEEEE`) to the logging UART. Where that UART's TX pin comes out is OPEN. The component doesn't send it. |
 | 0x0302–0x0306 READ | (production test) | — | E→R | **Never read these on a working unit** | READs of 0x0302, 0x0303 and 0x0305 (flash ID, radar ID, calibration result) set cfg+0x587 = 1 (FW1 `0x25d14`, `0x269ec`, `0x1ea40`; the same in FW3). The radar then stops sending 0x0102 and 0x0128. 0x0306 (`0x1e484`) also sets test mode 2 and forces sensitivity 3 on the DSS. The flag is in the flash-saved config block, so it may survive a reboot (UNVERIFIED). |
 | 0x0301–0x030A WRITE | (production test) | — | E→R | **Never send these** | FW1 dispatcher `0x97c0`, FW3 `0x9f28`, the same in both. 0x0301 (`0x26964`, FW3 `0x2c850`) only enters test mode (cfg+0x587 = 1). **0x0304** (`0x19f6c`, FW3 `0x2a87c`) enters test mode, re-measures the RX phase calibration and, if that succeeds, saves it to the radar's flash (`0x21310`); it then reports 0x0305 = 0 and soft-resets. It can overwrite the factory phase calibration. 0x0308 (`0x262f4`) sets the phase-calibration position and saves the config block; 0x0309 (`0x1ef38`) loads six test target positions (int16 ÷ 100); 0x030A (`0x295e4`) enters test mode. 0x0302, 0x0303, 0x0305 and 0x0306 have no WRITE handler. CONFIRMED (code). |
@@ -162,9 +162,9 @@ Stock also registers these with no handler: 0x0118 (REPORT), 0x0119, 0x0126
 
 | SubID | Name | Type | Dir | Meaning | Notes / evidence |
 |-------|------|------|-----|---------|------------------|
-| 0x0103 | MOTION_DETECT | UINT8 | R→E | Global movement event | FW1 sends 0 when targets appear and 1 when all are gone (`0x268d8`). While targets are present it sends 7 when one comes within CLOSING_SETTING + 1 m and 6 when it moves back out (`0x1c234`). Stock (`0x400e1ff4`) and the component treat {0, 2, 4, 6, 7} as active. 2–5 weren't seen in FW1. |
+| 0x0103 | MOTION_DETECT | UINT8 | R→E | Global movement event | FW1 sends 0 when targets appear and 1 when all are gone (`0x268d8`). While targets are present it sends 7 when one comes within CLOSING_SETTING + 1 m and 6 when it moves back out (`0x1c234`). Stock (`0x400e1ff4`) and the component treat {0, 2, 4, 6, 7} as active; `proximity_event` maps them to `present`, `none`, `motion`, `receding` and `approaching`. 2–5 weren't seen in FW1. |
 | 0x0104 | PRESENCE_DETECT | UINT8 | R→E | Global presence: 0 empty, 1 occupied | FW1 `0x26ab8`, on target-count changes. FW1 sends no 0x0117 for an empty room, so the component clears the target list on 0x0104 = 0 (LIKELY). |
-| 0x0115 | DETECT_ZONE_MOTION | UINT16 | R→E | `[zone << 8 \| state]` | Sent with 0x0142 (FW1 `0xf2c0`). Entering: 0x01, 0x0142 = 1, then 0x04. Last person leaving: 0x02, 0x0142 = 0, then 0x08. **0x10 / 0x20 are proximity events, not occupancy:** a target entered or left the zone's approach area, the zone plus a margin of 2 × cfg+0xa4 cells (cfg+0xa4 defaults to 2, so about 2 m), built when the zone is written (`0xfefc`). They fire outside the zone and need 0x0153. CONFIRMED for FW1 on builds 99 and 100: the codes are a `.data` table at `0x08028b28`, decoded from the TI init image ([reverse-engineering.md](reverse-engineering.md#analysis-tips)). FW2 (`0x9048`) is the same code with its own table; its codes are LIKELY the same. Stock (`0x400e1ec8`) forwards the raw value and rejects zone 0. The component treats 0x01 and 0x04 as motion, 0x02 and 0x08 as none, and ignores 0x10 and 0x20. |
+| 0x0115 | DETECT_ZONE_MOTION | UINT16 | R→E | `[zone << 8 \| state]` | Sent with 0x0142 (FW1 `0xf2c0`). Entering: 0x01, 0x0142 = 1, then 0x04. Last person leaving: 0x02, 0x0142 = 0, then 0x08. **0x10 / 0x20 are proximity events, not occupancy:** a target entered or left the zone's approach area, the zone plus a margin of 2 × cfg+0xa4 cells (cfg+0xa4 defaults to 2, so about 2 m), built when the zone is written (`0xfefc`). They fire outside the zone and need 0x0153. CONFIRMED for FW1 on builds 99 and 100: the codes are a `.data` table at `0x08028b28`, decoded from the TI init image ([reverse-engineering.md](reverse-engineering.md#analysis-tips)). FW2 (`0x9048`) is the same code with its own table; its codes are LIKELY the same. Stock (`0x400e1ec8`) forwards the raw value and rejects zone 0. The component treats 0x01 and 0x04 as motion, 0x02 and 0x08 as none, and routes 0x10 / 0x20 to that zone's optional `zone_approach` binary sensor. |
 | 0x0142 | ZONE_PRESENCE | UINT16 | R→E | `[zone << 8 \| 0 or 1]` | FW1 `0xf2c0`. |
 
 FW3 sends 0x0103, 0x0104 and 0x0128 only in reply to a READ (`0x2c960`,
@@ -192,7 +192,7 @@ presence comes from 0x0167, 0x0171 and 0x0159 (CONFIRMED).
 | 0x0114 | ZONE_MAP | BLOB2(41) | E→R | `[zone ID][grid 40]`, ID 1–30 | FW1 `0xca10`. ID above 30 gets status 1. **ID 0 deletes every zone and also clears the edge, entrance, interference and fall blind-zone grids.** |
 | 0x0151 | ZONE_SENSITIVITY | UINT16 | E→R | `[zone << 8 \| sensitivity]` | The component sends 1–3. |
 | 0x0152 | DETECT_ZONE_TYPE | UINT16 | E→R | `[zone << 8 \| type]` | Stored at cfg+0xae1+ID (FW1 `0x23a5c`). Stock sends `(zone << 8) \| index` into a 40-entry string table at `0x3f40afa0`. Type meanings unknown. The component doesn't send it. |
-| 0x0153 | ZONE_CLOSE_AWAY_ENABLE | UINT16 | E→R | `[zone << 8 \| enable]` | Non-zero turns on that zone's approach/away 0x0115 events (0x10 / 0x20); FW1 `0x22e70` stores `value == 0` at cfg+0xb01+zone and saves only on a change. A zone written while empty starts with them on (`0xca10`). Stock sends it per zone from the app's settings. The component sends 0 for every zone, at init and after each zone write. |
+| 0x0153 | ZONE_CLOSE_AWAY_ENABLE | UINT16 | E→R | `[zone << 8 \| enable]` | Non-zero turns on that zone's approach/away 0x0115 events (0x10 / 0x20); FW1 `0x22e70` stores `value == 0` at cfg+0xb01+zone and saves only on a change. A zone written while empty starts with them on (`0xca10`). Stock sends it per zone from the app's settings. The component sends 1 only for zones with `zone_approach` configured, and 0 for all other zones, at init and after each zone write. |
 | 0x0202 | ZONE_ACTIVATION_LIST | BLOB2(32) | E→R | One byte per zone ID; 0 deletes that zone | FW1 `0x17b88`. No stock registration entry, but stock sends it at startup. The component sets byte[ID] = ID for each zone. |
 
 ### Calibration and clean-up
@@ -222,10 +222,10 @@ Live counts come from 0x0164 (total) and the 0x0117 zone byte (per zone).
 | SubID | Name | Type | Dir | Meaning | Notes / evidence |
 |-------|------|------|-----|---------|------------------|
 | 0x0164 | REALTIME_PEOPLE | UINT32 | R→E | Live total | FW1 `0x253c0`, on change, at most every 8 frames while 0x0112 = 1. Needs 0x0162. The component's `people_count`. |
-| 0x0165 | ONTIME_PEOPLE_NUMBER | UINT32 | R→E | Most people seen in the last 400 frames (~60 s) | FW1 `0x1f408`, on change (window peak at `0x08028adc`). Needs 0x0162. Logged only. |
+| 0x0165 | ONTIME_PEOPLE_NUMBER | UINT32 | R→E | Most people seen in the last 400 frames (~60 s) | FW1 `0x1f408`, on change (window peak at `0x08028adc`). Needs 0x0162. Published to `peak_people_count` when configured. |
 | 0x0175 | ZONE_PEOPLE_NUMBER | UINT16 | R→E | `[zone << 8 \| count]`, per-zone peak over ~60 s | FW1 `0x1f408`, on change. Needs 0x0162. Stays up for a minute after a zone empties. Logged only. |
-| 0x0166 | REALTIME_COUNT | UINT32 | R→E | New tracks since the last 0x0166 | FW1 `0x1670c` adds 1 per new track; `0x25368` sends the count only when it is non-zero, then zeroes it, so there is no report of 0. Needs 0x0158. Logged only. |
-| 0x0155 | PEOPLE_COUNTING | BLOB2(7) | R→E | `[zone:1][entries:2][dwell:4]`, big-endian; zone 0 is the whole room | **Entries, not occupancy.** Each frame `0x1670c` adds 1 to a zone's entries when a track moves into it, 1 to zone 0's for each new track, and 1 dwell per tracked person to zone 0 and to that person's zone. A person in no zone is zone 0, so zone 0 gets 2 for them: the whole-room dwell counts time outside zones twice (CONFIRMED in the code, `0x167a4`–`0x167c0`). Every 12,000 frames (~30 min, called from `0x8312`) `0x156cc` sends zone 0 and then each zone, each only when its counters are non-zero, and zeroes them. Dwell goes out as round(person-frames × 0.15): seconds, at FW1's 150 ms frames. Entries need 0x0158 = 1 and dwell 0x0172 = 1; a field that isn't enabled is sent as 0. Not a fall indicator: stock (`0x400e04c4`) forwards it as dwell time. Logged only. |
+| 0x0166 | REALTIME_COUNT | UINT32 | R→E | New tracks since the last 0x0166 | FW1 `0x1670c` adds 1 per new track; `0x25368` sends the count only when it is non-zero, then zeroes it, so there is no report of 0. Needs 0x0158. Published to `new_tracks_count` when configured. |
+| 0x0155 | PEOPLE_COUNTING | BLOB2(7) | R→E | `[zone:1][entries:2][dwell:4]`, big-endian; zone 0 is the whole room | **Entries, not occupancy.** Each frame `0x1670c` adds 1 to a zone's entries when a track moves into it, 1 to zone 0's for each new track, and 1 dwell per tracked person to zone 0 and to that person's zone. A person in no zone is zone 0, so zone 0 gets 2 for them: the whole-room dwell counts time outside zones twice (CONFIRMED in the code, `0x167a4`–`0x167c0`). Every 12,000 frames (~30 min, called from `0x8312`) `0x156cc` sends zone 0 and then each zone, each only when its counters are non-zero, and zeroes them. Dwell goes out as round(person-frames × 0.15): seconds, at FW1's 150 ms frames. Entries need 0x0158 = 1 and dwell 0x0172 = 1; a field that isn't enabled is sent as 0. Not a fall indicator: stock (`0x400e04c4`) forwards it as dwell time. Published to `people_entries` and `dwell_time` when configured. |
 | 0x0158 | PEOPLE_COUNT_REPORT_ENABLE | BOOL | E→R | Enables 0x0166 and 0x0155 entries | See [Report enables](#report-enables). |
 | 0x0162 | PEOPLE_NUMBER_ENABLE | BOOL | E→R | Enables 0x0164, 0x0165, 0x0175 | See [Report enables](#report-enables). |
 | 0x0163 | TARGET_TYPE_ENABLE | BOOL | E→R | Pet / non-human filter | See [Report enables](#report-enables). |
@@ -313,7 +313,7 @@ the GTrack allocation rules and [configuration.md](configuration.md) for setup.
 | 0x0161 | SLEEP_STATE | UINT8 | R→E | 0 awake, 1 light, 2 deep | No REM value. |
 | 0x0167 | SLEEP_PRESENCE | UINT8 | R→E | Bed-zone presence, 0/1 | |
 | 0x0171 | SLEEP_IN_OUT | UINT8 | R→E | Bed in/out flag | LIKELY inverted (1 = out): FW3 `0x6d2c` forces it to 1 when the target count is 0 or Reset Absence runs, then sends it (`0x2dfc4`). The component treats 1 as "in" (OPEN). |
-| 0x0176 | SLEEP_EVENT | UINT8 | R→E | Sleep event type | Values UNVERIFIED. Logged only. |
+| 0x0176 | SLEEP_EVENT | UINT8 | R→E | Sleep event type | Values UNVERIFIED. Published to `sleep_event` when configured. |
 | 0x0156 | SLEEP_REPORT_ENABLE | BOOL | E→R | Sleep reports enable | A no-op in FW3 (logger-only handler `0x1fca0`). Stock uses `== 1` as one condition for its one-shot 0x0203. The FW1/FW3 READ handlers don't answer it. The component writes it with every mode change (TRUE for Sleep). |
 | 0x0168 | SLEEP_MOUNT_POSITION | UINT8 | E→R | 0 centred; 1/2 shift the bed region ±width/4 along X | FW3 `0x2b808`. FW3's cold init resets values above 3 (`0x39e2`). |
 | 0x0169 | SLEEP_ZONE_SIZE | UINT32 | E→R | `(width_cm << 16) \| length_cm` | Stock writes UINT32 only when both halves are non-zero (`0x400e247c`). FW3 cold init replaces 0 or −1 with 0x00C800C8 (200 × 200 cm). Sent as BLOB2, FW3's decoder (`0x1d8dc`) passes a length and pointer and the handler (`0x29ff0`) saves garbage. |
@@ -342,15 +342,16 @@ proximity check (`0x1c234`). FW1's frame loop (`0x7fa8`) checks the flags.
 
 | SubID | FW1 handler | Flag | TRUE makes the radar | Component sends |
 |-------|-------------|------|----------------------|-----------------|
-| 0x0157 | `0x24a14` | cfg+0xb70 | Send 0x0154 (`0x22a78`) and run the posture classifier (`0x1d7b4`) that fills 0x0117 byte 12 | TRUE if any zone has a `posture` sensor or the heat map is configured |
-| 0x0158 | `0x232b8` | cfg+0xb74 | Send 0x0166 (`0x25368`) and fill the 0x0155 entries field (`0x156cc`) | FALSE |
-| 0x0162 | `0x23f10` | cfg+0xb80 | Send 0x0164 (`0x253c0`), 0x0165 and 0x0175 (`0x1f408`) | TRUE if `people_count` exists |
-| 0x0163 | `0x19164` | cfg+0xb81 | Filter pets and other non-humans: classification in 0x0117 byte 11, byte 12 = 0xFF, non-human tracks dropped before the presence, zone and count logic (`0x20a98`). It also saves 0x0111, forces it to 3 and sends a READ_RESPONSE 0x0111 = 3; FALSE restores the saved value. If 0x0111 is already 3, nothing is saved, so FALSE restores whatever was saved before. | FALSE |
+| 0x0157 | `0x24a14` | cfg+0xb70 | Send 0x0154 (`0x22a78`) and run the posture classifier (`0x1d7b4`) that fills 0x0117 byte 12 | TRUE if any zone has a `posture` sensor, `primary_posture` or the heat map is configured |
+| 0x0158 | `0x232b8` | cfg+0xb74 | Send 0x0166 (`0x25368`) and fill the 0x0155 entries field (`0x156cc`) | TRUE if `new_tracks_count` or `people_entries` is configured |
+| 0x0162 | `0x23f10` | cfg+0xb80 | Send 0x0164 (`0x253c0`), 0x0165 and 0x0175 (`0x1f408`) | TRUE if `people_count` or `peak_people_count` is configured |
+| 0x0163 | `0x19164` | cfg+0xb81 | Filter pets and other non-humans: classification in 0x0117 byte 11, byte 12 = 0xFF, non-human tracks dropped before the presence, zone and count logic (`0x20a98`). It also saves 0x0111, forces it to 3 and sends a READ_RESPONSE 0x0111 = 3; FALSE restores the saved value. If 0x0111 is already 3, nothing is saved, so FALSE restores whatever was saved before. | FALSE at boot; `pet_filter_switch` turns it on (0x0111 sent just before TRUE and just after FALSE, and not at init while it is on) |
 
 `disable_extended_reports: true` makes the component send all four FALSE.
 Presence and motion once went quiet with all four TRUE; the LIKELY cause is
 0x0163's sensitivity override. While 0x0163 = 1 in mode 3 the sensitivity is 3
-whatever you send, because 0x0111 other than 3 is refused. Send 0x0111 before
+whatever you send, because 0x0111 other than 3 is refused (CONFIRMED on build
+100: an ACK with status 1). The radar keeps 0x0163 across a reset. Send 0x0111 before
 0x0163 so the radar saves your value and restores it when 0x0163 goes FALSE.
 Outside mode 3 a 0x0111 sent after 0x0163 takes effect.
 
@@ -431,10 +432,12 @@ row     = floor(y_cm / 50)
 in_cell = (((grid[2*row] << 8) | grid[2*row + 1]) >> (15 - col)) & 1
 ```
 
-### YAML grids (14 × 14)
+### YAML grids (14 × 14 and 20 × 16)
 
-YAML grids are 14 × 14. At build time `user_grid_to_radar` (`__init__.py`)
-places user column c at radar column c + offset, where the offset follows
+YAML grids may be either 14 × 14 or 20 × 16.
+
+For a **14 × 14** grid, `user_grid_to_radar` (`__init__.py`) places user
+column c at radar column c + offset, where the offset follows
 `mounting_position` (`GRID_COL_OFFSETS`). The leftmost character of a row is
 user column 0.
 
@@ -442,12 +445,20 @@ user column 0.
 |-------|--------|-----------------------------------------|
 | left corner | 0 | 0–13, the whole valid area |
 | right corner | 2 | 2–15, the whole valid area |
-| wall | 1 | 1–14, centred (±3.5 m); radar columns 0 and 15 can't be reached |
+| wall | 1 | 1–14, centred (±3.5 m); use 20 × 16 for columns 0 and 15 and rows 14–19 |
 
-Rows map 1:1: user rows 0–13 are radar rows 0–13 (0–7 m). On a wall mount
-radar rows 14–19 (7–10 m) can't be reached. The offset applies to every YAML
-grid: zones, `edge_grid`, `exit_grid`, `interference_grid` and
-`falldown_blind_zone`. The device reports it to the card as `grid_col_offset`.
+Rows map 1:1: user rows 0–13 are radar rows 0–13 (0–7 m).
+
+For a **20 × 16** grid, `user_grid_to_radar` packs all 20 rows × 16 columns
+directly into the 40-byte bitmap with no offset shift (leftmost character =
+radar column 0 = bit 15, row 0 nearest the sensor), covering the full
+8 m × 10 m wall-mount field.
+
+The grid parser applies to every YAML grid: zones, `edge_grid`, `exit_grid`,
+`interference_grid` and `falldown_blind_zone`. The device reports the 14 × 14
+offset to the card as `grid_col_offset`, exposes both 56-character (14-row)
+and 80-character (`*_full`, 20-row) hex strings in `get_map_config`, and
+accepts either length in `set_map_config`.
 
 ### Edge grid (0x0107)
 

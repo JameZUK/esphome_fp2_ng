@@ -13,7 +13,8 @@ esphome_fp2_ng/
 │   │   ├── __init__.py          # YAML schema and code generation
 │   │   ├── fp2_component.h      # AttrId / OpCode enums, FP2Component class
 │   │   ├── fp2_component.cpp    # UART protocol, init, report handlers, map API,
-│   │   │                        # radar OTA, telnet bridge
+│   │   │                        # radar OTA, debug-port glue
+│   │   ├── debug_server.cpp/.h  # the encrypted debug port (Noise, channels, commands)
 │   │   └── partitions_fp2.csv   # 16 MB partition table (keeps mcu_ota and fctry)
 │   └── aqara_fp2_accel/
 │       ├── __init__.py          # accelerometer and light sensor schema
@@ -159,6 +160,9 @@ Then document the SubID in [protocol.md](protocol.md) and the change in
 
 - **Clearing a sensor:** publish an explicit value (`"none"`, an empty target
   frame). `set_has_state(false)` never reaches Home Assistant.
+- **Live data without Home Assistant:** the [debug port](configuration.md#debug-port)
+  (`debug_port`, `scripts/fp2_debug.py`) carries unthrottled targets, events,
+  raw radar traffic and raw accelerometer samples. Its protocol is below.
 - **Threads:** publish only from the ESPHome main loop. The accelerometer
   task, the radar OTA transfer and staging run as FreeRTOS tasks and hand
   data over under a mutex.
@@ -175,9 +179,12 @@ Then document the SubID in [protocol.md](protocol.md) and the change in
 The da218B accelerometer (0x27) and the OPT3001 (0x44) share the I2C bus on
 GPIO32/33. One FreeRTOS task (`accel_task_`) reads both, with a 5 ms
 `vTaskDelay` between them, and reads the OPT3001 every 10th cycle (about
-1 s). On `ESP_ERR_INVALID_STATE` or `ESP_ERR_TIMEOUT` it resets the bus with
-`i2c_master_bus_reset()`. Lux is cached under a mutex and published from the
-main loop.
+1 s). When `pause_lux_on_led` is enabled (the default), OPT3001 reads pause
+while GPIO14, GPIO26 or GPIO27 is active and for 1800 ms afterwards, while
+accelerometer reads continue unaffected. On `ESP_ERR_INVALID_STATE` or
+`ESP_ERR_TIMEOUT` it resets the bus with `i2c_master_bus_reset()`. Lux is
+cached under a mutex and published from the main loop once a valid sample has
+been read.
 
 The ESP-IDF 5.5+ `i2c_master` API gives each device its own
 `i2c_master_dev_handle_t` on a shared `i2c_master_bus_handle_t`. Use
@@ -234,7 +241,6 @@ Behaviour that needs a device test first is listed in
 - **Fall modes:** apply FW2's 5 m row offset to zones, blind zone and card.
 - **Sleep Monitoring:** re-test without `emulate_stock`; flip 0x0171 if it
   proves inverted.
-- **Light sensor:** pause lux sampling while the status LED is lit.
 - **Accelerometer:** `calculate_calibration()` is never called; the factory
   corrections from `fctry` are used instead.
 - **Radar reset:** the 0x0124 soft reset could replace the GPIO reset.
@@ -243,3 +249,45 @@ Behaviour that needs a device test first is listed in
   to its logging UART by default (0x0901, [protocol.md](protocol.md)). Finding
   that TX pin on the board would give raw point clouds without touching the
   ESP link.
+
+## Debug port protocol
+
+`components/aqara_fp2/debug_server.cpp` and `scripts/fp2_debug.py` are the
+reference implementations. The port is built only with `debug_port:` in the
+YAML and listens only while its switch is on.
+
+- **Transport.** TCP, default port 6060. Both directions send frames of
+  `[length: 2 bytes, big-endian][body]`; a client frame may be at most 2048
+  bytes.
+- **Handshake.** `Noise_NNpsk0_25519_ChaChaPoly_SHA256`, the client as
+  initiator, the pre-shared key from `debug_port: key:` or else
+  `api: encryption: key:` (32 bytes, base64 in the YAML), and the prologue
+  `fp2-debug-port/1`. The client sends the first handshake message as one
+  frame, the device replies with the second, and both split into transport
+  ciphers. A wrong key fails the device's first read (MAC failure) and the
+  device closes the connection without sending anything. The handshake must
+  finish within 5 s.
+- **Transport messages.** Each frame body is one ciphertext (16-byte tag). Its
+  plaintext is one or more UTF-8 lines ending in `\n`, at most 1024 bytes per
+  frame from the device. A line may be split across frames, so buffer up to
+  the newline.
+- **Device to client:** one JSON object per line. The first is
+  `{"type":"hello","proto":1,"channels":[…],"available":[…],"commands":true|false}`.
+  Every data line has `t` (device `millis()`) and `type`:
+  - `targets`: `targets` is a list of `{slot,x,y,z,spd,snr,st,pos,z_id}`
+    (the 0x0117 fields; see [protocol.md](protocol.md#target-records-0x0117));
+    in Sleep Monitoring, `mode:"sleep"` and `{slot,x,y}`.
+  - events: `presence`, `motion`, `zone_presence`, `zone_motion`, `people`,
+    `posture`, `vitals`, `temp`, `debug`.
+  - `rx` / `tx`: `hex`, the bytes as upper-case hex with no separators. An
+    `rx` line holds what one main-loop pass read from the UART.
+  - `accel`: `x`, `y`, `z`, raw da218B counts (about 1024 per g, factory
+    calibration not applied).
+  - replies: `ok` (`cmd` and details), `error` (`msg`), `status`, `help`.
+- **Client to device:** command lines. `SUB <channels>` and `UNSUB <channels>`
+  take a comma-separated list of `targets`, `events`, `raw`, `accel` or
+  `all`. `STATUS` and `HELP` always work; `TX <hex>`, `MODE RAW`,
+  `MODE NORMAL`, `RESET RADAR` and `REBOOT ESP` need `commands: true`.
+- **Backpressure.** The device never blocks its main loop: a client more than
+  16 KB behind is dropped.
+

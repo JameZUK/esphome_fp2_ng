@@ -1,12 +1,15 @@
 #pragma once
 
+#include "esphome/components/binary_sensor/binary_sensor.h"
 #include "esphome/components/sensor/sensor.h"
 #include "esphome/core/component.h"
+#include "lux_led_gate.h"
 #include <cstdint>
 #include <array>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <freertos/semphr.h>
+#include <freertos/queue.h>
 #include <driver/i2c_master.h>
 #include <atomic>
 
@@ -57,6 +60,15 @@ struct AccelState {
   bool is_vibrating{false};
 };
 
+// One raw accelerometer sample (factory calibration not applied), for the
+// debug port's accel channel.
+struct AccelSample {
+  uint32_t t_ms;
+  int16_t x;
+  int16_t y;
+  int16_t z;
+};
+
 class AqaraFP2Accel : public Component {
  public:
   void setup() override;
@@ -80,6 +92,22 @@ class AqaraFP2Accel : public Component {
   float get_lux() const;
   void set_light_sensor(sensor::Sensor *sensor) { light_sensor_ = sensor; }
   void set_i2c_errors_sensor(sensor::Sensor *sensor) { i2c_errors_sensor_ = sensor; }
+  void set_pause_lux_on_led(bool pause) { pause_lux_on_led_ = pause; }
+
+  // Accelerometer telemetry sensors
+  void set_vibration_sensor(binary_sensor::BinarySensor *sensor) { vibration_sensor_ = sensor; }
+  void set_tilt_angle_sensor(sensor::Sensor *sensor) { tilt_angle_sensor_ = sensor; }
+  void set_accel_x_sensor(sensor::Sensor *sensor) { accel_x_sensor_ = sensor; }
+  void set_accel_y_sensor(sensor::Sensor *sensor) { accel_y_sensor_ = sensor; }
+  void set_accel_z_sensor(sensor::Sensor *sensor) { accel_z_sensor_ = sensor; }
+
+  // Fast sampling for aqara_fp2's debug port (accel channel). Call
+  // enable_sample_queue() before setup(); then, from the main loop only,
+  // set_fast_sampling() switches the task to 100 Hz and drain_samples()
+  // takes the raw samples it queued.
+  void enable_sample_queue() { sample_queue_wanted_ = true; }
+  void set_fast_sampling(bool on) { fast_sampling_.store(on && sample_queue_ != nullptr); }
+  size_t drain_samples(AccelSample *out, size_t max);
 
   // Task configuration
   void set_update_interval(uint32_t interval_ms) { update_interval_ms_ = interval_ms; }
@@ -98,10 +126,17 @@ class AqaraFP2Accel : public Component {
   bool opt3001_read_lux_(float *lux);
   bool opt3001_write_reg_(uint8_t reg, uint16_t value);
   bool opt3001_read_reg_(uint8_t reg, uint16_t *value);
+  bool is_any_led_on_() const;
+  bool update_lux_led_gate_();
 
   // Data processing
   void read_process_accel();
+  void process_accel_sample_(int16_t x, int16_t y, int16_t z);
   void acc_data_deal(int32_t acc_raw_x, int32_t acc_raw_y, int32_t acc_raw_z, int acc_mag_sum);
+
+  // Sample rate while fast sampling (fixed-period wake-ups).
+  static constexpr uint32_t FAST_SAMPLE_RATE_HZ = 100;
+  static constexpr size_t SAMPLE_QUEUE_LEN = 64;  // 640 ms at 100 Hz
 
   // Sample buffers
   std::array<int16_t, ACC_SAMPLE_COUNT> read_acc_x_buf_{};
@@ -145,7 +180,10 @@ class AqaraFP2Accel : public Component {
   i2c_master_dev_handle_t opt3001_handle_{nullptr};
   bool opt3001_initialized_{false};
   float lux_value_{0.0f};
-  uint8_t opt3001_read_counter_{0};
+  bool lux_valid_{false};
+  bool pause_lux_on_led_{true};
+  LuxLedGate lux_led_gate_{};
+  bool lux_paused_logged_{false};
 
   // I2C error counters, written by the accel task and reported from loop().
   // *_errors_ count failed transfers, including ones the retry recovered;
@@ -164,6 +202,28 @@ class AqaraFP2Accel : public Component {
   uint32_t i2c_last_report_ms_{0};
   sensor::Sensor *light_sensor_{nullptr};
   sensor::Sensor *i2c_errors_sensor_{nullptr};  // failed transfers since boot, both devices
+  binary_sensor::BinarySensor *vibration_sensor_{nullptr};
+  sensor::Sensor *tilt_angle_sensor_{nullptr};
+  sensor::Sensor *accel_x_sensor_{nullptr};
+  sensor::Sensor *accel_y_sensor_{nullptr};
+  sensor::Sensor *accel_z_sensor_{nullptr};
+
+  // Latest calibrated accelerometer snapshot (protected by mutex_) for loop() publishing
+  int16_t latest_acc_x_{0};
+  int16_t latest_acc_y_{0};
+  int16_t latest_acc_z_{0};
+  bool latest_acc_valid_{false};
+  bool tilt_valid_{false};
+  uint32_t last_accel_publish_ms_{0};
+
+  // Fast sampling: raw samples handed from accel_task_ to the main loop.
+  bool sample_queue_wanted_{false};
+  QueueHandle_t sample_queue_{nullptr};
+  std::atomic<bool> fast_sampling_{false};
+  uint32_t last_process_ms_{0};
+  uint32_t last_opt3001_read_ms_{0};
+  // 0x0F, 0x10, 0x11 as read back at init; -1 if the read failed.
+  std::array<int16_t, 3> accel_cfg_regs_{-1, -1, -1};
 
   // Factory NVS lux calibration (two-range piecewise linear), all in lux.
   // Mirrors stock fw1 FUN_400e8238: each range is usable only when its k > 0

@@ -229,8 +229,10 @@ or a second UART adapter at 890,000 baud, and decode with the framing in
 [protocol.md](protocol.md).
 [hansihe/AqaraPresenceSensorFP2ReverseEngineering](https://github.com/hansihe/AqaraPresenceSensorFP2ReverseEngineering)
 has Python decoders and `sniff_uart_bidir.py` for the Glasgow Interface
-Explorer. On ESPHome, the component's telnet bridge (`telnet_port`, off by
-default) streams every frame as hex; see [configuration.md](configuration.md).
+Explorer. On ESPHome, the component's debug port (`debug_port`, off by
+default) carries every frame as hex on its `raw` channel, encrypted with the
+API key, and `scripts/fp2_debug.py --bridge` keeps tools written for the old
+telnet bridge working ([configuration.md](configuration.md#debug-port)).
 
 ## How to verify a claim
 

@@ -10,6 +10,7 @@
 #include <cerrno>
 #include <cmath>
 #include <cstdint>
+#include <fcntl.h>
 #include <vector>
 #include <esp_flash.h>
 #include <esp_partition.h>
@@ -56,6 +57,18 @@ static const char *posture_name(uint8_t raw) {
     case 2: return "standing";
     case 3: return "lying";
     default: return "none";
+  }
+}
+
+static std::string proximity_event_name(uint8_t state) {
+  switch (state) {
+    case 0: return "present";
+    case 1: return "none";
+    case 2:
+    case 4: return "motion";
+    case 6: return "receding";
+    case 7: return "approaching";
+    default: return "code_" + std::to_string(state);
   }
 }
 
@@ -167,6 +180,7 @@ void FP2Component::publish_mode_scoped_sensor_reset_(uint8_t scene_mode) {
     if (heart_rate_sensor_ != nullptr)       heart_rate_sensor_->publish_state(NAN);
     if (respiration_rate_sensor_ != nullptr) respiration_rate_sensor_->publish_state(NAN);
     if (heart_rate_dev_sensor_ != nullptr)   heart_rate_dev_sensor_->publish_state(NAN);
+    if (sleep_event_sensor_ != nullptr)      sleep_event_sensor_->publish_state(NAN);
     hr_window_.clear();
     last_vitals_millis_ = 0;
   }
@@ -182,12 +196,21 @@ void FP2Component::publish_mode_scoped_sensor_reset_(uint8_t scene_mode) {
     for (auto &z : zones_) {
       z->publish_presence(false);
       z->publish_motion(false);
+      z->publish_approach(false);
       if (z->posture_sensor != nullptr)          z->posture_sensor->publish_state("none");
       if (z->zone_people_count_sensor != nullptr) z->zone_people_count_sensor->publish_state(0);
     }
     if (global_motion_sensor_ != nullptr)     global_motion_sensor_->publish_state(false);
     if (people_count_sensor_ != nullptr)      people_count_sensor_->publish_state(0);
+    if (peak_people_count_sensor_ != nullptr) peak_people_count_sensor_->publish_state(0);
+    if (new_tracks_count_sensor_ != nullptr)  new_tracks_count_sensor_->publish_state(0);
+    if (people_entries_sensor_ != nullptr)    people_entries_sensor_->publish_state(NAN);
+    if (dwell_time_sensor_ != nullptr)        dwell_time_sensor_->publish_state(NAN);
     if (walking_distance_sensor_ != nullptr)  walking_distance_sensor_->publish_state(NAN);
+    if (max_target_speed_sensor_ != nullptr)  max_target_speed_sensor_->publish_state(NAN);
+    if (max_target_snr_sensor_ != nullptr)    max_target_snr_sensor_->publish_state(NAN);
+    if (primary_posture_sensor_ != nullptr)   primary_posture_sensor_->publish_state("none");
+    if (proximity_event_sensor_ != nullptr)   proximity_event_sensor_->publish_state("none");
     if (target_tracking_sensor_ != nullptr)   target_tracking_sensor_->publish_state(EMPTY_TARGET_FRAME);
   }
 }
@@ -244,10 +267,25 @@ void FP2Component::setup() {
   perform_reset_();
   publish_radar_state_("Booting");
 
-  // Telnet bridge: debug-only, started only when telnet_port is configured.
-  if (telnet_port_ != 0) {
-    start_telnet_();
+#ifdef USE_FP2_DEBUG_PORT
+  // Debug port: off unless its switch says otherwise (ALWAYS_OFF by default).
+  debug_server_.set_command_handler(
+      [this](const std::string &cmd, const std::string &args) { return this->debug_command_(cmd, args); });
+  debug_server_.set_on_idle([this]() {
+    if (debug_raw_mode_) {
+      debug_raw_mode_ = false;  // never leave the radar gagged with nobody connected
+      last_radar_frame_millis_ = millis();
+      ESP_LOGW(TAG, "Debug port: last client left, raw mode off");
+    }
+  });
+  bool debug_on = false;
+  if (debug_port_switch_ != nullptr) {
+    auto initial = debug_port_switch_->get_initial_state_with_restore_mode();
+    debug_on = initial.has_value() && *initial;
+    debug_port_switch_->publish_state(debug_on);
   }
+  set_debug_port_enabled(debug_on);
+#endif
 }
 
 void FP2Component::perform_reset_() {
@@ -276,6 +314,11 @@ void FP2Component::perform_reset_() {
     // Device usually starts with it OFF.
     this->location_report_switch_->publish_state(false);
   }
+  if (this->pet_filter_switch_ != nullptr) {
+    // Always OFF at boot so 0x0163 never silently suppresses presence.
+    this->pet_filter_enabled_ = false;
+    this->pet_filter_switch_->publish_state(false);
+  }
 }
 
 void FP2Component::set_location_reporting_enabled(bool enabled) {
@@ -292,6 +335,35 @@ void FP2LocationSwitch::write_state(bool state) {
   if (this->parent_ != nullptr) {
     this->parent_->set_location_reporting_enabled(state);
   }
+  this->publish_state(state);
+}
+
+void FP2Component::set_pet_filter_enabled(bool enabled) {
+  this->pet_filter_enabled_ = enabled;
+  if (!init_done_ || disable_extended_reports_)
+    return;  // init sends it
+  // FW1 0x19164: 0x0163 TRUE saves 0x0111 and forces it to 3; FALSE puts the
+  // saved value back. While it is TRUE (mode 3), 0x22770 refuses any 0x0111
+  // but 3. So write the sensitivity before turning the filter on, so it is the
+  // value saved, and again after turning it off, in case nothing was saved.
+  if (enabled) {
+    enqueue_command_(OpCode::WRITE, AttrId::PRESENCE_DETECT_SENSITIVITY, global_presence_sensitivity_);
+    enqueue_command_(OpCode::WRITE, AttrId::TARGET_TYPE_ENABLE, true);
+  } else {
+    enqueue_command_(OpCode::WRITE, AttrId::TARGET_TYPE_ENABLE, false);
+    enqueue_command_(OpCode::WRITE, AttrId::PRESENCE_DETECT_SENSITIVITY, global_presence_sensitivity_);
+  }
+}
+
+void FP2PetFilterSwitch::write_state(bool state) {
+  if (this->parent_ == nullptr)
+    return;
+  if (state && this->parent_->extended_reports_disabled()) {
+    ESP_LOGW(TAG, "Pet filter: not sent, because disable_extended_reports is true");
+    this->publish_state(false);
+    return;
+  }
+  this->parent_->set_pet_filter_enabled(state);
   this->publish_state(state);
 }
 
@@ -570,8 +642,11 @@ void FP2CalibrateInterferenceButton::press_action() {
 }
 
 void FP2Component::loop() {
-  // Run any commands the telnet debug bridge received (main thread only).
-  telnet_drain_commands_();
+#ifdef USE_FP2_DEBUG_PORT
+  // Encrypted debug port: accept, handshake, commands, and send what the
+  // last loop queued (no-op while it is off).
+  debug_loop_();
+#endif
 
   // Publish restored operating mode once HA API client is connected
   if (!operating_mode_published_ && operating_mode_select_ != nullptr) {
@@ -647,16 +722,20 @@ void FP2Component::loop() {
     uint8_t byte;
     read_byte(&byte);
     last_rx_byte_millis_ = millis();
-    telnet_observe_rx_(byte);
-    // In raw mode the telnet client owns the UART — skip ESPHome's frame
-    // decode so no ACKs/commands get injected underneath the client.
-    if (!telnet_is_raw_mode_()) {
+#ifdef USE_FP2_DEBUG_PORT
+    debug_observe_rx_(byte);
+#endif
+    // In raw mode a debug-port client owns the UART: skip the frame decode
+    // so no ACKs or commands get injected underneath it.
+    if (!debug_raw_mode_) {
       handle_incoming_byte_(byte);
     }
     bytes_read++;
   }
-  // Flush accumulated RX bytes to the telnet client as one line per idle gap.
-  telnet_flush_rx_burst_();
+#ifdef USE_FP2_DEBUG_PORT
+  // Send the bytes read in this pass as one raw-channel line.
+  debug_flush_rx_burst_();
+#endif
 
 
   if (debug_mode_ && bytes_read > 0) {
@@ -781,7 +860,16 @@ void FP2Component::check_initialization_() {
     // / FW3 FUN_0002dd50. Sending 2 did nothing on a normal SIDE mount.
     enqueue_command_(OpCode::WRITE, AttrId::LEFT_RIGHT_REVERSE,
                      (uint8_t)(left_right_reverse_ ? 1 : 0));
-    enqueue_command_(OpCode::WRITE, AttrId::PRESENCE_DETECT_SENSITIVITY, global_presence_sensitivity_);
+    // 0x0163 and 0x0111 interact (see set_pet_filter_enabled). With the
+    // filter off, turn it off first so the radar takes the sensitivity (the
+    // radar keeps 0x0163 across a reset). With it on, the radar holds 3 and
+    // refuses any other 0x0111 (seen on build 100 as an ACK with status 1),
+    // so the sensitivity isn't sent; turning the filter off sends it again.
+    const bool want_pet_filter = pet_filter_enabled_ && !disable_extended_reports_;
+    if (!want_pet_filter) {
+      enqueue_command_(OpCode::WRITE, AttrId::TARGET_TYPE_ENABLE, false);                  // BOOL
+      enqueue_command_(OpCode::WRITE, AttrId::PRESENCE_DETECT_SENSITIVITY, global_presence_sensitivity_);
+    }
     enqueue_command_(OpCode::WRITE, AttrId::CLOSING_SETTING, (uint8_t) 1);
     enqueue_command_(OpCode::WRITE, AttrId::FALL_SENSITIVITY, fall_detection_sensitivity_);
     // Report-enable BOOLs. In FW1 (write handlers FUN_0002496c/23210/23e68/
@@ -791,11 +879,12 @@ void FP2Component::check_initialization_() {
     //   0x0157 POSTURE        -> 0x0154 per-track posture
     //   0x0158 PEOPLE_COUNT   -> 0x0166 realtime count, 0x0155 people/dwell
     //   0x0162 PEOPLE_NUMBER  -> 0x0164 / 0x0165 totals, 0x0175 per-zone count
-    //   0x0163 TARGET_TYPE    -> "AI target type"; forces PRESENCE_SENSITIVITY
-    //                            to 3 and re-reports 0x0111. Always FALSE here.
+    //   0x0163 TARGET_TYPE    -> pet / non-human filter; forces
+    //                            PRESENCE_SENSITIVITY to 3 and re-reports 0x0111.
+    //                            FALSE unless pet_filter_switch is on.
     // Each flag is enabled only when an entity consumes its reports. Commit
     // d7e8c9a saw 0x0103/0x0104 go silent with all four TRUE; 0x0163 (the
-    // sensitivity override) is the likely cause, and it stays FALSE.
+    // sensitivity override) is the likely cause, so it is off at boot.
     // disable_extended_reports: true restores the all-FALSE behaviour.
     // Zone people counts come from byte 13 (zone ID) of the 0x0117 records,
     // which need no enable. 0x0158 only adds 0x0155 (zone visits/dwell per
@@ -803,14 +892,17 @@ void FP2Component::check_initialization_() {
     // off. 0x0162 enables 0x0164 (live total) plus the 60 s peaks
     // 0x0165/0x0175, which are logged only.
     bool want_posture = posture_reports_wanted_();
-    bool want_totals = people_count_sensor_ != nullptr;
+    bool want_totals = (people_count_sensor_ != nullptr || peak_people_count_sensor_ != nullptr);
+    bool want_counting = (new_tracks_count_sensor_ != nullptr || people_entries_sensor_ != nullptr);
     if (disable_extended_reports_) {
       want_totals = false;
+      want_counting = false;
     }
-    enqueue_command_(OpCode::WRITE, AttrId::PEOPLE_COUNT_REPORT_ENABLE, false);         // BOOL
-    enqueue_command_(OpCode::WRITE, AttrId::PEOPLE_NUMBER_ENABLE, want_totals);        // BOOL
-    enqueue_command_(OpCode::WRITE, AttrId::TARGET_TYPE_ENABLE, false);                              // BOOL
-    enqueue_command_(OpCode::WRITE, AttrId::POSTURE_REPORT_ENABLE, want_posture);                    // BOOL
+    enqueue_command_(OpCode::WRITE, AttrId::PEOPLE_COUNT_REPORT_ENABLE, want_counting);  // BOOL
+    enqueue_command_(OpCode::WRITE, AttrId::PEOPLE_NUMBER_ENABLE, want_totals);          // BOOL
+    if (want_pet_filter)
+      enqueue_command_(OpCode::WRITE, AttrId::TARGET_TYPE_ENABLE, true);                    // BOOL
+    enqueue_command_(OpCode::WRITE, AttrId::POSTURE_REPORT_ENABLE, want_posture);        // BOOL
     // SLEEP_REPORT_ENABLE isn't part of init; set_operating_mode() sends it.
     //
     // LOCATION_REPORT_ENABLE (0x0112) — gates the 0x0117 target stream.
@@ -824,7 +916,8 @@ void FP2Component::check_initialization_() {
     enqueue_command_(OpCode::WRITE, AttrId::LOCATION_REPORT_ENABLE,
                      !fall_only_mode_active_);  // BOOL
     enqueue_command_(OpCode::WRITE, AttrId::WALL_CORNER_POS, mounting_position_);
-    enqueue_command_(OpCode::WRITE, AttrId::DWELL_TIME_ENABLE, (uint8_t)(dwell_time_enable_ ? 1 : 0));
+    enqueue_command_(OpCode::WRITE, AttrId::DWELL_TIME_ENABLE,
+                     (uint8_t)((dwell_time_enable_ || dwell_time_sensor_ != nullptr) ? 1 : 0));
     enqueue_command_(OpCode::WRITE, AttrId::WALK_DISTANCE_ENABLE,
                      (uint8_t)(walking_distance_sensor_ != nullptr ? 1 : 0));
     // THERMO_EN (0x0138) is the radar's *thermograph* (heat-map) switch, not
@@ -943,8 +1036,12 @@ void FP2Component::check_initialization_() {
     // occupancy. The handler (FW1 FUN_00022e70) stores value == 0 in
     // cfg+0xb01+id and saves only on a change; new zones start with the
     // events on.
+    // 0x0153 per zone: enable (1) only for zones with zone_approach configured;
+    // keep 0 for all other zones so 0x0115 approach/away (0x10/0x20) events do
+    // not fire outside the zone unnecessarily.
     for (const auto &zone : zones_) {
-        enqueue_command_(OpCode::WRITE, AttrId::ZONE_CLOSE_AWAY_ENABLE, (uint16_t)(zone->id << 8));
+        uint16_t val = static_cast<uint16_t>((zone->id << 8) | (zone->approach_sensor != nullptr ? 1 : 0));
+        enqueue_command_(OpCode::WRITE, AttrId::ZONE_CLOSE_AWAY_ENABLE, val);
     }
 
 
@@ -1005,6 +1102,7 @@ void FP2Component::check_initialization_() {
       for (const auto &zone : zones_) {
         zone->publish_presence(false);
         zone->publish_motion(false);
+        zone->publish_approach(false);
         if (zone->posture_sensor != nullptr) {
           zone->posture_sensor->publish_state("none");
         }
@@ -1015,6 +1113,10 @@ void FP2Component::check_initialization_() {
       }
       if (global_motion_sensor_ != nullptr) global_motion_sensor_->publish_state(false);
       if (people_count_sensor_ != nullptr) people_count_sensor_->publish_state(0);
+      if (max_target_speed_sensor_ != nullptr) max_target_speed_sensor_->publish_state(0.0f);
+      if (max_target_snr_sensor_ != nullptr) max_target_snr_sensor_->publish_state(0.0f);
+      if (primary_posture_sensor_ != nullptr) primary_posture_sensor_->publish_state("none");
+      if (proximity_event_sensor_ != nullptr) proximity_event_sensor_->publish_state("none");
       if (fall_detection_sensor_ != nullptr) fall_detection_sensor_->publish_state(false);
       if (!have_fresh_vitals) {
         if (sleep_state_sensor_ != nullptr) sleep_state_sensor_->publish_state("none");
@@ -1151,17 +1253,10 @@ void FP2Component::write_frame_(OpCode op, uint8_t seq, const std::vector<uint8_
   frame.push_back((crc >> 8) & 0xFF);
 
   write_array(frame);
-  // Telnet client sees our TX frames too — useful for Python scripts to see
-  // what the ESP is injecting vs what it's receiving.
-  if (telnet_client_fd_ >= 0) {
-    char line[256];
-    int pos = snprintf(line, sizeof(line), "TXLOG t=%u", (unsigned) millis());
-    for (size_t i = 0; i < frame.size() && pos + 4 < (int) sizeof(line); i++) {
-      pos += snprintf(line + pos, sizeof(line) - pos, " %02X", frame[i]);
-    }
-    pos += snprintf(line + pos, sizeof(line) - pos, "\n");
-    telnet_send_line_(line);
-  }
+#ifdef USE_FP2_DEBUG_PORT
+  // Raw-channel clients see the frames the component sends too.
+  debug_emit_tx_(frame);
+#endif
 }
 
 // ACK a radar REPORT immediately, in stock format: payload
@@ -1463,13 +1558,29 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
         break;
 
     case AttrId::DEBUG_LOG:
-        // 0x0201 — Debug log string from radar MCU (only when debug_mode enabled)
-        if (debug_mode_ && payload.size() >= 5 && payload[2] == 0x05) {
+        // 0x0201 — Debug log string from radar MCU
+        if ((debug_mode_ || debug_log_sensor_ != nullptr || debug_wants_(DEBUG_CH_EVENTS)) &&
+            payload.size() >= 5 && payload[2] == 0x05) {
             // STRING type: [SubID 2B] [Type 0x05] [Len_HI] [Len_LO] [chars...]
             uint16_t str_len = (payload[3] << 8) | payload[4];
             if (payload.size() >= 5 + str_len) {
                 std::string msg(payload.begin() + 5, payload.begin() + 5 + str_len);
-                ESP_LOGW(TAG, "[RADAR] %s", msg.c_str());
+                while (!msg.empty() && msg.back() == '\0') {
+                    msg.pop_back();
+                }
+                if (debug_mode_) {
+                    ESP_LOGW(TAG, "[RADAR] %s", msg.c_str());
+                }
+                if (debug_log_sensor_ != nullptr) {
+                    if (msg.size() > 255) {
+                        debug_log_sensor_->publish_state(msg.substr(0, 255));
+                    } else {
+                        debug_log_sensor_->publish_state(msg);
+                    }
+                }
+                if (debug_wants_(DEBUG_CH_EVENTS)) {
+                    debug_emit_debug_(msg);
+                }
             }
         }
         break;
@@ -1497,6 +1608,13 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
             // 0x08. 0x10 / 0x20 (approach / move away) fire for targets in a
             // margin around the zone, outside it, so they change nothing;
             // the component turns them off with 0x0153 = 0.
+            if (debug_wants_(DEBUG_CH_EVENTS)) {
+                char buf[96];
+                int n = snprintf(buf, sizeof(buf),
+                                 "{\"t\":%" PRIu32 ",\"type\":\"zone_motion\",\"zone\":%u,\"code\":%u}\n",
+                                 millis(), (unsigned) zone_id, (unsigned) state);
+                if (n > 0) debug_emit_(DEBUG_CH_EVENTS, buf, std::min<size_t>(n, sizeof(buf) - 1));
+            }
             bool known = true, active = false;
             switch (state) {
               case 0x01:  // someone entered
@@ -1506,10 +1624,16 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
               case 0x02:  // last person leaving
               case 0x08:  // zone empty
                 break;
-              case 0x10:  // a target came near the zone (may be outside it)
-              case 0x20:  // a target moved away from it
+              case 0x10:  // a target came near the zone (approach margin)
+              case 0x20:  // a target moved away from the zone
                 known = false;
-                ESP_LOGD(TAG, "Zone %u: approach/away event 0x%02X, ignored", zone_id, state);
+                for (auto &z : zones_) {
+                  if (z->id == zone_id) {
+                    z->publish_approach(state == 0x10);
+                    break;
+                  }
+                }
+                ESP_LOGD(TAG, "Zone %u: approach/away event 0x%02X", zone_id, state);
                 break;
               default:
                 known = false;
@@ -1540,6 +1664,20 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
             if (global_motion_sensor_ != nullptr) {
                 global_motion_sensor_->publish_state(active);
             }
+            if (proximity_event_sensor_ != nullptr || debug_wants_(DEBUG_CH_EVENTS)) {
+                std::string ev = proximity_event_name(state);
+                if (proximity_event_sensor_ != nullptr &&
+                    (!proximity_event_sensor_->has_state() || proximity_event_sensor_->state != ev)) {
+                    proximity_event_sensor_->publish_state(ev);
+                }
+                if (debug_wants_(DEBUG_CH_EVENTS)) {
+                    char buf[96];
+                    int n = snprintf(buf, sizeof(buf),
+                                     "{\"t\":%" PRIu32 ",\"type\":\"motion\",\"code\":%u,\"event\":\"%s\"}\n",
+                                     millis(), (unsigned) state, ev.c_str());
+                    if (n > 0) debug_emit_(DEBUG_CH_EVENTS, buf, std::min<size_t>(n, sizeof(buf) - 1));
+                }
+            }
             ESP_LOGD(TAG, "Global motion report: state=%u active=%s", state, active ? "yes" : "no");
         }
         break;
@@ -1548,6 +1686,14 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
         if (payload.size() == 4 && payload[2]  == 0x00) {
             uint8_t state = payload[3];
             bool present = (state != 0);
+
+            if (debug_wants_(DEBUG_CH_EVENTS)) {
+                char buf[96];
+                int n = snprintf(buf, sizeof(buf),
+                                 "{\"t\":%" PRIu32 ",\"type\":\"presence\",\"state\":%u,\"present\":%s}\n",
+                                 millis(), (unsigned) state, present ? "true" : "false");
+                if (n > 0) debug_emit_(DEBUG_CH_EVENTS, buf, std::min<size_t>(n, sizeof(buf) - 1));
+            }
 
             // Sleep-mode guard: FW3 emits 0x0104=0 for a stationary sleeper
             // even while GTrack has an active track and 0x0159 vitals are
@@ -1578,6 +1724,7 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
                 for (auto &z : zones_) {
                     z->publish_presence(false);
                     z->publish_motion(false);
+                    z->publish_approach(false);
                     if (z->zone_people_count_sensor != nullptr) {
                         z->zone_people_count_sensor->publish_state(0);
                     }
@@ -1587,6 +1734,18 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
                 }
                 if (people_count_sensor_ != nullptr) {
                     people_count_sensor_->publish_state(0);
+                }
+                if (max_target_speed_sensor_ != nullptr) {
+                    max_target_speed_sensor_->publish_state(0.0f);
+                }
+                if (max_target_snr_sensor_ != nullptr) {
+                    max_target_snr_sensor_->publish_state(0.0f);
+                }
+                if (primary_posture_sensor_ != nullptr) {
+                    primary_posture_sensor_->publish_state("none");
+                }
+                if (proximity_event_sensor_ != nullptr) {
+                    proximity_event_sensor_->publish_state("none");
                 }
                 // FW1 sends no 0x0117 frame once the count is 0, so the last
                 // target list would stay on the map: clear it here.
@@ -1627,6 +1786,9 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
             // The most people seen in the last ~60 s (FW1 keeps a 400-frame
             // window peak), sent on change. Not a live count: 0x0164 is.
             ESP_LOGD(TAG, "People peak over the last minute (0x0165): %u", (unsigned) count);
+            if (peak_people_count_sensor_ != nullptr) {
+                peak_people_count_sensor_->publish_state((float) count);
+            }
         }
         break;
 
@@ -1642,6 +1804,13 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
             if (people_count_sensor_ != nullptr) {
                 people_count_sensor_->publish_state((float) count);
             }
+            if (debug_wants_(DEBUG_CH_EVENTS)) {
+                char buf[80];
+                int n = snprintf(buf, sizeof(buf),
+                                 "{\"t\":%" PRIu32 ",\"type\":\"people\",\"count\":%" PRIu32 "}\n",
+                                 millis(), count);
+                if (n > 0) debug_emit_(DEBUG_CH_EVENTS, buf, std::min<size_t>(n, sizeof(buf) - 1));
+            }
         }
         break;
 
@@ -1652,6 +1821,9 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
                 | ((uint32_t) payload[5]) << 8
                 | ((uint32_t) payload[6]);
             ESP_LOGD(TAG, "Received realtime count report: %" PRIu32 "", count);
+            if (new_tracks_count_sensor_ != nullptr) {
+                new_tracks_count_sensor_->publish_state((float) count);
+            }
         }
         break;
 
@@ -1711,14 +1883,21 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
 
                 // Not an occupancy count: FW1 FUN_0001670c adds 1 each time a
                 // track enters the zone, and FUN_000156cc reports and zeroes
-                // the counters about every 30 min. Logged only (and 0x0158,
-                // which enables it, is no longer sent).
+                // the counters about every 30 min.
                 if (zone_id == 0) {
                     ESP_LOGD(TAG, "Whole room: %u entries, %u s dwell since the last report (0x0155)",
                              people_count, (unsigned) dwell_time);
                 } else {
                     ESP_LOGD(TAG, "Zone %u: %u entries, %u s dwell since the last report (0x0155)",
                              zone_id, people_count, (unsigned) dwell_time);
+                }
+                // The global sensors are the whole room: zone 0 only. Each
+                // zone's own report follows it in the same burst.
+                if (zone_id == 0 && people_entries_sensor_ != nullptr) {
+                    people_entries_sensor_->publish_state((float) people_count);
+                }
+                if (zone_id == 0 && dwell_time_sensor_ != nullptr) {
+                    dwell_time_sensor_->publish_state((float) dwell_time);
                 }
             }
         }
@@ -1836,6 +2015,17 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
                          "Vitals 0x0159: tid=%u HR=%u bpm (conf=%u) BR=%u br/min (conf=%u) "
                          "state=%u stage=%u evt=%u",
                          tid, hr_bpm, hr_cnf, br_bpm, br_cnf, sstate, sstage, evt);
+                if (debug_wants_(DEBUG_CH_EVENTS)) {
+                    char buf[192];
+                    int n = snprintf(buf, sizeof(buf),
+                                     "{\"t\":%" PRIu32 ",\"type\":\"vitals\",\"tid\":%u,"
+                                     "\"hr\":%u,\"hr_conf\":%u,\"br\":%u,\"br_conf\":%u,"
+                                     "\"state\":%u,\"stage\":%u,\"evt\":%u}\n",
+                                     millis(), (unsigned) tid, (unsigned) hr_bpm, (unsigned) hr_cnf,
+                                     (unsigned) br_bpm, (unsigned) br_cnf, (unsigned) sstate,
+                                     (unsigned) sstage, (unsigned) evt);
+                    if (n > 0) debug_emit_(DEBUG_CH_EVENTS, buf, std::min<size_t>(n, sizeof(buf) - 1));
+                }
                 if (heart_rate_sensor_ != nullptr) {
                     heart_rate_sensor_->publish_state(hr_bpm > 0 ? (float) hr_bpm : NAN);
                 }
@@ -1887,7 +2077,11 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
     case AttrId::SLEEP_EVENT:
         // Sleep event: UINT8 (type of sleep event)
         if (payload.size() >= 4 && payload[2] == 0x00) {
-            ESP_LOGI(TAG, "Sleep event: type=%u", payload[3]);
+            uint8_t ev = payload[3];
+            ESP_LOGI(TAG, "Sleep event: type=%u", ev);
+            if (sleep_event_sensor_ != nullptr) {
+                sleep_event_sensor_->publish_state((float) ev);
+            }
         }
         break;
 
@@ -1899,8 +2093,19 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
         // frame instead (handle_location_tracking_report_). Logged only.
         if (payload.size() >= 5 && payload[2] == 0x01) {
             uint8_t track_id = payload[3];
+            uint8_t pos_raw = payload[4];
             uint8_t zone_id = track_id < track_zone_.size() ? track_zone_[track_id] : 0;
-            ESP_LOGD(TAG, "Target Posture: track %u (zone %u) = %s", track_id, zone_id, posture_name(payload[4]));
+            const char *pname = posture_name(pos_raw);
+            ESP_LOGD(TAG, "Target Posture: track %u (zone %u) = %s", track_id, zone_id, pname);
+            if (debug_wants_(DEBUG_CH_EVENTS)) {
+                char buf[128];
+                int n = snprintf(buf, sizeof(buf),
+                                 "{\"t\":%" PRIu32 ",\"type\":\"posture\",\"slot\":%u,"
+                                 "\"zone\":%u,\"pos\":%u,\"name\":\"%s\"}\n",
+                                 millis(), (unsigned) track_id, (unsigned) zone_id,
+                                 (unsigned) pos_raw, pname);
+                if (n > 0) debug_emit_(DEBUG_CH_EVENTS, buf, std::min<size_t>(n, sizeof(buf) - 1));
+            }
         }
         break;
 
@@ -1927,6 +2132,13 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
             uint8_t state = payload[4];
             if (zone_id == 0) break;  // Zone 0 is invalid (stock rejects it)
             ESP_LOGI(TAG, "Zone Presence Report: Zone %d = %s (raw=%u)", zone_id, state ? "ON" : "OFF", state);
+            if (debug_wants_(DEBUG_CH_EVENTS)) {
+                char buf[96];
+                int n = snprintf(buf, sizeof(buf),
+                                 "{\"t\":%" PRIu32 ",\"type\":\"zone_presence\",\"zone\":%u,\"present\":%s}\n",
+                                 millis(), (unsigned) zone_id, state ? "true" : "false");
+                if (n > 0) debug_emit_(DEBUG_CH_EVENTS, buf, std::min<size_t>(n, sizeof(buf) - 1));
+            }
 
             for (auto &z : zones_) {
                 if (z->id == zone_id) {
@@ -2045,6 +2257,11 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
   //
   // When sleep_mode_active_ we route to the vitals decode; otherwise to the
   // tracking decode.
+  // Unthrottled live NDJSON radar stream (zero-cost when no clients connected).
+  if (debug_wants_(DEBUG_CH_TARGETS)) {
+    debug_emit_targets_(payload);
+  }
+
   if (this->sleep_mode_active_) {
     // 2026-04-22: FW3 canonical vitals channel is SubID 0x0159 (handled in
     // AttrId::SLEEP_DATA) — ungated, fires every ~6s whenever a track is
@@ -2084,20 +2301,63 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
     std::array<uint8_t, 31> per_zone{};
     std::array<uint8_t, 31> zone_posture{};  // 0 = no posture seen in the zone
     const bool postures = posture_reports_wanted_();
+    uint8_t primary_posture = 0;
+    int max_speed_cm_s = 0;
+    uint16_t max_snr = 0;
     uint8_t n = payload.size() > 5 ? payload[5] : 0;
     for (int i = 0; i < n; i++) {
       size_t off = 6 + (size_t) i * 14;
       if (off + 14 > payload.size())
         break;
       uint8_t tid = payload[off];
-      uint8_t zid = payload[off + 13];
+      int16_t spd_raw = static_cast<int16_t>((static_cast<uint16_t>(payload[off + 7]) << 8) | payload[off + 8]);
+      int spd_abs = std::abs(static_cast<int>(spd_raw));
+      if (spd_abs > max_speed_cm_s)
+        max_speed_cm_s = spd_abs;
+      uint16_t snr = (static_cast<uint16_t>(payload[off + 9]) << 8) | payload[off + 10];
+      if (snr > max_snr)
+        max_snr = snr;
       uint8_t raw = payload[off + 12];
+      uint8_t zid = payload[off + 13];
+      if (postures && primary_posture == 0 && raw >= 1 && raw <= 3)
+        primary_posture = raw;
       if (tid < track_zone_.size())
         track_zone_[tid] = zid;
       if (zid > 0 && zid < per_zone.size()) {
         per_zone[zid]++;
         if (postures && zone_posture[zid] == 0 && raw >= 1 && raw <= 3)
           zone_posture[zid] = raw;
+      }
+    }
+    if (postures && primary_posture_sensor_ != nullptr) {
+      const char *p = posture_name(primary_posture);
+      if (!primary_posture_sensor_->has_state() || primary_posture_sensor_->state != p)
+        primary_posture_sensor_->publish_state(p);
+    }
+    if (max_target_speed_sensor_ != nullptr || max_target_snr_sensor_ != nullptr) {
+      const uint32_t now_ms = millis();
+      const bool due = (n == 0) || (now_ms - last_speed_snr_publish_millis_ >= target_tracking_interval_ms_);
+      if (due) {
+        bool published = false;
+        if (max_target_speed_sensor_ != nullptr) {
+          float spd_m_s = static_cast<float>(max_speed_cm_s) / 100.0f;
+          float last = max_target_speed_sensor_->get_raw_state();
+          if (std::isnan(last) || std::abs(spd_m_s - last) >= 0.01f) {
+            max_target_speed_sensor_->publish_state(spd_m_s);
+            published = true;
+          }
+        }
+        if (max_target_snr_sensor_ != nullptr) {
+          float snr_f = static_cast<float>(max_snr);
+          float last = max_target_snr_sensor_->get_raw_state();
+          if (std::isnan(last) || std::abs(snr_f - last) >= 1.0f) {
+            max_target_snr_sensor_->publish_state(snr_f);
+            published = true;
+          }
+        }
+        if (published || n == 0) {
+          last_speed_snr_publish_millis_ = now_ms;
+        }
       }
     }
     for (auto *z : zones_) {
@@ -2155,7 +2415,7 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
 bool FP2Component::posture_reports_wanted_() const {
   if (disable_extended_reports_)
     return false;
-  if (heatmap_sensor_ != nullptr)
+  if (heatmap_sensor_ != nullptr || primary_posture_sensor_ != nullptr)
     return true;
   for (auto *z : zones_)
     if (z->posture_sensor != nullptr)
@@ -2237,6 +2497,13 @@ void FP2Component::handle_temperature_report_(const std::vector<uint8_t> &payloa
         uint16_t temp = payload[3] << 8 | payload[4];
         if (radar_temperature_sensor_ != nullptr) {
             radar_temperature_sensor_->publish_state(temp);
+        }
+        if (debug_wants_(DEBUG_CH_EVENTS)) {
+            char buf[64];
+            int n = snprintf(buf, sizeof(buf),
+                             "{\"t\":%" PRIu32 ",\"type\":\"temp\",\"c\":%u}\n",
+                             millis(), (unsigned) temp);
+            if (n > 0) debug_emit_(DEBUG_CH_EVENTS, buf, std::min<size_t>(n, sizeof(buf) - 1));
         }
         ESP_LOGV(TAG, "Radar temperature report: %d", temp);
     } else {
@@ -2482,12 +2749,30 @@ std::string FP2Component::grid_to_hex_card_format(const GridMap &grid) {
   return result;
 }
 
+std::string FP2Component::grid_to_hex_full_format(const GridMap &grid) {
+  std::string result;
+  result.reserve(80);  // 20 rows * 2 bytes * 2 hex chars (full 10 m x 8 m radar grid)
+  for (int i = 0; i < 40; i++) {
+    char hex[3];
+    snprintf(hex, sizeof(hex), "%02x", grid[i]);
+    result += hex;
+  }
+  return result;
+}
+
 void FP2Component::dump_config() {
   ESP_LOGCONFIG(TAG, "Aqara FP2 (built " __DATE__ " " __TIME__ "):");
   ESP_LOGCONFIG(TAG, "  Debug Mode: %s", debug_mode_ ? "ON" : "OFF");
   ESP_LOGCONFIG(TAG, "  Emulate Stock (skip init burst): %s", emulate_stock_ ? "ON" : "OFF");
   ESP_LOGCONFIG(TAG, "  Mounting Position: %d", mounting_position_);
   ESP_LOGCONFIG(TAG, "  Zones: %d", zones_.size());
+#ifdef USE_FP2_DEBUG_PORT
+  {
+    ESP_LOGCONFIG(TAG, "  Debug Port: %u (Noise with the pre-shared key; commands %s; %s)",
+                  (unsigned) debug_server_.port(), debug_server_.commands_allowed() ? "on" : "off",
+                  debug_server_.is_enabled() ? "on" : "off until its switch is turned on");
+  }
+#endif
   if (reset_pin_ != nullptr) {
     LOG_PIN("  Reset Pin: ", reset_pin_);
   }
@@ -2566,15 +2851,25 @@ void FP2Component::json_get_map_data(JsonObject root) {
   root["heatmap"] = heatmap_sensor_ != nullptr;
 
   // Live grids (an unset grid is reported as empty).
+  // Keep 56-char (14-row) fields for existing Lovelace cards, plus 80-char
+  // (full 20x16 = 10 m x 8 m) *_full fields for full-grid consumers.
+  root["full_rows"] = 20;
+  root["full_cols"] = 16;
   static const char *const KEYS[3] = {"edge_grid", "exit_grid", "interference_grid"};
+  static const char *const FULL_KEYS[3] = {"edge_grid_full", "exit_grid_full", "interference_grid_full"};
   static const char *const NAMES[3] = {"edge", "exit", "interference"};
   JsonObject overrides = root["overrides"].to<JsonObject>();
   for (int i = 0; i < 3; i++) {
     auto layer = static_cast<MapLayer>(i);
-    root[KEYS[i]] = grid_to_hex_card_format(layer_has_(layer) ? layer_grid_(layer) : GridMap{});
+    const GridMap &g = layer_has_(layer) ? layer_grid_(layer) : GridMap{};
+    root[KEYS[i]] = grid_to_hex_card_format(g);
+    root[FULL_KEYS[i]] = grid_to_hex_full_format(g);
     overrides[NAMES[i]] = layer_state_[i].overridden;
   }
-  if (has_learned_exit_grid_) root["learned_exit_grid"] = grid_to_hex_card_format(learned_exit_grid_);
+  if (has_learned_exit_grid_) {
+    root["learned_exit_grid"] = grid_to_hex_card_format(learned_exit_grid_);
+    root["learned_exit_grid_full"] = grid_to_hex_full_format(learned_exit_grid_);
+  }
 
   JsonArray zones_array = root["zones"].to<JsonArray>();
   for (size_t i = 0; i < zones_.size(); i++) {
@@ -2587,6 +2882,7 @@ void FP2Component::json_get_map_data(JsonObject root) {
     zone_obj["label_overridden"] = zone->label_overridden;
     zone_obj["sensitivity"] = zone->sensitivity;
     zone_obj["grid"] = grid_to_hex_card_format(zone->grid);
+    zone_obj["grid_full"] = grid_to_hex_full_format(zone->grid);
     zone_obj["overridden"] = zone->overridden;
     // Friendly names of the zone's entities. "name" (the presence entity)
     // is kept for cards older than v2.
@@ -2722,8 +3018,9 @@ void FP2Component::send_zone_(FP2Zone *zone) {
     uint16_t sens_val = (zone->id << 8) | (zone->sensitivity & 0xFF);
     enqueue_command_(OpCode::WRITE, AttrId::ZONE_SENSITIVITY, sens_val);
     // A zone that was empty comes back with approach/away events on
-    // (FW1 FUN_0000ca10 clears cfg+0xb01+id); turn them off again.
-    enqueue_command_(OpCode::WRITE, AttrId::ZONE_CLOSE_AWAY_ENABLE, (uint16_t)(zone->id << 8));
+    // (FW1 FUN_0000ca10 clears cfg+0xb01+id); restore per-zone setting.
+    uint16_t close_away = static_cast<uint16_t>((zone->id << 8) | (zone->approach_sensor != nullptr ? 1 : 0));
+    enqueue_command_(OpCode::WRITE, AttrId::ZONE_CLOSE_AWAY_ENABLE, close_away);
   }
   zone->publish_map(grid_to_hex_card_format(zone->grid));
 }
@@ -2755,9 +3052,12 @@ void FP2Component::reset_map_to_yaml_() {
   global_preferences->sync();
 }
 
-// 56 hex chars (card format, rows 0-13) -> 40-byte radar grid.
-static bool parse_card_hex_grid(const char *hex, GridMap &out) {
-  if (hex == nullptr || strlen(hex) != 56) return false;
+// 56 hex chars (card format, rows 0-13) OR 80 hex chars (full 20x16 radar grid) -> 40-byte radar grid.
+static bool parse_card_hex_grid(const char *hex, GridMap &out, bool *is_full_20 = nullptr) {
+  if (hex == nullptr) return false;
+  const size_t len = strlen(hex);
+  if (len != 56 && len != 80) return false;
+  const int nbytes = static_cast<int>(len / 2);
   auto nibble = [](char c) -> int {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'a' && c <= 'f') return c - 'a' + 10;
@@ -2765,18 +3065,20 @@ static bool parse_card_hex_grid(const char *hex, GridMap &out) {
     return -1;
   };
   out.fill(0);
-  for (int i = 0; i < 28; i++) {
+  for (int i = 0; i < nbytes; i++) {
     int hi = nibble(hex[2 * i]), lo = nibble(hex[2 * i + 1]);
     if (hi < 0 || lo < 0) return false;
     out[i] = (uint8_t) ((hi << 4) | lo);
   }
+  if (is_full_20 != nullptr) *is_full_20 = (len == 80);
   return true;
 }
 
 // set_map_config: {"edge_grid": hex, "exit_grid": hex, "interference_grid": hex,
 //   "zones": [{"index": 0, "grid": hex, "sensitivity": 1-3, "label": "Desk"}]}
-// or {"reset": true}. Every zone field is optional; an empty label goes back
-// to the YAML name.
+// or {"reset": true}. Grids may be 56 hex chars (14 rows) or 80 hex chars
+// (full 20x16 radar grid). Every zone field is optional; an empty label goes
+// back to the YAML name.
 // Everything is validated before anything changes. Responds with
 // {"success": bool, "error": "...", "map": <json_get_map_data>}.
 void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
@@ -2801,18 +3103,20 @@ void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
 
   static const char *const KEYS[3] = {"edge_grid", "exit_grid", "interference_grid"};
   bool layer_set[3] = {false, false, false};
+  bool layer_full[3] = {false, false, false};
   GridMap layer_new[3]{};
   for (int i = 0; i < 3; i++) {
     JsonVariantConst v = in[KEYS[i]];
     if (v.isNull()) continue;
-    if (!v.is<const char *>() || !parse_card_hex_grid(v.as<const char *>(), layer_new[i]))
-      return fail("grids must be 56-character hex strings");
+    if (!v.is<const char *>() || !parse_card_hex_grid(v.as<const char *>(), layer_new[i], &layer_full[i]))
+      return fail("grids must be 56- or 80-character hex strings");
     layer_set[i] = true;
   }
 
   struct ZoneChange {
     FP2Zone *zone;
     bool set_grid;
+    bool full_grid;
     GridMap grid;
     uint8_t sensitivity;
     bool set_sensitivity;
@@ -2826,11 +3130,11 @@ void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
     for (JsonVariantConst z : zones_v.as<JsonArrayConst>()) {
       int idx = z["index"] | -1;
       if (idx < 0 || idx >= (int) zones_.size()) return fail("zone index out of range");
-      ZoneChange c{zones_[idx], false, {}, zones_[idx]->sensitivity, false, false, {}};
+      ZoneChange c{zones_[idx], false, false, {}, zones_[idx]->sensitivity, false, false, {}};
       JsonVariantConst g = z["grid"];
       if (!g.isNull()) {
-        if (!g.is<const char *>() || !parse_card_hex_grid(g.as<const char *>(), c.grid))
-          return fail("zone grids must be 56-character hex strings");
+        if (!g.is<const char *>() || !parse_card_hex_grid(g.as<const char *>(), c.grid, &c.full_grid))
+          return fail("zone grids must be 56- or 80-character hex strings");
         c.set_grid = true;
       }
       JsonVariantConst s = z["sensitivity"];
@@ -2858,13 +3162,13 @@ void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
   if (!layer_set[0] && !layer_set[1] && !layer_set[2] && zone_changes.empty())
     return fail("nothing to change");
 
-  // Apply, save, send. The card format covers rows 0-13 (0-7 m); keep rows
-  // 14-19 of the current grid (e.g. what auto-calibration marked further out).
+  // Apply, save, send. The 56-char card format covers rows 0-13 (0-7 m); keep
+  // rows 14-19 of the current grid unless a full 80-char (20x16) grid was sent.
   auto keep_far_rows = [](GridMap &dst, const GridMap &cur) { std::copy(cur.begin() + 28, cur.end(), dst.begin() + 28); };
   for (int i = 0; i < 3; i++) {
     if (!layer_set[i]) continue;
     auto layer = static_cast<MapLayer>(i);
-    if (layer_has_(layer)) keep_far_rows(layer_new[i], layer_grid_(layer));
+    if (!layer_full[i] && layer_has_(layer)) keep_far_rows(layer_new[i], layer_grid_(layer));
     layer_grid_(layer) = layer_new[i];
     layer_has_(layer) = true;
     persist_layer_(layer);
@@ -2885,7 +3189,7 @@ void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
     if (!c.set_grid && !c.set_sensitivity)
       continue;  // a rename only: the radar's map is unchanged
     if (c.set_grid) {
-      keep_far_rows(c.grid, c.zone->grid);
+      if (!c.full_grid) keep_far_rows(c.grid, c.zone->grid);
       c.zone->grid = c.grid;
     }
     c.zone->sensitivity = c.sensitivity;
@@ -3894,7 +4198,7 @@ void FP2Component::check_radar_watchdog_() {
   // Runs in every mode: FW3 sends the 0x0102 heartbeat every 15 frames at
   // the top of its per-frame function (fw3 0x6d66-0x6d7c), whether or not
   // anyone is in bed, as FW1/FW2 do every 8/10 frames.
-  if (telnet_raw_mode_ || post_ota_reset_deadline_ != 0)
+  if (debug_raw_mode_ || post_ota_reset_deadline_ != 0)
     return;
   uint32_t now = millis();
   if (last_radar_frame_millis_ == 0) {
@@ -3929,351 +4233,6 @@ void FP2Component::trigger_reboot_sensor() {
   // safe_reboot() runs ESPHome's shutdown hooks (flushes preferences, closes
   // the API cleanly) before restarting; esp_restart() skipped them.
   App.safe_reboot();
-}
-
-// ---------------------------------------------------------------------------
-// Telnet server — TCP bridge on telnet_port_ (default 6666)
-// ---------------------------------------------------------------------------
-//
-// Text protocol, one line per command. Line endings may be \n or \r\n.
-// Commands:
-//   TX <hex> [<hex> ...]   Write raw bytes to UART (hex pairs, space-separated
-//                          or packed). Checksum/CRC is caller's responsibility.
-//   MODE RAW               Stop ESPHome's UART decode path; client owns UART.
-//   MODE NORMAL            Resume normal ESPHome operation.
-//   RESET RADAR            Pulse GPIO13 and clear ESP-side init state.
-//   REBOOT ESP             esp_restart() — client will be disconnected.
-//   STATUS                 One line with mode, uptime, connection state.
-//   HELP                   List commands.
-// Asynchronous stream:
-//   RX t=<ms> <hex> ...    Each contiguous UART burst from the radar.
-//   TXLOG t=<ms> <hex> ... ESPHome's own TX frames (observability only).
-
-void FP2Component::start_telnet_() {
-  telnet_client_fd_ = -1;
-  telnet_listen_fd_ = -1;
-  telnet_cmd_mutex_ = xSemaphoreCreateMutex();
-  if (telnet_cmd_mutex_ == nullptr) {
-    ESP_LOGE(TAG, "Telnet: failed to create command mutex");
-    return;
-  }
-  BaseType_t ok = xTaskCreate(
-      &FP2Component::telnet_task_entry_,
-      "fp2_telnet",
-      6144,
-      this,
-      tskIDLE_PRIORITY + 1,
-      nullptr);
-  if (ok != pdPASS) {
-    ESP_LOGE(TAG, "Telnet: failed to create accept task");
-    return;
-  }
-  ESP_LOGW(TAG, "Telnet debug bridge listening on port %u — NO authentication; "
-           "anyone on the network can send raw radar frames. Remove telnet_port "
-           "from the YAML when you're done debugging.", (unsigned) telnet_port_);
-}
-
-// Runs on the main loop. Executes the command lines the telnet task queued.
-void FP2Component::telnet_drain_commands_() {
-  if (telnet_cmd_mutex_ == nullptr)
-    return;
-  std::deque<std::string> pending;
-  if (xSemaphoreTake(telnet_cmd_mutex_, 0) != pdTRUE)
-    return;
-  pending.swap(telnet_cmd_queue_);
-  xSemaphoreGive(telnet_cmd_mutex_);
-  for (const auto &line : pending) {
-    telnet_handle_command_(line);
-  }
-}
-
-void FP2Component::telnet_task_entry_(void *arg) {
-  auto *self = static_cast<FP2Component *>(arg);
-  self->telnet_task_run_();
-  vTaskDelete(nullptr);
-}
-
-void FP2Component::telnet_task_run_() {
-  // Wait for the lwip tcpip_thread mutex to be valid before calling
-  // lwip_socket() — otherwise we hit an assertion in sys_mutex_lock and the
-  // whole app panics. The mutex is initialized once esp_netif_init()
-  // completes. Easiest portable check: wait until any netif exists.
-  for (int i = 0; i < 200; i++) {  // up to ~20 s
-    esp_netif_t *any = esp_netif_next_unsafe(nullptr);
-    if (any != nullptr) {
-      break;
-    }
-    vTaskDelay(pdMS_TO_TICKS(100));
-  }
-  // Extra grace period so WiFi sta has actually started, not just esp_netif.
-  vTaskDelay(pdMS_TO_TICKS(2000));
-
-  struct sockaddr_in server_addr = {};
-  server_addr.sin_family = AF_INET;
-  server_addr.sin_addr.s_addr = htonl(INADDR_ANY);
-  server_addr.sin_port = htons(telnet_port_);
-
-  // Use lwip-prefixed names to avoid symbol collisions with ESPHome's own
-  // esphome::socket::Socket class and similar wrappers.
-  telnet_listen_fd_ = lwip_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-  if (telnet_listen_fd_ < 0) {
-    ESP_LOGE(TAG, "Telnet: socket() failed");
-    return;
-  }
-  int yes = 1;
-  lwip_setsockopt(telnet_listen_fd_, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
-  if (lwip_bind(telnet_listen_fd_, (struct sockaddr *) &server_addr, sizeof(server_addr)) < 0) {
-    ESP_LOGE(TAG, "Telnet: bind(%u) failed", (unsigned) telnet_port_);
-    lwip_close(telnet_listen_fd_);
-    telnet_listen_fd_ = -1;
-    return;
-  }
-  if (lwip_listen(telnet_listen_fd_, 1) < 0) {
-    ESP_LOGE(TAG, "Telnet: listen() failed");
-    lwip_close(telnet_listen_fd_);
-    telnet_listen_fd_ = -1;
-    return;
-  }
-
-  while (true) {
-    struct sockaddr_in client_addr = {};
-    socklen_t addrlen = sizeof(client_addr);
-    int new_fd = lwip_accept(telnet_listen_fd_, (struct sockaddr *) &client_addr, &addrlen);
-    if (new_fd < 0) {
-      vTaskDelay(pdMS_TO_TICKS(100));
-      continue;
-    }
-    // Only one client at a time — kick any existing client.
-    xSemaphoreTake(telnet_cmd_mutex_, portMAX_DELAY);
-    if (telnet_client_fd_ >= 0) {
-      const char *bye = "NOTICE new client connected, closing\n";
-      lwip_send(telnet_client_fd_, bye, strlen(bye), MSG_DONTWAIT);
-      lwip_close(telnet_client_fd_);
-    }
-    telnet_client_fd_ = new_fd;
-    xSemaphoreGive(telnet_cmd_mutex_);
-    ESP_LOGI(TAG, "Telnet: client connected (fd=%d)", new_fd);
-    const char *banner =
-        "# FP2 telnet bridge. TX <hex>, MODE RAW|NORMAL, RESET RADAR, "
-        "REBOOT ESP, STATUS, HELP\n";
-    lwip_send(new_fd, banner, strlen(banner), 0);
-
-    // Per-client read loop — parses commands line by line.
-    std::string line_buf;
-    char recv_buf[256];
-    while (true) {
-      ssize_t n = lwip_recv(new_fd, recv_buf, sizeof(recv_buf), 0);
-      if (n <= 0) {
-        ESP_LOGI(TAG, "Telnet: client disconnected");
-        break;
-      }
-      for (ssize_t i = 0; i < n; i++) {
-        char c = recv_buf[i];
-        if (c == '\r')
-          continue;
-        if (c == '\n') {
-          if (!line_buf.empty()) {
-            // Hand the command to loop(); never touch component state here.
-            bool queued = false;
-            if (xSemaphoreTake(telnet_cmd_mutex_, pdMS_TO_TICKS(100)) == pdTRUE) {
-              if (telnet_cmd_queue_.size() < 16) {
-                telnet_cmd_queue_.push_back(line_buf);
-                queued = true;
-              }
-              xSemaphoreGive(telnet_cmd_mutex_);
-            }
-            if (!queued) {
-              const char *busy = "ERR busy, command dropped\n";
-              lwip_send(new_fd, busy, strlen(busy), 0);
-            }
-            line_buf.clear();
-          }
-        } else {
-          if (line_buf.size() < 512)
-            line_buf.push_back(c);
-        }
-      }
-    }
-    telnet_close_client_();
-  }
-}
-
-void FP2Component::telnet_close_client_() {
-  // Close under the mutex so loop()'s telnet_send_line_ never acts on an fd
-  // number that has been closed and possibly reused by another socket.
-  xSemaphoreTake(telnet_cmd_mutex_, portMAX_DELAY);
-  if (telnet_client_fd_ >= 0) {
-    lwip_close(telnet_client_fd_);
-    telnet_client_fd_ = -1;
-  }
-  xSemaphoreGive(telnet_cmd_mutex_);
-  if (telnet_raw_mode_) {
-    telnet_raw_mode_ = false;  // failsafe — never leave radio gagged
-    last_radar_frame_millis_ = millis();  // frames weren't decoded in raw mode
-  }
-}
-
-void FP2Component::telnet_send_line_(const char *line) {
-  if (telnet_client_fd_ < 0 || telnet_cmd_mutex_ == nullptr)
-    return;
-  if (xSemaphoreTake(telnet_cmd_mutex_, pdMS_TO_TICKS(5)) != pdTRUE)
-    return;  // telnet task is busy; drop this debug line rather than stall loop()
-  int fd = telnet_client_fd_;
-  if (fd >= 0) {
-    ssize_t n = lwip_send(fd, line, strlen(line), MSG_DONTWAIT);
-    if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
-      // Client likely dropped. Only the telnet task closes the fd; shutting
-      // it down here wakes that task's recv() so it can clean up.
-      lwip_shutdown(fd, SHUT_RDWR);
-    }
-  }
-  xSemaphoreGive(telnet_cmd_mutex_);
-}
-
-static int hex_nibble_(char c) {
-  if (c >= '0' && c <= '9')
-    return c - '0';
-  if (c >= 'a' && c <= 'f')
-    return 10 + c - 'a';
-  if (c >= 'A' && c <= 'F')
-    return 10 + c - 'A';
-  return -1;
-}
-
-void FP2Component::telnet_handle_command_(const std::string &line) {
-  // Uppercase the first word for matching
-  size_t space = line.find(' ');
-  std::string cmd = line.substr(0, space);
-  std::string rest = space == std::string::npos ? "" : line.substr(space + 1);
-  for (auto &c : cmd)
-    c = (c >= 'a' && c <= 'z') ? (c - 'a' + 'A') : c;
-
-  // Nothing but STATUS/HELP while a radar firmware update owns the UART.
-  if (radar_update_busy_() && cmd != "STATUS" && cmd != "HELP" && cmd != "?") {
-    telnet_send_line_("ERR radar firmware staging/OTA in progress\n");
-    return;
-  }
-
-  if (cmd == "TX") {
-    // Parse hex pairs (ignore whitespace)
-    std::vector<uint8_t> bytes;
-    int hi = -1;
-    for (char c : rest) {
-      if (c == ' ' || c == '\t')
-        continue;
-      int n = hex_nibble_(c);
-      if (n < 0) {
-        telnet_send_line_("ERR bad hex digit\n");
-        return;
-      }
-      if (hi < 0) {
-        hi = n;
-      } else {
-        bytes.push_back((uint8_t)((hi << 4) | n));
-        hi = -1;
-      }
-    }
-    if (hi >= 0) {
-      telnet_send_line_("ERR odd hex digit count\n");
-      return;
-    }
-    if (bytes.empty()) {
-      telnet_send_line_("ERR TX needs hex bytes\n");
-      return;
-    }
-    write_array(bytes.data(), bytes.size());
-    flush();
-    char reply[64];
-    snprintf(reply, sizeof(reply), "OK TX %u bytes\n", (unsigned) bytes.size());
-    telnet_send_line_(reply);
-    return;
-  }
-  if (cmd == "MODE") {
-    // MODE RAW / MODE NORMAL
-    std::string arg = rest;
-    for (auto &c : arg)
-      c = (c >= 'a' && c <= 'z') ? (c - 'a' + 'A') : c;
-    if (arg == "RAW") {
-      telnet_raw_mode_ = true;
-      telnet_send_line_("OK MODE RAW (ESPHome UART decode suspended)\n");
-    } else if (arg == "NORMAL") {
-      telnet_raw_mode_ = false;
-      last_radar_frame_millis_ = millis();  // frames weren't decoded in raw mode
-      telnet_send_line_("OK MODE NORMAL\n");
-    } else {
-      telnet_send_line_("ERR MODE needs RAW or NORMAL\n");
-    }
-    return;
-  }
-  if (cmd == "RESET" && rest == "RADAR") {
-    trigger_reset_radar();
-    telnet_send_line_("OK RESET RADAR\n");
-    return;
-  }
-  if (cmd == "REBOOT" && rest == "ESP") {
-    telnet_send_line_("OK REBOOT ESP (goodbye)\n");
-    delay(50);
-    trigger_reboot_sensor();
-    return;
-  }
-  if (cmd == "STATUS") {
-    char reply[256];
-    snprintf(reply, sizeof(reply),
-             "STATUS mode=%s uptime_ms=%u hb=%u init=%d rdy=%d q=%d ack=%u drop=%u\n",
-             telnet_raw_mode_ ? "RAW" : "NORMAL",
-             (unsigned) millis(),
-             (unsigned) last_heartbeat_millis_,
-             (int) init_done_,
-             (int) radar_ready_,
-             (int) command_queue_.size(),
-             (unsigned) diag_acks,
-             (unsigned) diag_drops);
-    telnet_send_line_(reply);
-    return;
-  }
-  if (cmd == "HELP" || cmd == "?") {
-    telnet_send_line_(
-        "HELP\n"
-        "  TX <hex>           Write raw bytes to radar UART\n"
-        "  MODE RAW           Suspend ESPHome UART decode (client exclusive)\n"
-        "  MODE NORMAL        Resume ESPHome UART decode\n"
-        "  RESET RADAR        Pulse GPIO13, clear ESP-side init state\n"
-        "  REBOOT ESP         esp_restart() (connection drops)\n"
-        "  STATUS             Print current state\n"
-        "Stream: RX t=<ms> <hex>... | TXLOG t=<ms> <hex>...\n"
-        "OK HELP\n");
-    return;
-  }
-  telnet_send_line_("ERR unknown command — try HELP\n");
-}
-
-void FP2Component::telnet_observe_rx_(uint8_t byte) {
-  if (telnet_client_fd_ < 0)
-    return;
-  if (telnet_rx_burst_len_ == 0) {
-    telnet_rx_burst_start_ms_ = millis();
-  }
-  if (telnet_rx_burst_len_ < sizeof(telnet_rx_burst_)) {
-    telnet_rx_burst_[telnet_rx_burst_len_++] = byte;
-  }
-}
-
-void FP2Component::telnet_flush_rx_burst_() {
-  if (telnet_rx_burst_len_ == 0)
-    return;
-  if (telnet_client_fd_ < 0) {
-    telnet_rx_burst_len_ = 0;
-    return;
-  }
-  // Format: "RX t=<ms> HH HH HH ...\n" with enough buffer for the max burst
-  char out[4 + 12 + 3 * 256 + 2];
-  int pos = snprintf(out, sizeof(out), "RX t=%u", (unsigned) telnet_rx_burst_start_ms_);
-  for (size_t i = 0; i < telnet_rx_burst_len_ && pos + 4 < (int) sizeof(out); i++) {
-    pos += snprintf(out + pos, sizeof(out) - pos, " %02X", telnet_rx_burst_[i]);
-  }
-  pos += snprintf(out + pos, sizeof(out) - pos, "\n");
-  telnet_send_line_(out);
-  telnet_rx_burst_len_ = 0;
 }
 
 void FP2Component::ota_transfer_task_run_() {
@@ -4567,6 +4526,283 @@ void FP2Component::ota_loop_() {
       break;
   }
 }
+
+// --- Debug port: JSON lines for the targets and events channels ---
+
+void FP2Component::debug_emit_targets_(const std::vector<uint8_t> &payload) {
+  if (payload.size() < 6) return;
+  char buf[1024];
+  size_t pos = 0;
+  auto append = [&](int n) {
+    if (n > 0) {
+      size_t u = static_cast<size_t>(n);
+      if (pos + u >= sizeof(buf)) {
+        pos = sizeof(buf) - 1;
+      } else {
+        pos += u;
+      }
+    }
+  };
+
+  uint8_t count = payload[5];
+  if (sleep_mode_active_) {
+    if (payload.size() >= 6 + 14) {
+      const size_t off = 6;
+      uint8_t slot = payload[off];
+      int16_t x = static_cast<int16_t>((static_cast<uint16_t>(payload[off + 1]) << 8) | payload[off + 2]);
+      int16_t y = static_cast<int16_t>((static_cast<uint16_t>(payload[off + 3]) << 8) | payload[off + 4]);
+      append(snprintf(buf, sizeof(buf),
+                      "{\"t\":%" PRIu32 ",\"type\":\"targets\",\"mode\":\"sleep\",\"targets\":["
+                      "{\"slot\":%u,\"x\":%d,\"y\":%d}]}\n",
+                      millis(), (unsigned) slot, (int) x, (int) y));
+    } else {
+      append(snprintf(buf, sizeof(buf),
+                      "{\"t\":%" PRIu32 ",\"type\":\"targets\",\"mode\":\"sleep\",\"targets\":[]}\n",
+                      millis()));
+    }
+    debug_emit_(DEBUG_CH_TARGETS, buf, pos);
+    return;
+  }
+
+  append(snprintf(buf, sizeof(buf), "{\"t\":%" PRIu32 ",\"type\":\"targets\",\"targets\":[", millis()));
+  bool first = true;
+  for (int i = 0; i < count; i++) {
+    size_t off = 6 + static_cast<size_t>(i) * 14;
+    if (off + 14 > payload.size()) break;
+    uint8_t slot = payload[off];
+    int16_t x = static_cast<int16_t>((static_cast<uint16_t>(payload[off + 1]) << 8) | payload[off + 2]);
+    int16_t y = static_cast<int16_t>((static_cast<uint16_t>(payload[off + 3]) << 8) | payload[off + 4]);
+    int16_t z = static_cast<int16_t>((static_cast<uint16_t>(payload[off + 5]) << 8) | payload[off + 6]);
+    int16_t spd = static_cast<int16_t>((static_cast<uint16_t>(payload[off + 7]) << 8) | payload[off + 8]);
+    uint16_t snr = (static_cast<uint16_t>(payload[off + 9]) << 8) | payload[off + 10];
+    uint8_t st = payload[off + 11];
+    uint8_t posture = payload[off + 12];
+    uint8_t z_id = payload[off + 13];
+    if (sizeof(buf) - pos < 110) break;
+    append(snprintf(buf + pos, sizeof(buf) - pos,
+                    "%s{\"slot\":%u,\"x\":%d,\"y\":%d,\"z\":%d,\"spd\":%d,\"snr\":%u,\"st\":%u,\"pos\":%u,\"z_id\":%u}",
+                    first ? "" : ",",
+                    (unsigned) slot, (int) x, (int) y, (int) z, (int) spd,
+                    (unsigned) snr, (unsigned) st, (unsigned) posture, (unsigned) z_id));
+    first = false;
+  }
+  if (sizeof(buf) - pos >= 4) {
+    append(snprintf(buf + pos, sizeof(buf) - pos, "]}\n"));
+    debug_emit_(DEBUG_CH_TARGETS, buf, pos);
+  }
+}
+
+void FP2Component::debug_emit_debug_(const std::string &msg) {
+  char buf[384];
+  int n = snprintf(buf, sizeof(buf), "{\"t\":%" PRIu32 ",\"type\":\"debug\",\"msg\":\"", millis());
+  if (n <= 0) return;
+  size_t pos = static_cast<size_t>(n);
+  for (unsigned char c : msg) {
+    if (pos + 8 >= sizeof(buf)) break;
+    if (c == '"' || c == '\\') {
+      buf[pos++] = '\\';
+      buf[pos++] = static_cast<char>(c);
+    } else if (c == '\n') {
+      buf[pos++] = '\\';
+      buf[pos++] = 'n';
+    } else if (c == '\r') {
+      buf[pos++] = '\\';
+      buf[pos++] = 'r';
+    } else if (c == '\t') {
+      buf[pos++] = '\\';
+      buf[pos++] = 't';
+    } else if (c < 0x20 || c >= 0x7f) {
+      int k = snprintf(buf + pos, sizeof(buf) - pos, "\\u%04x", (unsigned) c);
+      if (k > 0) pos += static_cast<size_t>(k);
+    } else {
+      buf[pos++] = static_cast<char>(c);
+    }
+  }
+  if (pos + 3 < sizeof(buf)) {
+    buf[pos++] = '"';
+    buf[pos++] = '}';
+    buf[pos++] = '\n';
+    debug_emit_(DEBUG_CH_EVENTS, buf, pos);
+  }
+}
+
+void FP2DebugPortSwitch::write_state(bool state) {
+#ifdef USE_FP2_DEBUG_PORT
+  if (this->parent_ != nullptr)
+    this->parent_->set_debug_port_enabled(state);
+#endif
+  this->publish_state(state);
+}
+
+#ifdef USE_FP2_DEBUG_PORT
+// --- Debug port glue: commands, raw channel, accelerometer channel ---
+
+void FP2Component::set_debug_port(uint16_t port, bool commands, std::array<uint8_t, 32> psk) {
+  debug_server_.configure(port, psk, commands);
+}
+
+void FP2Component::set_debug_port_enabled(bool enabled) {
+  debug_server_.set_enabled(enabled);
+  if (!enabled && debug_raw_mode_) {
+    debug_raw_mode_ = false;
+    last_radar_frame_millis_ = millis();
+  }
+}
+
+void FP2Component::debug_loop_() {
+  debug_server_.loop();
+  if (fp2_accel_ == nullptr)
+    return;
+  const bool want_accel = debug_server_.wants(DEBUG_CH_ACCEL);
+  fp2_accel_->set_fast_sampling(want_accel);
+  if (!want_accel)
+    return;
+  aqara_fp2_accel::AccelSample samples[16];
+  for (int round = 0; round < 8; round++) {
+    size_t n = fp2_accel_->drain_samples(samples, 16);
+    for (size_t i = 0; i < n; i++) {
+      char line[80];
+      int len = snprintf(line, sizeof(line), "{\"t\":%" PRIu32 ",\"type\":\"accel\",\"x\":%d,\"y\":%d,\"z\":%d}\n",
+                         samples[i].t_ms, (int) samples[i].x, (int) samples[i].y, (int) samples[i].z);
+      if (len > 0)
+        debug_server_.emit(DEBUG_CH_ACCEL, line, std::min<size_t>(static_cast<size_t>(len), sizeof(line) - 1));
+    }
+    if (n < 16)
+      break;
+  }
+}
+
+void FP2Component::debug_observe_rx_(uint8_t byte) {
+  if (!debug_server_.wants(DEBUG_CH_RAW))
+    return;
+  if (debug_rx_burst_len_ == 0)
+    debug_rx_burst_start_ms_ = millis();
+  if (debug_rx_burst_len_ < sizeof(debug_rx_burst_))
+    debug_rx_burst_[debug_rx_burst_len_++] = byte;
+}
+
+static void append_hex_(char *out, size_t cap, size_t &pos, const uint8_t *data, size_t len) {
+  static const char HEX[] = "0123456789ABCDEF";
+  for (size_t i = 0; i < len && pos + 3 < cap; i++) {
+    out[pos++] = HEX[data[i] >> 4];
+    out[pos++] = HEX[data[i] & 0x0f];
+  }
+}
+
+void FP2Component::debug_flush_rx_burst_() {
+  if (debug_rx_burst_len_ == 0)
+    return;
+  char out[48 + 2 * sizeof(debug_rx_burst_)];
+  int n = snprintf(out, sizeof(out), "{\"t\":%" PRIu32 ",\"type\":\"rx\",\"hex\":\"", debug_rx_burst_start_ms_);
+  size_t pos = n > 0 ? static_cast<size_t>(n) : 0;
+  append_hex_(out, sizeof(out), pos, debug_rx_burst_, debug_rx_burst_len_);
+  if (pos + 3 < sizeof(out)) {
+    out[pos++] = '"';
+    out[pos++] = '}';
+    out[pos++] = '\n';
+    debug_server_.emit(DEBUG_CH_RAW, out, pos);
+  }
+  debug_rx_burst_len_ = 0;
+}
+
+void FP2Component::debug_emit_tx_(const std::vector<uint8_t> &frame) {
+  if (!debug_server_.wants(DEBUG_CH_RAW))
+    return;
+  char out[48 + 2 * 256];
+  int n = snprintf(out, sizeof(out), "{\"t\":%" PRIu32 ",\"type\":\"tx\",\"hex\":\"", millis());
+  size_t pos = n > 0 ? static_cast<size_t>(n) : 0;
+  append_hex_(out, sizeof(out), pos, frame.data(), std::min<size_t>(frame.size(), 256));
+  if (pos + 3 < sizeof(out)) {
+    out[pos++] = '"';
+    out[pos++] = '}';
+    out[pos++] = '\n';
+    debug_server_.emit(DEBUG_CH_RAW, out, pos);
+  }
+}
+
+static int hex_nibble_(char c) {
+  if (c >= '0' && c <= '9')
+    return c - '0';
+  if (c >= 'a' && c <= 'f')
+    return 10 + c - 'a';
+  if (c >= 'A' && c <= 'F')
+    return 10 + c - 'A';
+  return -1;
+}
+
+// Runs on the main loop. `cmd` is upper-cased. Only STATUS reaches here
+// unless debug_port has commands: true.
+std::string FP2Component::debug_command_(const std::string &cmd, const std::string &args_in) {
+  std::string args = args_in;
+  for (auto &c : args)
+    c = (c >= 'a' && c <= 'z') ? static_cast<char>(c - 'a' + 'A') : c;
+
+  if (cmd == "STATUS") {
+    char reply[256];
+    snprintf(reply, sizeof(reply),
+             "{\"type\":\"status\",\"mode\":\"%s\",\"uptime_ms\":%" PRIu32 ",\"heartbeat_ms\":%" PRIu32
+             ",\"init\":%s,\"ready\":%s,\"queue\":%u,\"acks\":%" PRIu32 ",\"drops\":%" PRIu32 ",\"clients\":%u}\n",
+             debug_raw_mode_ ? "RAW" : "NORMAL", millis(), last_heartbeat_millis_, init_done_ ? "true" : "false",
+             radar_ready_ ? "true" : "false", (unsigned) command_queue_.size(), (uint32_t) diag_acks,
+             (uint32_t) diag_drops, (unsigned) debug_server_.client_count());
+    return reply;
+  }
+  // Nothing else while a radar firmware update owns the UART.
+  if (radar_update_busy_())
+    return "{\"type\":\"error\",\"msg\":\"radar firmware staging or OTA in progress\"}\n";
+
+  if (cmd == "TX") {
+    std::vector<uint8_t> bytes;
+    int hi = -1;
+    for (char c : args_in) {
+      if (c == ' ' || c == '\t')
+        continue;
+      int n = hex_nibble_(c);
+      if (n < 0)
+        return "{\"type\":\"error\",\"msg\":\"TX: bad hex digit\"}\n";
+      if (hi < 0) {
+        hi = n;
+      } else {
+        bytes.push_back(static_cast<uint8_t>((hi << 4) | n));
+        hi = -1;
+      }
+    }
+    if (hi >= 0)
+      return "{\"type\":\"error\",\"msg\":\"TX: odd number of hex digits\"}\n";
+    if (bytes.empty())
+      return "{\"type\":\"error\",\"msg\":\"TX needs hex bytes\"}\n";
+    write_array(bytes.data(), bytes.size());
+    flush();
+    char reply[64];
+    snprintf(reply, sizeof(reply), "{\"type\":\"ok\",\"cmd\":\"TX\",\"bytes\":%u}\n", (unsigned) bytes.size());
+    return reply;
+  }
+  if (cmd == "MODE") {
+    if (args == "RAW") {
+      debug_raw_mode_ = true;
+      ESP_LOGW(TAG, "Debug port: raw mode on, the component stops decoding the radar UART");
+      return "{\"type\":\"ok\",\"cmd\":\"MODE\",\"mode\":\"RAW\"}\n";
+    }
+    if (args == "NORMAL") {
+      debug_raw_mode_ = false;
+      last_radar_frame_millis_ = millis();  // frames weren't decoded in raw mode
+      return "{\"type\":\"ok\",\"cmd\":\"MODE\",\"mode\":\"NORMAL\"}\n";
+    }
+    return "{\"type\":\"error\",\"msg\":\"MODE needs RAW or NORMAL\"}\n";
+  }
+  if (cmd == "RESET" && args == "RADAR") {
+    trigger_reset_radar();
+    return "{\"type\":\"ok\",\"cmd\":\"RESET RADAR\"}\n";
+  }
+  if (cmd == "REBOOT" && args == "ESP") {
+    // Reboot after the reply has gone out.
+    this->set_timeout("fp2_debug_reboot", 300, [this]() { this->trigger_reboot_sensor(); });
+    return "{\"type\":\"ok\",\"cmd\":\"REBOOT ESP\"}\n";
+  }
+  return "{\"type\":\"error\",\"msg\":\"unknown command; try HELP\"}\n";
+}
+#endif  // USE_FP2_DEBUG_PORT
+
 
 } // namespace aqara_fp2
 } // namespace esphome

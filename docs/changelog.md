@@ -30,10 +30,81 @@ Compared with upstream it:
 
 ## Unreleased
 
-Examples and docs, and one debug log line. No entity, setting or behaviour
-changed, so existing configs and dashboards keep working.
+New opt-in radar and accelerometer entities, full 20 × 16 grids and a light
+sensor that ignores the LEDs, from
+[#23](https://github.com/JameZUK/esphome_fp2_ng/pull/23)–[#27](https://github.com/JameZUK/esphome_fp2_ng/pull/27)
+by Syazvinski, merged with review fixes, and one encrypted debug port in place
+of the telnet bridge and the streams those PRs proposed. Existing configs and
+dashboards keep working, except a config with `telnet_port` ⚠. The one
+default that changed is `pause_lux_on_led`.
+
+**Added**
+
+- **Radar telemetry entities** on `aqara_fp2`, all optional
+  ([#25](https://github.com/JameZUK/esphome_fp2_ng/pull/25);
+  [configuration.md](configuration.md#presence-people-and-tracking)):
+  `max_target_speed`, `max_target_snr` and `primary_posture` (from 0x0117),
+  `peak_people_count` (0x0165), `new_tracks_count` (0x0166),
+  `people_entries` and `dwell_time` (the whole-room 0x0155 report),
+  `proximity_event` (0x0103), `sleep_event` (0x0176) and `debug_log` (0x0201).
+  The radar sends 0x0155 and 0x0166 only when they aren't zero, so these hold
+  their last report.
+- **Zone approach** (`zones[].zone_approach`, #25): a binary sensor for the
+  radar's approach and move-away events (0x0115 0x10/0x20) about 2 m around a
+  zone. Only zones with it get 0x0153 = 1; the rest stay off, as in v2.1.2.
+- **Pet filter switch** (`pet_filter_switch`, 0x0163, #25): off at boot.
+  While it is on, the radar holds presence sensitivity at high; turning it
+  off puts your `presence_sensitivity` back. Not yet tested for the presence
+  dropouts once seen with 0x0163 on.
+- **Accelerometer entities** on `aqara_fp2_accel`
+  ([#24](https://github.com/JameZUK/esphome_fp2_ng/pull/24)):
+  `vibration_sensor`, `tilt_angle_sensor` and calibrated `accel_x` /
+  `accel_y` / `accel_z` in g. The boot log prints the da218B's rate
+  registers.
+- **Encrypted debug port** (`debug_port`;
+  [configuration.md](configuration.md#debug-port)). One TCP port for live
+  targets and events (the NDJSON stream from
+  [#26](https://github.com/JameZUK/esphome_fp2_ng/pull/26)), raw radar
+  traffic (the old telnet bridge) and raw 100 Hz accelerometer samples (the
+  stream from #24), each a channel a client subscribes to.
+  - It uses the native API's Noise handshake and, by default, its encryption
+    key, so only a client with the key connects and everything is encrypted.
+  - It isn't built without a `debug_port:` block, and its **Debug Port**
+    switch keeps it off until you turn it on, after every boot.
+  - It is read-only unless `commands: true` allows `TX`, `MODE RAW`,
+    `RESET RADAR` and `REBOOT ESP`.
+  - `scripts/fp2_debug.py` is the client. Its `--bridge` mode lets tools
+    written for the telnet bridge keep working.
+- **20 × 16 grids** ([#27](https://github.com/JameZUK/esphome_fp2_ng/pull/27);
+  [configuration.md](configuration.md#mounting)): YAML grids can be 14 × 14
+  or the radar's full 20 × 16, which reaches the outer columns and 7–10 m on a
+  wall mount. `get_map_config` adds 80-character `*_full` grids, and
+  `set_map_config` takes either size; the card still edits 14 × 14 and keeps
+  the rest.
 
 **Changed**
+
+- **Ambient Light ignores the onboard LEDs**
+  ([#23](https://github.com/JameZUK/esphome_fp2_ng/pull/23)). Like stock,
+  the component stops reading the OPT3001 while GPIO14, GPIO26 or GPIO27 is
+  lit and for 1.8 s after, so the value holds instead of jumping. It no
+  longer publishes 0 lx at boot before the first reading. Set
+  `pause_lux_on_led: false` for the old behaviour.
+- ⚠ **`telnet_port` is gone; use `debug_port`.** The telnet bridge had no
+  authentication. A config that still sets it fails to validate with a pointer
+  to the debug port. For scripts that spoke telnet,
+  `scripts/fp2_debug.py --bridge 127.0.0.1:6666` serves the same text lines
+  locally and talks to the device encrypted.
+
+**Fixed**
+
+- **Accelerometer I2C errors.** The da218B's I2C watchdog was set to 1 ms
+  (stock's register 0x0F = 0x40), short enough to fire during a 6-byte read.
+  The chip then NACKed (`I2C bus is still busy` in the log, retried since
+  v2.1.1) or stopped mid-read, so the last bytes read as 0xFF. The component
+  now sets the watchdog to 50 ms. On the test unit, retries went from about 2
+  a minute to none in 11 minutes, and 0xFF reads from about 1 in 2,000 to none
+  in 18,000 samples. `i2c_errors` should now stay near 0.
 
 - **`example_config.yaml`** adds the optional entities it lacked: I2C
   Errors, Occupancy Heatmap, Reset Absence, the mounting and grid text

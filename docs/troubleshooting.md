@@ -104,7 +104,7 @@ component resets it (`No response`). After three resets it reports `Lost` and
 retries every 10 minutes.
 - Without `radar_reset_pin: GPIO13` it can't reset the radar and only reports
   `Lost`. Add the pin.
-- The watchdog pauses while the telnet bridge is in raw mode.
+- The watchdog pauses while a debug-port client has raw mode on.
 - If it stays `Lost`, power-cycle the sensor. Only if that fails, see
   [radar-ota.md](radar-ota.md).
 
@@ -123,12 +123,16 @@ off doesn't: someone lying still after a fall can drop out of presence.
 
 ## Light sensor and accelerometer
 
-### Ambient Light spikes right after boot, or reads high in the dark
-The status LED shares the front window with the light sensor. ESPHome's
-status LED blinks while the device connects, and a lit LED raises the reading.
-The stock firmware pauses lux sampling while the LED is on; this component
-doesn't yet. Ignore readings from the first minute after boot, and keep the
-Status LED off when you need clean readings.
+### Ambient Light stays unknown at boot, or pauses while the LED is on
+The onboard RGB LED (GPIO14, GPIO26, GPIO27) shares the front window with the
+OPT3001 light sensor, so a lit LED raises the reading. By default
+(`pause_lux_on_led: true`), the component pauses lux sampling while any of
+those LEDs is active — including `status_led` blinks during boot — and waits
+1.8 s after they turn off before reading again. At boot, the sensor waits for
+the first clean reading rather than publishing `0.0 lx`; once running, it holds
+the last clean value until the LED turns off and settles. Set
+`pause_lux_on_led: false` under `aqara_fp2_accel` if you prefer unfiltered
+readings while the LED is on.
 
 ### Lux uses `stock built-in defaults`, or `Calibration X/Y/Z: 0`
 The factory calibration didn't load. See [factory-data.md](factory-data.md).
@@ -138,6 +142,14 @@ The factory calibration didn't load. See [factory-data.md](factory-data.md).
 read wasn't acknowledged (a NACK), almost always from the accelerometer. On
 the ESP32, ESP-IDF's I2C driver leaves the bus busy after a NACK. It waits out
 the 5 ms transfer timeout, logs this line and resets the bus.
+
+The cause was the accelerometer's own I2C watchdog. Stock sets it to 1 ms
+(register 0x0F = 0x40), and a 6-byte read can stall that long, so the chip
+reset its I2C side mid-read. That gave the NACKs, and also reads whose last
+bytes came back as 0xFF with no error, which showed as spikes and false
+Vibration. Since the release after v2.2.0 the component sets 50 ms (0x60). On
+the test unit that took the retries from about 2 a minute to none. If the
+line still shows up now and then, the rest below applies.
 
 - **Retried:** the component tries the read once more, so the sample is
   normally kept. Retried reads are a debug message, once a minute: `I2C
@@ -213,4 +225,3 @@ Open items need a device test before the behaviour changes.
   ([protocol.md](protocol.md#posture-classifier-fw1)). Setting
   `presence_sensitivity` to high made it worse in a test. Before v2.1.3 the
   component showed standing as sitting and sitting as standing.
-- **Lux sampling** isn't paused while the status LED is on (see above).

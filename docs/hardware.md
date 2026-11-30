@@ -119,11 +119,22 @@ and EN. See [install.md](install.md).
 ## Accelerometer (da218B)
 
 - I2C address 0x27 at 400 kHz; interrupt on GPIO34.
+- 12-bit ±2 g output (~1024 LSB/g).
 - Stock init (`0x400e8d5c`): writes 0x0E to register 0x11 and 0x40 to
-  register 0x0F.
+  register 0x0F. On MiraMEMS' DA217 register map, 0x0F = 0x40 is 14-bit
+  resolution, ±2 g and the I2C watchdog on at 1 ms; the component writes 0x60
+  (watchdog at 50 ms), because the 1 ms watchdog caused NACKs and corrupt
+  burst reads ([troubleshooting.md](troubleshooting.md#i2c-bus-is-still-busy-in-the-log)).
+  Neither sets the output data rate (0x10 reads 0x0F, an unused code on the
+  DA217 map); the chip delivers new samples at 100 Hz or faster.
 - Gives the orientation (0x0143) and tilt angle (0x0120) the radar asks for;
   values are in [protocol.md](protocol.md#reverse-reads). Per-unit corrections
   are in `fctry`.
+- `aqara_fp2_accel` can also publish vibration, tilt angle and calibrated
+  3-axis acceleration to Home Assistant
+  ([configuration.md](configuration.md#presence-people-and-tracking)), and
+  raw 100 Hz samples go out on the debug port's `accel` channel
+  ([configuration.md](configuration.md#debug-port)).
 
 ## Light sensor (OPT3001)
 
@@ -146,8 +157,11 @@ and EN. See [install.md](install.md).
   LED raises the reading, most of all in a dark room. Stock pauses lux
   sampling while the LED is on and for about 2 s after it goes off (led.c
   callback `0x400de620` → `0x400e80c0` clears the sampling flag;
-  [firmware.md](firmware.md#light-sensor-opt3001)). The component doesn't yet
-  (OPEN). For clean readings, turn the `Status LED` off.
+  [firmware.md](firmware.md#light-sensor-opt3001)). By default
+  (`pause_lux_on_led: true`), the component pauses OPT3001 reads whenever
+  GPIO14, GPIO26 or GPIO27 is active (plain GPIO or LEDC PWM) and waits 1.8 s
+  after all three are off so a full 800 ms conversion finishes without LED
+  light.
 
 ## RGB LED, I2C bus and power
 
