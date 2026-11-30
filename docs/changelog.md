@@ -28,7 +28,12 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
-## Unreleased
+## 2026-11-30: v2.5.2
+
+Release v2.5.2.
+
+`fp2-migrate` no longer stops on a cache it can't write, and `--aqara-login`
+is tested with a real Aqara account. The sensor firmware is unchanged.
 
 **Fixed**
 
