@@ -28,6 +28,34 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
+## Unreleased
+
+**Added**
+
+- **Auto-detect shows its progress** ([configuration.md](configuration.md#room-setup-buttons-and-auto-calibration),
+  [dashboard.md](dashboard.md#map-editor)). The radar reports no progress,
+  only the result, so Calibrate Room Boundaries and Calibrate Interference
+  gave no sign of running or finishing.
+  - The component counts the radar's frames from its heartbeats.
+  - It knows when a run ends without a result: overdue, cut short by a radar
+    restart or mode change, or never started.
+  - New optional `calibration_status` text sensor: `Room boundaries: 40%`,
+    `… done, 52 cells`, `… done, nobody tracked`, `… no result`.
+  - The map (`get_map_config`) reports each run's state, progress, time
+    left, result and the radar's frame period.
+  - **Card:** a panel above the map tells you what to do, shows a progress
+    bar and the time left, then the result. The new cells are highlighted,
+    with Undo. It also follows a press made in Home Assistant.
+
+**Fixed**
+
+- **Auto-detect instructions.** The radar code (FW1) shows that room
+  boundaries run for 180 frames, about 27 s, not "about a minute".
+  - The radar follows one person, so one person walks the room.
+  - It excludes everything beyond the furthest points they reach.
+  - Interference runs for 50 frames, about 8 s.
+  - Both measured on a device: 27.0 s and 7.4 s.
+
 ## 2026-11-30: v2.4.0
 
 Release v2.4.0.

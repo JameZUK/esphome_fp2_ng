@@ -53,7 +53,7 @@ const OBJECT_SHORTCUTS = {
 const GUIDE = [
   { key: "name", title: "Name", text: "What is this sensor called? The name is Home Assistant's, shown on every dashboard." },
   { key: "mount", tab: "sensor", title: "Mounting", text: "How is the sensor mounted? Pick the mount, and mirror it if people move the wrong way across the map." },
-  { key: "room", tab: "edge", tool: "room", title: "Room", text: "Drag the room's outline with Room, or press Auto-detect and walk along the walls for about a minute." },
+  { key: "room", tab: "edge", tool: "room", title: "Room", text: "Drag the room's outline with Room, or press Auto-detect: one person walks to the far wall and along both side walls (about 30 s)." },
   { key: "exit", tab: "exit", tool: "box", title: "Entrances", text: "Box the doorways people come in and out through." },
   { key: "objects", tab: "objects", title: "Furniture", text: "Add the bed, sofa, desk and so on from the row above the map, so the map is easy to read (optional)." },
   { key: "zones", tab: "zones", title: "Zones", text: "Add a zone for each area that needs its own presence, or pick a piece of furniture and use Make a zone from it." },
@@ -520,6 +520,7 @@ class AqaraFP2Card extends HTMLElement {
   }
 
   disconnectedCallback() {
+    this._stopCalibTimers();
     clearTimeout(this._refetchSoon);
     clearTimeout(this._refetchLate);
     if (this._pending) clearTimeout(this._pending);
@@ -718,12 +719,7 @@ class AqaraFP2Card extends HTMLElement {
     this._lastFetch = Date.now();
     try {
       const res = await this._hass.callService("esphome", `${r.servicePrefix}_get_map_config`, {}, undefined, false, true);
-      const hadRoom = this._mapConfig && countCells(hexToCells(this._mapConfig.edge_grid, this._off)) > 0;
       this._mapConfig = res?.response || {};
-      if (this._calibrating && !hadRoom && countCells(hexToCells(this._mapConfig.edge_grid, this._off)) > 0) {
-        this._calibrating = false;
-        if (!this._zoomed()) this._toast("Room boundary found. Tap the zoom button to show just the room.");
-      }
       this._mapError = null;
       this._resolved = null;
       this._lookupZoneEntities(r.deviceId, true);
@@ -757,6 +753,174 @@ class AqaraFP2Card extends HTMLElement {
   _moreInfo(entityId) {
     if (!entityId) return;
     this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId }, bubbles: true, composed: true }));
+  }
+
+  // ---------- auto-detect (room boundaries, interference) ----------
+
+  // Follow one run: press the button (or follow a press made elsewhere),
+  // poll the map every 2 s until the sensor reports the result.
+  _startCalibration(kind, press) {
+    const r = this._resolve();
+    const key = LAYERS[kind].key;
+    this._stopCalibTimers();
+    this._calib = { kind, key, prevHex: this._mapConfig?.[key] ?? null, startedAt: Date.now(), status: null, polledAt: 0, finished: false, result: null, legacy: false };
+    if (press) {
+      const id = r.roles[kind === "edge" ? "calibrate_edge" : "calibrate_interference"];
+      if (id) this._hass.callService("button", "press", { entity_id: id });
+    }
+    this._calibPoll = setTimeout(() => this._pollCalibration(), 1500);
+    this._calibTick = setInterval(() => this._renderCalib(), 1000);
+    this._renderCalib();
+  }
+
+  _stopCalibTimers() {
+    clearTimeout(this._calibPoll);
+    clearInterval(this._calibTick);
+    this._calibPoll = this._calibTick = null;
+  }
+
+  async _pollCalibration() {
+    const c = this._calib;
+    if (!c || c.finished || !this._hass) return;
+    const r = this._resolve();
+    let res = null;
+    try {
+      res = (await this._hass.callService("esphome", `${r.servicePrefix}_get_map_config`, {}, undefined, false, true))?.response || null;
+    } catch (err) {
+      console.warn("[FP2 card] get_map_config during Auto-detect failed", err);
+    }
+    if (this._calib !== c) return;
+    const elapsed = Date.now() - c.startedAt;
+    if (res) {
+      const st = res.calibration?.[c.kind] || null;
+      c.legacy = !res.calibration;
+      c.status = st;
+      c.frameMs = res.calibration?.frame_ms || c.frameMs;
+      c.polledAt = Date.now();
+      // A result from this run: done after it started (not an earlier run's).
+      const thisRun = st && (st.state === "done" || st.state === "no_result") && (st.age_ms ?? Infinity) < elapsed + 1000;
+      if (thisRun) return this._finishCalibration(res, st);
+      if (c.legacy && (res[c.key] ?? null) !== c.prevHex) return this._finishCalibration(res, { state: "done" });
+      if (c.legacy && elapsed > (c.kind === "edge" ? 60000 : 30000)) return this._finishCalibration(res, { state: "done", unchanged: true });
+    }
+    if (elapsed > 150000) return this._finishCalibration(res, { state: "no_result", reason: "no answer from the sensor" });
+    this._calibPoll = setTimeout(() => this._pollCalibration(), 2000);
+    this._renderCalib();
+  }
+
+  _finishCalibration(res, st) {
+    const c = this._calib;
+    this._stopCalibTimers();
+    c.finished = true;
+    c.status = st;
+    const off = this._off;
+    if (st.state === "done" && res) {
+      const fresh = hexToCells(res[c.key], off), prev = hexToCells(c.prevHex, off);
+      const added = fresh.map((row, y) => row.map((v, x) => v && !prev[y][x]));
+      c.result = { cells: st.cells ?? countCells(fresh), total: st.cells_total, added: countCells(added) ? added : null, addedCount: countCells(added), unchanged: !!st.unchanged };
+      const e = this._edit;
+      if (e) {
+        // The result is on the sensor already: make it the editor's starting
+        // point, so Save doesn't see it as a change made elsewhere. Edits
+        // made to that layer meanwhile are kept.
+        const untouched = sameCells(e.layers[c.kind], e.orig.layers[c.kind]);
+        e.baseMap = { ...e.baseMap, [c.key]: res[c.key] };
+        this._mapConfig = { ...this._mapConfig, [c.key]: res[c.key] };
+        e.orig.layers[c.kind] = cloneCells(fresh);
+        if (untouched) e.layers[c.kind] = cloneCells(fresh);
+        e.rev++;
+        this._renderEditor();
+      } else {
+        this._mapConfig = res;
+      }
+    }
+    this._renderStatic(true);
+    this._renderCalib();
+  }
+
+  // Put back the grid the sensor had before the run.
+  async _calibUndo() {
+    const c = this._calib;
+    if (!c) return;
+    const e = this._edit;
+    if (e) {
+      this._record();
+      e.layers[c.kind] = hexToCells(c.prevHex, this._off);
+      e.rev++;
+      this._calib = null;
+      this._renderStatic(true);
+      this._renderEditor();
+      this._renderCalib();
+      this._toast("The previous grid is back in the editor. Press Save to store it.");
+      return;
+    }
+    const r = this._resolve();
+    try {
+      await this._hass.callService("esphome", `${r.servicePrefix}_set_map_config`, { config: JSON.stringify({ [c.key]: c.prevHex ?? "" }) }, undefined, false, true);
+      this._toast("The previous grid is back on the sensor");
+    } catch (err) {
+      this._toast(`Couldn't put it back: ${err?.message || err}`);
+    }
+    this._calib = null;
+    this._fetchMap();
+    this._renderCalib();
+  }
+
+  _renderCalib() {
+    const el = this._els?.calib;
+    if (!el) return;
+    const c = this._calib;
+    if (!c) {
+      el.hidden = true;
+      el.replaceChildren();
+      return;
+    }
+    el.hidden = false;
+    const edge = c.kind === "edge";
+    const what = edge ? "room boundaries" : "interference";
+    const st = c.status || {};
+    const kids = [];
+    if (!c.finished) {
+      const frames = st.frames, done = Math.min(st.frames_done ?? 0, frames ?? 0);
+      // Time left from the sensor's own frame count, counted down between polls.
+      const since = c.polledAt ? Date.now() - c.polledAt : 0;
+      const left = st.remaining_ms != null ? Math.max(0, st.remaining_ms - since) : null;
+      // Share of the run's frames done, counted on between polls.
+      const pct = !frames ? null
+        : Math.min(99, Math.round(100 * (left != null && c.frameMs ? 1 - left / (frames * c.frameMs) : done / frames)));
+      const elapsed = Math.round((Date.now() - c.startedAt) / 1000);
+      kids.push(h("div", { class: "calib-head" }, icon("mdi:auto-fix"),
+        h("b", { text: st.state === "running" ? `Detecting ${what}` : `Starting Auto-detect (${what})` }),
+        h("span", { class: "spacer" }),
+        h("span", { class: "calib-time", text: left != null && st.state === "running" ? `about ${Math.ceil(left / 1000)} s left` : `${elapsed} s` })));
+      kids.push(h("div", { class: "calib-text", text: edge
+        ? "One person walks to the far wall and along both side walls, into the corners. Everyone else stays out: the sensor follows one person."
+        : "Leave the room empty and keep fans and curtains as they usually are. People aren't shown while it runs." }));
+      kids.push(h("div", { class: `calib-bar${pct == null ? " indeterminate" : ""}`, role: "progressbar", "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": pct ?? undefined },
+        h("div", { class: "calib-fill", style: { width: `${pct ?? 30}%` } })));
+      if (c.legacy) kids.push(h("div", { class: "hint small", text: "This sensor's firmware doesn't report progress: the map updates when it sends its result." }));
+    } else if (st.state === "done") {
+      const res = c.result || {};
+      const line = edge
+        ? res.unchanged ? "Auto-detect finished; the boundary looks the same as before."
+          : res.total === 0 ? "The sensor didn't follow anyone while it ran, so nothing is excluded. Try again with one person walking where the sensor sees them."
+          : res.cells ? `Room boundaries found: ${res.cells} cells outside the room are excluded${res.addedCount ? ` (${res.addedCount} new, highlighted)` : ""}.`
+          : "Nothing inside the map is excluded: the walk reached beyond its edges."
+        : res.unchanged ? "Auto-detect finished; interference looks the same as before."
+          : res.cells ? `Interference found in ${res.cells} cell${res.cells === 1 ? "" : "s"}${res.addedCount ? ` (${res.addedCount} new, highlighted)` : ""}.`
+          : "No interference found.";
+      kids.push(h("div", { class: "calib-head" }, icon("mdi:check-circle-outline"), h("b", { text: line })));
+      kids.push(h("div", { class: "row" },
+        c.prevHex != null && !res.unchanged ? h("button", { class: "btn", dataset: { act: "calib-undo" }, title: "Put back the grid from before Auto-detect" }, icon("mdi:undo"), "Undo") : null,
+        edge && res.cells && !this._zoomed() ? h("button", { class: "btn", dataset: { act: "calib-zoom" } }, icon("mdi:magnify-plus-outline"), "Zoom to the room") : null,
+        h("span", { class: "spacer" }),
+        h("button", { class: "btn subtle", dataset: { act: "calib-dismiss" } }, "Done")));
+    } else {
+      kids.push(h("div", { class: "calib-head" }, icon("mdi:alert-circle-outline"), h("b", { text: `Auto-detect (${what}) didn't finish: ${st.reason || "the sensor sent no result"}.` })));
+      kids.push(h("div", { class: "row" }, h("span", { class: "spacer" }), h("button", { class: "btn subtle", dataset: { act: "calib-dismiss" } }, "OK")));
+    }
+    el.className = `calib${c.finished ? (st.state === "done" ? " done" : " failed") : ""}`;
+    el.replaceChildren(...kids);
   }
 
   _toast(message) {
@@ -863,6 +1027,7 @@ class AqaraFP2Card extends HTMLElement {
     this._renderStatic();
     this._renderTargets();
     this._renderPanels();
+    this._renderCalib();
   }
 
   // Fetch the map on first load, retry after an error, and refresh it when a
@@ -879,6 +1044,15 @@ class AqaraFP2Card extends HTMLElement {
       return;
     }
     const r = this._resolve();
+    // A Calibrate button pressed elsewhere (its state is the press time):
+    // follow that run too.
+    for (const [kind, role] of [["edge", "calibrate_edge"], ["interference", "calibrate_interference"]]) {
+      const st = this._state(r.roles[role])?.state;
+      const seen = this._calibSeen?.[kind];
+      this._calibSeen = { ...this._calibSeen, [kind]: st };
+      if (seen !== undefined && st !== seen && st && st !== "unknown" && st !== "unavailable" && !(this._calib && this._calib.kind === kind && !this._calib.finished))
+        this._startCalibration(kind, false);
+    }
     const sig = ["calibrate_edge", "calibrate_interference", "clear_edge", "clear_interference"].map((k) => this._state(r.roles[k])?.state).join("|");
     if (this._setupSig !== undefined && sig !== this._setupSig) {
       clearTimeout(this._refetchSoon);
@@ -948,13 +1122,15 @@ class AqaraFP2Card extends HTMLElement {
     // Above the map while editing: the guide, the tabs and the drawing tools,
     // so the controls used while drawing are next to the map.
     els.editbar = h("div", { class: "editor editbar", hidden: true });
+    // Auto-detect in progress, or its result, above the map.
+    els.calib = h("div", { class: "calib", hidden: true, role: "status" });
     els.panel = h("div", { class: "panel" });
 
     root.append(
       h("style", { text: STYLES }),
       h("ha-card", {},
         h("div", { class: "header" }, h("div", { class: "titles" }, els.title, els.subtitle), h("div", { class: "actions" }, els.zoom, els.ghost, els.live, els.heat, els.edit)),
-        els.chips, els.banner, els.heatBar, els.editbar, els.wrap, els.legend, els.editor, els.panel),
+        els.chips, els.banner, els.heatBar, els.editbar, els.calib, els.wrap, els.legend, els.editor, els.panel),
     );
     this._els = els;
 
@@ -979,6 +1155,15 @@ class AqaraFP2Card extends HTMLElement {
     });
     els.editor.addEventListener("click", (ev) => this._onEditorClick(ev));
     els.editbar.addEventListener("click", (ev) => this._onEditorClick(ev));
+    els.calib.addEventListener("click", (ev) => {
+      const b = ev.target.closest("button[data-act]");
+      if (!b) return;
+      if (b.dataset.act === "calib-undo") this._calibUndo();
+      else if (b.dataset.act === "calib-zoom") this._setZoom(true);
+      if (b.dataset.act !== "calib-undo") this._calib = null;
+      this._renderStatic(true);
+      this._renderCalib();
+    });
     // The selected object's toolbar on the map.
     els.overlay.addEventListener("click", (ev) => {
       if (ev.target.closest(".obj-tools")) this._onEditorClick(ev);
@@ -1209,6 +1394,8 @@ class AqaraFP2Card extends HTMLElement {
     parts.push(sv("g", { class: "sensor", transform: `translate(${sx} -0.42)` },
       sv("rect", { x: -0.7, y: -0.34, width: 1.4, height: 0.68, rx: 0.34 }),
       sv("text", { y: 0.14, "text-anchor": "middle", text: "FP2" })));
+    const cr = this._calib?.result;
+    if (cr?.added && !heat) parts.push(sv("path", { class: "calib-new", d: cellsPath(cr.added) }));
     if (editing) parts.push(sv("rect", { class: "hit", x: 0, y: 0, width: GRID, height: GRID }));
     if (editing && active !== "objects" && active !== "sensor" && this._edit.cursor) {
       const [cx, cy] = this._edit.cursor;
@@ -2666,15 +2853,15 @@ class AqaraFP2Card extends HTMLElement {
     }
 
     const calib = {
-      edge: ["calibrate_edge", "Walk along the room's walls while it runs (about a minute)."],
-      interference: ["calibrate_interference", "Leave the room empty while it runs."],
+      edge: ["calibrate_edge", "One person walks to the far wall and along both side walls while it runs (about 30 s)."],
+      interference: ["calibrate_interference", "Leave the room empty while it runs (about 10 s)."],
     }[e.layer];
     const calibEnt = calib && this._resolve().roles[calib[0]];
     if (e.layer !== "sensor" && e.layer !== "objects") children.push(h("div", { class: "row tools" },
       btn({ dataset: { act: "clear" } }, icon("mdi:eraser"), "Clear"),
       btn({ dataset: { act: "yaml" }, title: "Show this grid as YAML" }, icon("mdi:code-braces"), "YAML"),
       calib && this._state(calibEnt) ? btn({ dataset: { act: "calibrate" }, title: calib[1] }, icon("mdi:auto-fix"), "Auto-detect") : null));
-    if (calib && this._state(calibEnt)) children.push(h("div", { class: "hint small", text: `Auto-detect: ${calib[1]} The result is saved on the sensor when it finishes.` }));
+    if (calib && this._state(calibEnt)) children.push(h("div", { class: "hint small", text: `Auto-detect: ${calib[1]} Its progress shows above the map, and the result is saved on the sensor.` }));
 
     if (e.yaml !== null) {
       const ta = h("textarea", { class: "yaml", readonly: true, rows: e.yaml.split("\n").length > 16 ? 24 : 16, "aria-label": "YAML" });
@@ -2958,13 +3145,9 @@ class AqaraFP2Card extends HTMLElement {
             navigator.clipboard.writeText(e.yaml).then(() => this._toast(draft ? "Copied the new zone's YAML" : "Copied the grid YAML"), () => {});
           break;
         }
-        case "calibrate": {
-          if (e.layer === "edge") this._calibrating = true;
-          const id = this._resolve().roles[e.layer === "edge" ? "calibrate_edge" : "calibrate_interference"];
-          if (id) this._hass.callService("button", "press", { entity_id: id });
-          this._toast("Auto-detect started on the sensor");
+        case "calibrate":
+          this._startCalibration(e.layer === "edge" ? "edge" : "interference", true);
           break;
-        }
         case "reset":
           e.confirmReset = true;
           break;
@@ -3499,6 +3682,22 @@ const STYLES = `
   .obj-tag.selected { color: var(--primary-color); }
   .obj-palette { display: flex; flex-wrap: wrap; gap: 4px; }
   .editbar { margin-bottom: 6px; }
+  .calib { margin: 0 0 8px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--primary-color);
+    background: color-mix(in srgb, var(--primary-color) 10%, var(--card-background-color, #fff)); display: flex; flex-direction: column; gap: 6px; }
+  .calib.done { border-color: var(--success-color, #43a047); background: color-mix(in srgb, var(--success-color, #43a047) 10%, var(--card-background-color, #fff)); }
+  .calib.failed { border-color: var(--warning-color, #ffa600); background: color-mix(in srgb, var(--warning-color, #ffa600) 10%, var(--card-background-color, #fff)); }
+  .calib-head { display: flex; align-items: center; gap: 8px; }
+  .calib-head ha-icon { --mdc-icon-size: 20px; color: var(--primary-color); }
+  .calib.done .calib-head ha-icon { color: var(--success-color, #43a047); }
+  .calib.failed .calib-head ha-icon { color: var(--warning-color, #ffa600); }
+  .calib-time { font-size: 0.85rem; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; }
+  .calib-text { font-size: 0.88rem; color: var(--secondary-text-color); }
+  .calib-bar { height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--primary-color) 20%, transparent); overflow: hidden; }
+  .calib-fill { height: 100%; background: var(--primary-color); border-radius: 3px; transition: width 0.9s linear; }
+  .calib-bar.indeterminate .calib-fill { animation: calib-slide 1.4s ease-in-out infinite; }
+  @keyframes calib-slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(340%); } }
+  .calib-new { fill: color-mix(in srgb, var(--primary-color) 35%, transparent); stroke: var(--primary-color); stroke-width: 0.06; animation: calib-pulse 1.6s ease-in-out 3; }
+  @keyframes calib-pulse { 50% { fill: color-mix(in srgb, var(--primary-color) 10%, transparent); } }
   .row-end { display: flex; align-items: center; gap: 8px; margin-left: auto; }
   .obj-tools { position: absolute; display: flex; gap: 4px; padding: 3px; border-radius: 10px; z-index: 3; pointer-events: auto;
     background: var(--card-background-color, #222); box-shadow: 0 1px 6px rgba(0,0,0,0.35); border: 1px solid var(--divider-color); }

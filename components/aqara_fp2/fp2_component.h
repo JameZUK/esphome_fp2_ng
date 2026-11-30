@@ -693,6 +693,10 @@ public:
   void set_radar_state_sensor(text_sensor::TextSensor *sensor) {
       radar_state_sensor_ = sensor;
   }
+  // What Calibrate Room Boundaries / Calibrate Interference are doing.
+  void set_calibration_status_sensor(text_sensor::TextSensor *sensor) {
+      calibration_status_sensor_ = sensor;
+  }
   void set_radar_temperature_sensor(sensor::Sensor *sensor) {
       radar_temperature_sensor_ = sensor;
   }
@@ -1024,6 +1028,40 @@ protected:
   uint8_t last_published_orientation_{0xFF};  // sentinel ≠ any valid value
 
   text_sensor::TextSensor *radar_state_sensor_{nullptr};
+  text_sensor::TextSensor *calibration_status_sensor_{nullptr};
+
+  // Auto-detection runs. The radar reports no progress, only its result
+  // (0x0149, 0x0125). FW1 runs room boundaries for 180 frames and
+  // interference for 50 (0x0150 -> FUN_00025d64, 0x0139 -> FUN_00026210,
+  // counted down in the frame loop 0x7fa8), and heartbeats every 8 frames,
+  // so heartbeats since the start measure progress in radar frames.
+  enum class CalibKind : uint8_t { EDGE = 0, INTERFERENCE = 1 };
+  enum class CalibState : uint8_t { IDLE = 0, QUEUED, RUNNING, DONE, NO_RESULT };
+  struct CalibrationRun {
+    CalibState state{CalibState::IDLE};
+    uint32_t queued_ms{0};
+    uint32_t started_ms{0};   // the radar's ACK of the start
+    uint32_t finished_ms{0};
+    uint16_t frames_done{0};  // radar frames since the start, from heartbeats
+    uint16_t cells{0};        // cells set in the result, in the 14 x 14 view
+    uint16_t cells_total{0};  // in the whole 20 x 16 grid: 0 for room boundaries = nobody tracked
+    const char *reason{nullptr};  // why there was no result
+  };
+  CalibrationRun calibrations_[2];
+  uint8_t active_scene_mode_{3};     // 3 FW1, 8 FW2, 9 FW3
+  uint32_t heartbeat_interval_ms_{0};  // smoothed, for the time left
+  std::string calibration_status_last_;
+  void calibration_queued_(CalibKind kind);
+  void calibration_acked_(AttrId attr_id);
+  void calibration_dropped_(AttrId attr_id, const char *reason);
+  void calibration_cancel_(const char *reason);
+  void calibration_heartbeat_();
+  void calibration_result_(CalibKind kind, const GridMap &grid);
+  void calibration_check_();
+  void publish_calibration_status_();
+  uint16_t calibration_frames_(CalibKind kind) const;
+  uint8_t frames_per_heartbeat_() const;
+  static const char *calibration_state_name_(CalibState state);
   sensor::Sensor *radar_temperature_sensor_{nullptr};
   sensor::Sensor *people_count_sensor_{nullptr};
   std::array<uint8_t, 10> track_zone_{};  // track ID -> zone ID from the latest 0x0117 frame (0 = none)

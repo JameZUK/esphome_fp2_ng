@@ -199,9 +199,9 @@ presence comes from 0x0167, 0x0171 and 0x0159 (CONFIRMED).
 
 | SubID | Name | Type | Dir | Meaning | Notes / evidence |
 |-------|------|------|-----|---------|------------------|
-| 0x0150 | EDGE_AUTO_ENABLE | BOOL | E→R | Start edge auto-detection | Result arrives as 0x0149. |
-| 0x0149 | EDGE_AUTO_SET | BLOB2(40) | R→E | Learned edge grid | Same encoding as 0x0107. |
-| 0x0139 | INTERFERENCE_AUTO_ENABLE | BOOL | E→R | Start interference auto-detection | Result arrives as 0x0125. |
+| 0x0150 | EDGE_AUTO_ENABLE | BOOL | E→R | Start edge auto-detection | Any value starts it. FW1 `0x25d64` sets cfg+0x5dc = 1 and a 180-frame countdown at cfg+0x5de, and clears the visit buffer at cfg+0x518. Each frame, the loop `0x7fa8` records the cells of one target (`0x19e50`: if another track ID appears it clears the tracks and follows again). At 0 it sends 0x0149 (`0x13c44`). CONFIRMED on a device, 2026-11-30: 27.0 s. |
+| 0x0149 | EDGE_AUTO_SET | BLOB2(40) | R→E | Learned edge grid | Same encoding as 0x0107. From the visited cells' leftmost column (in columns 0–7), rightmost column (8–15) and furthest row: rows from the furthest one are set, and in the rows before it the columns left of the leftmost and from the rightmost. All zero when no cell was visited (CONFIRMED, 2026-11-30: a run with nobody in the room returned all zeros). LIKELY radar bug: the leftmost-column search starts at 0x7FFF, so if visited cells lie only in columns 8–15 the left-hand fill runs 0x7FFF cells and writes past the grid. Walking both side walls avoids it. |
+| 0x0139 | INTERFERENCE_AUTO_ENABLE | BOOL | E→R | Start interference auto-detection | Any value starts it. FW1 `0x26210` (its debug string says "reset unmanned status On") sets cfg+0x51d = 1 and a 50-frame countdown at cfg+0x51c. While it runs, the frame loop skips the rest of its work, location reports and edge counting included, and sends 0x0125 at 0. CONFIRMED on a device, 2026-11-30: 7.4 s. |
 | 0x0125 | INTERFERENCE_AUTO_SET | BLOB2(40) | R→E | Learned interference grid | |
 | 0x0160 | DELETE_FALSE_TARGETS | UINT8 | E→R | Track slot 0–9 to delete | Stock range < 10 (`0x400e272c`). FW1 `0x27aec` → `0x14638` deletes the track if it qualifies as a false target. The component's button sends 0–9 in turn. |
 | 0x0113 | RESET_ABSENT_STATUS | BOOL | E↔R | Force "room empty" | FW1 `0x29228` → `0x16bbc` drops every track and clears the people lists and counters (it isn't a noise-learning start), and makes the next frame send 0x0103 = 1 and 0x0104 = 0; the radar also reports it back. FW3 `0x2fc60` mutes reports for 200 frames, saves flash and soft-restarts (`0x2b8a8`). Stock writer `0x400e2ee8`. |
@@ -579,7 +579,7 @@ for it. The component doesn't send it.
     frame apart after that. A reset during a save leaves a bad CRC: the next
     boot reports `app flash Area check fail` on 0x0201 (seen once, a reset
     4.65 s after a zone change). The component's init sends the zones again.
-- **Frame period:** FW3 70 ms (CONFIRMED); FW1 150 ms (LIKELY).
+- **Frame period:** FW3 70 ms (CONFIRMED); FW1 149 ms (CONFIRMED, 2026-11-30: the per-frame heartbeat's interval, 8 frames, measured by the component; the 180- and 50-frame auto-detections took 27.0 s and 7.4 s).
 
 ### Stock ESP32 (CONFIRMED)
 

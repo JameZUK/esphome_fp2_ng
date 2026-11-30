@@ -190,6 +190,8 @@ aqara_fp2:
   # Diagnostics
   radar_state:
     name: "Radar State"
+  calibration_status:          # what Calibrate Room Boundaries / Interference are doing
+    name: "Calibration"
   radar_software_version:
     name: "Radar Version"
   radar_temperature:

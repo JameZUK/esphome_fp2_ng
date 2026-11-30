@@ -108,6 +108,7 @@ CONF_PRESENCE = "presence"
 CONF_GLOBAL_ZONE = "global_zone"
 CONF_RADAR_SOFTWARE_VERSION = "radar_software_version"
 CONF_RADAR_STATE = "radar_state"
+CONF_CALIBRATION_STATUS = "calibration_status"
 CONF_PEOPLE_COUNT = "people_count"
 CONF_ZONE_PEOPLE_COUNT = "zone_people_count"
 CONF_CALIBRATE_EDGE = "calibrate_edge"
@@ -592,6 +593,12 @@ CONFIG_SCHEMA = cv.All(
                 icon="mdi:radar",
                 entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
             ),
+            # What Calibrate Room Boundaries / Calibrate Interference are
+            # doing: "Room boundaries: 40%", "... done, 52 cells".
+            cv.Optional(CONF_CALIBRATION_STATUS): text_sensor_.text_sensor_schema(
+                icon="mdi:auto-fix",
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ),
             cv.Optional(CONF_RADAR_TEMPERATURE): sensor.sensor_schema(
                 unit_of_measurement=UNIT_CELSIUS,
                 icon=ICON_THERMOMETER,
@@ -720,6 +727,7 @@ SENSOR_MAP = {
     CONF_PET_FILTER_SWITCH: (switch.new_switch, "set_pet_filter_switch"),
     CONF_RADAR_SOFTWARE_VERSION: (text_sensor_.new_text_sensor, "set_radar_software_sensor"),
     CONF_RADAR_STATE: (text_sensor_.new_text_sensor, "set_radar_state_sensor"),
+    CONF_CALIBRATION_STATUS: (text_sensor_.new_text_sensor, "set_calibration_status_sensor"),
     CONF_LOCATION_REPORT_SWITCH: (switch.new_switch, "set_location_report_switch"),
     # CONF_OPERATING_MODE handled separately below (needs options kwarg)
     CONF_CALIBRATE_EDGE: (button.new_button, "set_calibrate_edge_button"),
