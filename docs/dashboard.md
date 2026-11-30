@@ -343,6 +343,8 @@ user's 14 columns as they were.
 | `mount_settable` | `true` when `set_map_config` can change the mount and mirror |
 | `mount_overridden` | `true` when a mount or mirror saved from the card replaces the YAML one |
 | `yaml_mounting_position`, `yaml_left_right_reverse` | The YAML settings |
+| `objects_settable`, `objects_max` | `true` when `set_map_config` takes `objects`; at most `objects_max` (16) |
+| `objects` | Objects on the map: `type` (`bed`, `sofa`, `chair`, `desk`, `table`, `tv`, `wardrobe`, `door`, `window`, `fan`, `curtain`, `plant`, `other`), `x`, `y`, `w`, `h` in quarter metres in the radar's grid (x from radar column 0's left edge, y from the sensor), `rot` (quarter turns) and `label` |
 | `settings_settable` | `true` when `set_map_config` takes `settings` |
 | `settings` | The settings in use: `presence_sensitivity` (1–3), `fall_detection_sensitivity` (0–3), `sleep_mount_position` (0–3), `sleep_bed_height` and `overhead_height` (cm, `null` when never set), `sleep_zone_size` (`{width, length}` in cm, or `null`) |
 | `yaml_settings` | The same from the YAML; `null` where the YAML leaves it unset and the radar keeps the last value written |
@@ -353,7 +355,7 @@ user's 14 columns as they were.
 | `edge_grid`, `exit_grid`, `interference_grid` | The live grids (all zeros if unset) |
 | `learned_exit_grid` | Entrances the radar learned itself, once it has sent them |
 | `overrides` | `{edge, exit, interference}`: `true` where a saved edit replaces the YAML grid |
-| `zones[]` | `index` (YAML position, from 0), `id` (radar zone ID), `label` (the name shown), `yaml_label`, `label_overridden` (a name saved from the card), `sensitivity` (1–3), `grid`, `overridden`, `name` (presence entity name, for older cards), `entities` (`presence`, `motion`, `people`, `posture` friendly names) |
+| `zones[]` | `index` (YAML position, from 0), `id` (radar zone ID), `label` (the name shown), `yaml_label`, `label_overridden` (a name saved from the card), `color` (0 automatic, 1–10 the card's palette), `sensitivity` (1–3), `grid`, `overridden`, `name` (presence entity name, for older cards), `entities` (`presence`, `motion`, `people`, `posture` friendly names) |
 
 ### `set_map_config` request
 
@@ -362,6 +364,10 @@ request must change something. In a zone entry, `index` is required;
 `grid`, `sensitivity` (1 low, 2 medium, 3 high) and `label` are optional.
 A `label` of at most 31 bytes renames the zone; an empty one goes back to the
 YAML name. A rename alone doesn't resend the zone to the radar.
+
+`objects` replaces the list of objects (up to 16; names up to 15 bytes). A
+zone entry's `color` (0–10) sets its colour on every dashboard. Neither has a
+YAML version, so **Reset to YAML** keeps them.
 
 `settings` changes any of: `presence_sensitivity` (1–3, the room
 sensitivity), `fall_detection_sensitivity` (0–3), `sleep_mount_position`

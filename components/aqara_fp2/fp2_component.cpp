@@ -2850,6 +2850,11 @@ JsonDocument FP2Component::get_map_config_json() {
   return doc;
 }
 
+// Object types on the card map (MapObject::type is the index + 1).
+static const char *const MAP_OBJECT_TYPES[] = {"bed", "sofa", "chair", "desk", "table", "tv", "wardrobe",
+                                               "door", "window", "fan", "curtain", "plant", "other"};
+static const size_t MAP_OBJECT_TYPE_COUNT = sizeof(MAP_OBJECT_TYPES) / sizeof(MAP_OBJECT_TYPES[0]);
+
 const char* FP2Component::get_mounting_position_string_() {
   switch (mounting_position_) {
     case 0x02: return "left_upper_corner";
@@ -2877,6 +2882,23 @@ void FP2Component::json_get_map_data(JsonObject root) {
   root["yaml_left_right_reverse"] = yaml_left_right_reverse_;
   // Settings the card can change: values in use, the YAML ones (null = not
   // set: the radar keeps whatever was written last), and which the card set.
+  root["objects_settable"] = true;
+  root["objects_max"] = MAP_OBJECTS_MAX;
+  {
+    JsonArray oa = root["objects"].to<JsonArray>();
+    for (size_t i = 0; i < objects_.count; i++) {
+      const MapObject &m = objects_.items[i];
+      if (m.type == 0 || m.type > MAP_OBJECT_TYPE_COUNT) continue;
+      JsonObject o = oa.add<JsonObject>();
+      o["type"] = MAP_OBJECT_TYPES[m.type - 1];
+      o["x"] = m.x;
+      o["y"] = m.y;
+      o["w"] = m.w;
+      o["h"] = m.h;
+      o["rot"] = m.rot;
+      o["label"] = m.label;
+    }
+  }
   root["settings_settable"] = true;
   {
     JsonObject st = root["settings"].to<JsonObject>();
@@ -2951,6 +2973,7 @@ void FP2Component::json_get_map_data(JsonObject root) {
     zone_obj["label"] = zone->label;
     zone_obj["yaml_label"] = zone->yaml_label;
     zone_obj["label_overridden"] = zone->label_overridden;
+    zone_obj["color"] = zone->id < 32 ? zone_colors_.color[zone->id] : 0;
     zone_obj["sensitivity"] = zone->sensitivity;
     zone_obj["grid"] = grid_to_hex_card_format(zone->grid);
     zone_obj["grid_full"] = grid_to_hex_full_format(zone->grid);
@@ -3057,6 +3080,12 @@ void FP2Component::send_setting_(uint8_t bit) {
 }
 
 void FP2Component::load_map_overrides_() {
+  objects_pref_ = global_preferences->make_preference<MapObjectsPref>(fnv1_hash("fp2_map_objects"));
+  if (!objects_pref_.load(&objects_) || objects_.count > MAP_OBJECTS_MAX) objects_ = MapObjectsPref{};
+  for (size_t i = 0; i < objects_.count; i++) objects_.items[i].label[MAP_OBJECT_LABEL_MAX] = '\0';
+  if (objects_.count) ESP_LOGI(TAG, "%u objects on the map (saved from the card)", (unsigned) objects_.count);
+  zone_colors_pref_ = global_preferences->make_preference<MapZoneColorsPref>(fnv1_hash("fp2_map_zone_colors"));
+  if (!zone_colors_pref_.load(&zone_colors_)) zone_colors_ = MapZoneColorsPref{};
   yaml_settings_ = current_settings_();
   settings_pref_ = global_preferences->make_preference<MapSettingsPref>(fnv1_hash("fp2_map_settings"));
   MapSettingsPref saved_settings{};
@@ -3353,6 +3382,8 @@ void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
     bool set_sensitivity;
     bool set_label;
     std::string label;
+    bool set_color;
+    uint8_t color;
   };
   std::vector<ZoneChange> zone_changes;
   JsonVariantConst zones_v = in["zones"];
@@ -3361,7 +3392,7 @@ void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
     for (JsonVariantConst z : zones_v.as<JsonArrayConst>()) {
       int idx = z["index"] | -1;
       if (idx < 0 || idx >= (int) zones_.size()) return fail("zone index out of range");
-      ZoneChange c{zones_[idx], false, false, {}, zones_[idx]->sensitivity, false, false, {}};
+      ZoneChange c{zones_[idx], false, false, {}, zones_[idx]->sensitivity, false, false, {}, false, 0};
       JsonVariantConst g = z["grid"];
       if (!g.isNull()) {
         if (!g.is<const char *>() || !parse_card_hex_grid(g.as<const char *>(), c.grid, &c.full_grid))
@@ -3387,6 +3418,13 @@ void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
         c.label = label;
         c.set_label = true;
       }
+      JsonVariantConst col = z["color"];
+      if (!col.isNull()) {
+        const int v = col | -1;
+        if (!col.is<int>() || v < 0 || v > 10) return fail("zone color must be 0 (automatic) to 10");
+        c.color = (uint8_t) v;
+        c.set_color = true;
+      }
       zone_changes.push_back(c);
     }
   }
@@ -3409,6 +3447,41 @@ void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
     if (!lv.is<bool>()) return fail("left_right_reverse must be true or false");
     lr_new = lv.as<bool>();
     mount_set = true;
+  }
+  // "objects": the whole list, replacing the saved one: [{"type": "bed",
+  //   "x": 0-63, "y": 0-79, "w": 1-64, "h": 1-80 (quarter metres in the radar
+  //   grid), "rot": 0-3, "label": "..."}], at most MAP_OBJECTS_MAX.
+  bool objects_set = false;
+  MapObjectsPref objects_new{};
+  JsonVariantConst ov = in["objects"];
+  if (!ov.isNull()) {
+    if (!ov.is<JsonArrayConst>()) return fail("objects must be an array");
+    JsonArrayConst oa = ov.as<JsonArrayConst>();
+    if (oa.size() > MAP_OBJECTS_MAX) return fail("at most 16 objects");
+    for (JsonVariantConst o : oa) {
+      MapObject &m = objects_new.items[objects_new.count];
+      const char *type = o["type"] | "";
+      size_t t = 0;
+      while (t < MAP_OBJECT_TYPE_COUNT && strcmp(type, MAP_OBJECT_TYPES[t]) != 0) t++;
+      if (t == MAP_OBJECT_TYPE_COUNT) return fail("unknown object type");
+      const int x = o["x"] | -1, y = o["y"] | -1, w = o["w"] | -1, hh = o["h"] | -1, rot = o["rot"] | 0;
+      if (x < 0 || x > 63 || y < 0 || y > 79 || w < 1 || w > 64 || hh < 1 || hh > 80 || rot < 0 || rot > 3)
+        return fail("object position or size out of range");
+      const char *label = o["label"] | "";
+      const size_t len = strlen(label);
+      if (len > MAP_OBJECT_LABEL_MAX) return fail("object names can be at most 15 bytes");
+      for (size_t i = 0; i < len; i++)
+        if ((unsigned char) label[i] < 0x20) return fail("object names can't contain control characters");
+      m.type = (uint8_t) (t + 1);
+      m.x = x;
+      m.y = y;
+      m.w = w;
+      m.h = hh;
+      m.rot = rot;
+      memcpy(m.label, label, len);
+      objects_new.count++;
+    }
+    objects_set = true;
   }
   // "settings": {"presence_sensitivity": 1-3, "fall_detection_sensitivity": 0-3,
   //   "sleep_mount_position": 0-3, "sleep_bed_height": 1-150 (cm),
@@ -3445,8 +3518,13 @@ void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
       settings_set |= SETTING_SLEEP_SIZE;
     }
   }
-  if (!layer_set[0] && !layer_set[1] && !layer_set[2] && zone_changes.empty() && !mount_set && !settings_set)
+  if (!layer_set[0] && !layer_set[1] && !layer_set[2] && zone_changes.empty() && !mount_set && !settings_set && !objects_set)
     return fail("nothing to change");
+  if (objects_set) {
+    objects_ = objects_new;
+    objects_pref_.save(&objects_);
+    ESP_LOGI(TAG, "%u objects set from Home Assistant", (unsigned) objects_.count);
+  }
   if (settings_set) {
     global_presence_sensitivity_ = next.presence_sensitivity;
     fall_detection_sensitivity_ = next.fall_sensitivity;
@@ -3499,6 +3577,10 @@ void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
       c.zone->label = c.zone->label_overridden ? c.label : c.zone->yaml_label;
       c.zone->label_pref.save(&p);
       ESP_LOGI(TAG, "Zone %u named '%s' from Home Assistant", c.zone->id, c.zone->label.c_str());
+    }
+    if (c.set_color && c.zone->id < 32) {
+      zone_colors_.color[c.zone->id] = c.color;
+      zone_colors_pref_.save(&zone_colors_);
     }
     if (!c.set_grid && !c.set_sensitivity)
       continue;  // a rename only: the radar's map is unchanged

@@ -151,6 +151,28 @@ struct MapZoneLabelPref {
 };
 // The mount and left/right mirror set from the card. yaml_hash covers the
 // YAML values, as for the grids: a YAML change wins. 0 = nothing saved.
+// Objects drawn on the card's map (furniture, doors, windows...), saved on the
+// device. Positions and sizes are in quarter metres in the radar's grid
+// (x from radar column 0's left edge, y from row 0's top), so they stay put
+// in the room whatever the mount. They have no YAML version.
+static const size_t MAP_OBJECTS_MAX = 16;
+static const size_t MAP_OBJECT_LABEL_MAX = 15;  // bytes of UTF-8
+struct MapObject {
+  uint8_t type;  // MAP_OBJECT_TYPES index + 1; 0 = unused slot
+  uint8_t x, y, w, h;
+  uint8_t rot;   // quarter turns, 0-3
+  char label[MAP_OBJECT_LABEL_MAX + 1];
+};
+struct MapObjectsPref {
+  uint8_t count;
+  MapObject items[MAP_OBJECTS_MAX];
+};
+// Zone colours picked in the card, by radar zone ID: 0 = automatic,
+// 1-10 = the card's palette.
+struct MapZoneColorsPref {
+  uint8_t color[32];
+};
+
 // Settings changed from the card (bits in mask say which). Tied to the YAML
 // values like the grids: a YAML change wins.
 struct MapSettingsPref {
@@ -823,6 +845,10 @@ protected:
   ESPPreferenceObject mount_pref_;
   // Settings the card can change, as compiled from YAML, and which of them
   // the card has changed (MapSettingsPref::mask bits, SETTING_*).
+  MapObjectsPref objects_{};
+  ESPPreferenceObject objects_pref_;
+  MapZoneColorsPref zone_colors_{};
+  ESPPreferenceObject zone_colors_pref_;
   MapSettingsPref yaml_settings_{};
   uint8_t settings_mask_{0};
   ESPPreferenceObject settings_pref_;
