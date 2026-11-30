@@ -37,6 +37,20 @@ Compared with upstream it:
 
 **Fixed**
 
+- **Zone people counts, `peak_people_count` and `new_tracks_count` start at
+  0.** In a room empty since the radar started they stayed Unknown: the
+  zone counts come from target frames, which stop while nobody is tracked,
+  and the radar sends the other two only on a change.
+- **No "Unknown" lines on the example dashboard.**
+  - Button tiles hide their state, which is only the time of the last
+    press.
+  - A sensor with no value yet gets the same tile without a state line.
+    That covers heart rate and breathing outside Sleep Monitoring, and
+    walking distance before its first report.
+  - The Sleep section says when its values report.
+  - Raw-data rows stay hidden until they have a value.
+  - The Auto-detect prompts give the measured durations, and an
+    Auto-detect status tile shows the progress.
 - **The "New sensor? Set it up" offer came back** after it was dismissed:
   the card only remembered it until the next reload.
   - **Hide** (was "Not now") now keeps it hidden for that sensor, in the

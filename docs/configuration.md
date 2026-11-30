@@ -474,6 +474,26 @@ and deviation. It doesn't clear `fall_detection`: someone lying still after
 a fall can drop out of presence. In Sleep Monitoring, a presence-off report
 is ignored if a sleep signal arrived in the last 30 s.
 
+After each radar start nobody is tracked yet, so the component publishes
+the empty states: presence, motion and posture off or `none`, and
+`people_count`, every `zone_people_count`, `peak_people_count` and
+`new_tracks_count` at 0. The radar sends those counts only on a change,
+so a room empty since the start would otherwise never get a value.
+
+Some values have no reading for a while, and Home Assistant shows them as
+Unknown:
+
+- `heart_rate`, `respiration_rate`, `heart_rate_deviation` and
+  `sleep_event` outside Sleep Monitoring, and the vitals while nobody is in
+  bed;
+- `walking_distance` until its first report, about 30 minutes after the
+  radar starts (every 12,000 frames);
+- `people_entries` and `dwell_time` until the radar's first 30-minute
+  report.
+
+[examples/fp2-dashboard.yaml](../examples/fp2-dashboard.yaml) shows these
+tiles without the Unknown line.
+
 ### Report enables
 
 The radar sends some reports only when asked. The component asks only for

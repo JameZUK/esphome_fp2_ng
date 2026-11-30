@@ -1321,6 +1321,11 @@ void FP2Component::check_initialization_() {
         if (zone->posture_sensor != nullptr) {
           zone->posture_sensor->publish_state("none");
         }
+        // The count otherwise comes only from 0x0117 frames, which stop
+        // while nobody is tracked: an empty room would stay unknown.
+        if (zone->zone_people_count_sensor != nullptr) {
+          zone->zone_people_count_sensor->publish_state(0);
+        }
       }
 
       if (!have_fresh_vitals) {
@@ -1328,6 +1333,10 @@ void FP2Component::check_initialization_() {
       }
       if (global_motion_sensor_ != nullptr) global_motion_sensor_->publish_state(false);
       if (people_count_sensor_ != nullptr) people_count_sensor_->publish_state(0);
+      // 0x0165 and 0x0166 are sent on change, so a room empty since the
+      // reset never reports them.
+      if (peak_people_count_sensor_ != nullptr) peak_people_count_sensor_->publish_state(0);
+      if (new_tracks_count_sensor_ != nullptr) new_tracks_count_sensor_->publish_state(0);
       if (max_target_speed_sensor_ != nullptr) max_target_speed_sensor_->publish_state(0.0f);
       if (max_target_snr_sensor_ != nullptr) max_target_snr_sensor_->publish_state(0.0f);
       if (primary_posture_sensor_ != nullptr) primary_posture_sensor_->publish_state("none");

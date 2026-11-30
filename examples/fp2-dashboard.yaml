@@ -20,6 +20,12 @@
 # section, e.g. condition: state, entity: select.fp2_bedroom_operating_mode,
 # state: Sleep Monitoring.
 #
+# No "Unknown" lines. Buttons hide their state (the last press). A sensor
+# with no value yet, such as heart rate outside Sleep Monitoring or walking
+# distance before its first report (about 30 min after boot), has two tiles:
+# one with the value, and the same tile without a state while it is unknown.
+# Raw-data rows stay hidden until they have a value.
+#
 # The "Heat-map history" tile needs the Aqara FP2 integration's heat-map
 # history entry (docs/home-assistant.md#heat-map-history).
 title: FP2
@@ -84,6 +90,20 @@ sections:
     name: Walked (since boot)
     grid_options:
       columns: 6
+    visibility:
+    - condition: state
+      entity: sensor.fp2_bedroom_walking_distance
+      state_not: unknown
+  - type: tile
+    entity: sensor.fp2_bedroom_walking_distance
+    hide_state: true   # no value yet: the same tile without "Unknown"
+    name: Walked (since boot)
+    grid_options:
+      columns: 6
+    visibility:
+    - condition: state
+      entity: sensor.fp2_bedroom_walking_distance
+      state: unknown
   - type: heading
     heading: Bed zone
     heading_style: subtitle
@@ -98,6 +118,20 @@ sections:
     name: People
     grid_options:
       columns: 6
+    visibility:
+    - condition: state
+      entity: sensor.fp2_bedroom_bed_people_count
+      state_not: unknown
+  - type: tile
+    entity: sensor.fp2_bedroom_bed_people_count
+    hide_state: true   # no value yet: the same tile without "Unknown"
+    name: People
+    grid_options:
+      columns: 6
+    visibility:
+    - condition: state
+      entity: sensor.fp2_bedroom_bed_people_count
+      state: unknown
   - type: tile
     entity: sensor.fp2_bedroom_bed_posture
     name: Posture
@@ -143,8 +177,19 @@ sections:
     heading: Sleep
     icon: mdi:sleep
   - type: heading
-    heading: Reported only in Sleep Monitoring mode.
+    heading: Off. Set Mode to Sleep Monitoring to use these.
     heading_style: subtitle
+    visibility:
+    - condition: state
+      entity: select.fp2_bedroom_operating_mode
+      state_not: Sleep Monitoring
+  - type: heading
+    heading: Heart rate and breathing show while someone is in bed.
+    heading_style: subtitle
+    visibility:
+    - condition: state
+      entity: select.fp2_bedroom_operating_mode
+      state: Sleep Monitoring
   - type: tile
     entity: binary_sensor.fp2_bedroom_sleep_presence
     name: In bed
@@ -163,6 +208,23 @@ sections:
       hours_to_show: 12
     grid_options:
       columns: 6
+    visibility:
+    - condition: state
+      entity: sensor.fp2_bedroom_heart_rate
+      state_not: unknown
+  - type: tile
+    entity: sensor.fp2_bedroom_heart_rate
+    hide_state: true   # no value yet: the same tile without "Unknown"
+    name: Heart rate
+    features:
+    - type: trend-graph
+      hours_to_show: 12
+    grid_options:
+      columns: 6
+    visibility:
+    - condition: state
+      entity: sensor.fp2_bedroom_heart_rate
+      state: unknown
   - type: tile
     entity: sensor.fp2_bedroom_respiration_rate
     name: Breathing
@@ -171,6 +233,23 @@ sections:
       hours_to_show: 12
     grid_options:
       columns: 6
+    visibility:
+    - condition: state
+      entity: sensor.fp2_bedroom_respiration_rate
+      state_not: unknown
+  - type: tile
+    entity: sensor.fp2_bedroom_respiration_rate
+    hide_state: true   # no value yet: the same tile without "Unknown"
+    name: Breathing
+    features:
+    - type: trend-graph
+      hours_to_show: 12
+    grid_options:
+      columns: 6
+    visibility:
+    - condition: state
+      entity: sensor.fp2_bedroom_respiration_rate
+      state: unknown
   - type: tile
     entity: sensor.fp2_bedroom_heart_rate_deviation
     name: Heart rate variation
@@ -179,6 +258,23 @@ sections:
       hours_to_show: 12
     grid_options:
       columns: 12
+    visibility:
+    - condition: state
+      entity: sensor.fp2_bedroom_heart_rate_deviation
+      state_not: unknown
+  - type: tile
+    entity: sensor.fp2_bedroom_heart_rate_deviation
+    hide_state: true   # no value yet: the same tile without "Unknown"
+    name: Heart rate variation
+    features:
+    - type: trend-graph
+      hours_to_show: 12
+    grid_options:
+      columns: 12
+    visibility:
+    - condition: state
+      entity: sensor.fp2_bedroom_heart_rate_deviation
+      state: unknown
 - type: grid
   cards:
   - type: heading
@@ -237,6 +333,7 @@ sections:
     heading_style: subtitle
   - type: tile
     entity: button.fp2_bedroom_calibrate_room_boundaries
+    hide_state: true   # a button's state is its last press, "Unknown" until then
     name: Auto-detect boundaries
     tap_action:
       action: perform-action
@@ -244,12 +341,13 @@ sections:
       target:
         entity_id: button.fp2_bedroom_calibrate_room_boundaries
       confirmation:
-        text: Walk along the room's walls while it runs (about a minute). Start?
+        text: One person walks to the far wall and along both side walls, into the corners, while it runs (about 30 s). Everyone else stays out. Start?
     icon: mdi:auto-fix
     grid_options:
       columns: 6
   - type: tile
     entity: button.fp2_bedroom_calibrate_interference
+    hide_state: true   # a button's state is its last press, "Unknown" until then
     name: Auto-detect interference
     tap_action:
       action: perform-action
@@ -257,12 +355,19 @@ sections:
       target:
         entity_id: button.fp2_bedroom_calibrate_interference
       confirmation:
-        text: Leave the room empty while it runs. Start?
+        text: Leave the room empty while it runs (about 10 s). Start?
     icon: mdi:signal-off
     grid_options:
       columns: 6
   - type: tile
+    entity: sensor.fp2_bedroom_calibration   # calibration_status: progress and result of Auto-detect
+    name: Auto-detect status
+    icon: mdi:auto-fix
+    grid_options:
+      columns: 12
+  - type: tile
     entity: button.fp2_bedroom_delete_false_targets
+    hide_state: true   # a button's state is its last press, "Unknown" until then
     name: Delete false targets
     tap_action:
       action: perform-action
@@ -273,6 +378,7 @@ sections:
       columns: 6
   - type: tile
     entity: button.fp2_bedroom_reset_absence
+    hide_state: true   # a button's state is its last press, "Unknown" until then
     name: Reset absence
     tap_action:
       action: perform-action
@@ -285,6 +391,7 @@ sections:
       columns: 6
   - type: tile
     entity: button.fp2_bedroom_clear_room_boundaries
+    hide_state: true   # a button's state is its last press, "Unknown" until then
     name: Clear boundaries
     tap_action:
       action: perform-action
@@ -297,6 +404,7 @@ sections:
       columns: 6
   - type: tile
     entity: button.fp2_bedroom_clear_interference
+    hide_state: true   # a button's state is its last press, "Unknown" until then
     name: Clear interference
     tap_action:
       action: perform-action
@@ -413,6 +521,7 @@ sections:
       columns: 12
   - type: tile
     entity: button.fp2_bedroom_reset_radar
+    hide_state: true   # a button's state is its last press, "Unknown" until then
     name: Restart radar
     tap_action:
       action: perform-action
@@ -425,6 +534,7 @@ sections:
       columns: 6
   - type: tile
     entity: button.fp2_bedroom_reboot_sensor
+    hide_state: true   # a button's state is its last press, "Unknown" until then
     name: Reboot sensor
     tap_action:
       action: perform-action
@@ -441,9 +551,39 @@ sections:
   - type: entities
     state_color: false
     entities:
-    - entity: sensor.fp2_bedroom_targets
-    - entity: sensor.fp2_bedroom_occupancy_heatmap
-    - entity: sensor.fp2_bedroom_excluded_grid
-    - entity: sensor.fp2_bedroom_entrance_grid
-    - entity: sensor.fp2_bedroom_interference_grid
-    - entity: sensor.fp2_bedroom_bed_zone_grid
+    - type: conditional   # hidden until it has a value
+      conditions:
+      - entity: sensor.fp2_bedroom_targets
+        state_not: unknown
+      row:
+        entity: sensor.fp2_bedroom_targets
+    - type: conditional   # hidden until it has a value
+      conditions:
+      - entity: sensor.fp2_bedroom_occupancy_heatmap
+        state_not: unknown
+      row:
+        entity: sensor.fp2_bedroom_occupancy_heatmap
+    - type: conditional   # hidden until it has a value
+      conditions:
+      - entity: sensor.fp2_bedroom_excluded_grid
+        state_not: unknown
+      row:
+        entity: sensor.fp2_bedroom_excluded_grid
+    - type: conditional   # hidden until it has a value
+      conditions:
+      - entity: sensor.fp2_bedroom_entrance_grid
+        state_not: unknown
+      row:
+        entity: sensor.fp2_bedroom_entrance_grid
+    - type: conditional   # hidden until it has a value
+      conditions:
+      - entity: sensor.fp2_bedroom_interference_grid
+        state_not: unknown
+      row:
+        entity: sensor.fp2_bedroom_interference_grid
+    - type: conditional   # hidden until it has a value
+      conditions:
+      - entity: sensor.fp2_bedroom_bed_zone_grid
+        state_not: unknown
+      row:
+        entity: sensor.fp2_bedroom_bed_zone_grid
