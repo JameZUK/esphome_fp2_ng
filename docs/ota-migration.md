@@ -190,6 +190,11 @@ name replaced and the download's progress lines shortened. The times are as
 recorded. The two prompts aren't in `run.log`; they're shown where they
 appear. The password doesn't echo, and the tool never writes it down.
 
+![The reference run in a terminal, rendered from its run.log](../images/migration-run.png)
+
+<details>
+<summary>The same log as text</summary>
+
 ```text
 $ fp2-migrate -i wlp0s20f0u1u4 --workdir ~/fp2-migrate-run run --wifi-ssid MyWiFi
 [13:57:35] fp2-migrate 2.3.0; files go to /home/you/fp2-migrate-run
@@ -246,6 +251,8 @@ This will back up the full flash, then install the ESPHome bootstrap. The stock 
 [14:01:19] Done. Logs and backup are in /home/you/fp2-migrate-run
 ```
 
+</details>
+
 Where the time went:
 
 | Step | Times | Took |
@@ -262,6 +269,8 @@ The earlier run with `--no-wifi` took 3 min 10 s, with the same steps up to
 the bootstrap's hotspot.
 
 What followed on that unit, from Home Assistant's history:
+
+![That unit's history in Home Assistant, 14:04 to 14:09, recreated from the recorded states: the radar update entity offers 99 → 100, installs, and reports 100; Radar Version goes from 99 to 100; Radar State goes Init sent, Ready, Init sent after the radar's restart, Ready, Presence; Ambient Light reads 782 lx from the first boot](../images/migration-ha-history.png)
 
 | Time | |
 |------|---|
