@@ -167,6 +167,8 @@ the recorder keeps (its `keep_days`), and says where the history starts.
    makes it part of that zone.
 5. Press **Save** (it shows the number of changes), or **Cancel**.
 
+![Add zone: a new Sofa zone, named and painted, with Save showing the change](../images/card-editor-add-zone.png)
+
 **Add zone** (on **Zones**) adds a zone, for example a second desk: name it,
 paint its area and press **Save**. It uses one of the sensor's spare zones
 ([`zone_slots`](configuration.md#zones-added-from-the-card), 4 by default).
@@ -182,6 +184,8 @@ feature), **Add zone** draws the zone and **YAML** gives it, with its entities,
 to add under `zones:` after the existing zones and install. The radar takes at
 most 30 zones.
 
+![YAML: the new zone's grid as YAML](../images/card-editor-yaml.png)
+
 - **Clear** empties the current zone or layer in the editor.
 - **YAML** shows the grid as YAML for your config, and copies it when Home
   Assistant is served over HTTPS.
@@ -192,6 +196,8 @@ most 30 zones.
   minute and a half. It also re-reads the map every 2 minutes, so changes made
   elsewhere appear without a reload.
 - **Reset to YAML** (confirmed) forgets every grid saved on the sensor.
+
+![The Excluded tab: a strip by the window painted out, with Auto-detect](../images/card-editor-excluded.png)
 
 Saved grids replace the YAML ones until that YAML grid changes
 ([details](configuration.md#editing-grids-from-the-card)). How many zones
