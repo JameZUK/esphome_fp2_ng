@@ -124,9 +124,9 @@ entities can have any names.
 | `operating_mode` | select | 0x0116 | Zone Detection, Fall Detection, Sleep Monitoring, Fall + Positioning | Operating Mode |
 | `aqara_fp2_accel.light_sensor` | sensor (lx) | OPT3001 | Ambient light, read about once a second, published on a change over 5% | Ambient Light |
 | `aqara_fp2_accel.i2c_errors` | sensor (diagnostic) | I2C bus | Failed I2C transfers since boot, accelerometer and light sensor together, including ones the retry recovered. Updated at most once a minute ([troubleshooting](troubleshooting.md#i2c-bus-is-still-busy-in-the-log)) | I2C Errors |
-| `aqara_fp2_accel.vibration_sensor` | binary_sensor (vibration) | da218B | On while the accelerometer sees vibration, published on change | — |
+| `aqara_fp2_accel.vibration_sensor` | binary_sensor (vibration) | da218B | On while the accelerometer sees vibration, published on change. A corrupt I2C read can turn it on for about 10 s ([known limitations](troubleshooting.md#known-limitations-and-open-issues)) | — |
 | `aqara_fp2_accel.tilt_angle_sensor` | sensor (°) | da218B | Mounting tilt angle (0° vertical, 90° horizontal), published on a change of 1° or more | — |
-| `aqara_fp2_accel.accel_x`, `accel_y`, `accel_z` | sensor (g) | da218B | Factory-calibrated 3-axis acceleration (~1024 LSB/g), published at most once a second or after 150 ms on a change over 0.03 g. Up to about 260,000 recorder rows a day for the three; exclude them from the recorder if you don't need the history | — |
+| `aqara_fp2_accel.accel_x`, `accel_y`, `accel_z` | sensor (g) | da218B | Factory-calibrated 3-axis acceleration (~1024 LSB/g), published at most once a second or after 150 ms on a change over 0.03 g. Up to about 260,000 recorder rows a day for the three (about 150,000 on the test unit); exclude them from the recorder if you don't need the history. A corrupt I2C read shows as a one-sample spike ([known limitations](troubleshooting.md#known-limitations-and-open-issues)) | — |
 | `orientation_sensor` | text_sensor (diagnostic) | accelerometer | `UP`, `SIDE`, `DOWN` and tilted variants, as reported to the radar (0x0143) | Sensor Orientation |
 
 `accel_stream_port` opens a read-only, non-blocking TCP server (up to two

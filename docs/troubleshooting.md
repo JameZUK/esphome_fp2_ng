@@ -195,6 +195,14 @@ Open items need a device test before the behaviour changes.
   (open).** The setup form hides configured sensors by the entity ID saved at
   setup, so a renamed one is offered again. Picking it is refused
   (`already_configured`); the history itself follows the entity.
+- **Corrupt accelerometer reads reach `accel_x/y/z` and Vibration (open).**
+  About 1 read in 3,000 comes back with the Y and Z bytes as 0xFF (raw −1)
+  without the I2C driver reporting an error. The da218B stops driving the
+  bus partway through the 6-byte read. `accel_x/y/z` publish the single
+  sample, so it shows as a spike, and it can turn **Vibration** on for about
+  10 s. The raw stream carries it too. Orientation and tilt average 10
+  samples, so they barely move. Stock reads the registers one byte at a
+  time; whether that avoids it is untested.
 - **`fall_overtime` is deprecated:** it never triggers. `fall_overtime_period`
   has no effect: the radar rejects it, and a warning is logged.
 - **Radar temperature updates only at boot in Sleep Monitoring.** FW3 sends
