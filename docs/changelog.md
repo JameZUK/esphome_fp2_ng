@@ -28,6 +28,34 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
+## Unreleased
+
+**Fixed**
+
+- **The card finds a renamed device's map actions.** ESPHome names them after
+  the node name, which the card used to guess from the device name. After a
+  rename that guess found nothing and the card showed the `get_map_config`
+  banner, or, with two or more FP2s, it could pick another unit's actions, so
+  the editor would save to the wrong sensor.
+  - The Aqara FP2 integration has a new command, `aqara_fp2/map_actions`. It
+    answers with the device's node name, read from its ESPHome entry, and the
+    card uses only that answer.
+  - When the actions go away, for example after a node rename while the card
+    is open, it asks again within a minute.
+  - The card on its own, without the integration, still guesses;
+    `service_prefix` remains the fix there.
+- **Heat-map history setup no longer offers a sensor whose history is
+  already kept** once that sensor has been renamed. It matches the entity
+  registry's IDs instead of the entity ID saved at setup. A renamed sensor
+  without history is still offered: it is found by its ESPHome unique ID.
+
+**Docs**
+
+- [dashboard.md](dashboard.md#entity-discovery),
+  [naming.md](naming.md#rename-a-unit) and
+  [troubleshooting.md](troubleshooting.md): `service_prefix` is needed after
+  a rename only without the integration.
+
 ## 2026-11-30
 
 Release v2.3.0.

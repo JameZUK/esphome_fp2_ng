@@ -84,9 +84,11 @@ Example: `fp2-bedroom` moved to the office and becomes `fp2-office`.
 7. **Entity IDs:** the existing ones keep the old prefix. Rename each in its
    settings (**Entity ID**), or let the device rename dialog do it. Rename any
    new entity that picked up the area's name too.
-8. **Card:** set `service_prefix: fp2_office` on the map card. The card finds
-   the actions from the device name; with two or more FP2s it can't once the
-   device name and node name disagree ([dashboard.md](dashboard.md#entity-discovery)).
+8. **Card:** with the Aqara FP2 integration, nothing to do: the card asks it
+   for the node name. Without it, set `service_prefix: fp2_office` on the map
+   card. The card then guesses the actions from the device name, and with two
+   or more FP2s it can't once the device name and node name disagree
+   ([dashboard.md](dashboard.md#entity-discovery)).
 9. **Dashboards and automations:** update every entity ID they use. Home
    Assistant doesn't do this for you.
 
@@ -105,5 +107,6 @@ grid or sensitivity replaces it.
 ### Keeping the node name
 
 To change only what Home Assistant shows, change `friendly_name:` and install,
-or rename the device in Home Assistant. Set the map card's `service_prefix` to
-the node name, then rename the entity IDs as in step 7.
+or rename the device in Home Assistant. Without the Aqara FP2 integration,
+set the map card's `service_prefix` to the node name. Then rename the entity
+IDs as in step 7.

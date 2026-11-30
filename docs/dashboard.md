@@ -74,12 +74,18 @@ any with `entities: {<role>: <entity_id>}`.
 | `clear_edge`, `clear_interference` | `button…_clear_room_boundaries`, `button…_clear_interference` | Re-reading the map after a Clear |
 
 Zone entities are matched by the friendly names `get_map_config` reports, so
-zones can have any names. The map actions are found by the device name; if
-that fails and there is more than one FP2, set `service_prefix`. That happens
-whenever the device name doesn't match the node name, for example after the
-device was renamed in Home Assistant or its `friendly_name` changed
-([naming.md](naming.md#rename-a-unit)). `service_prefix` is the node name
-with `_` for `-`.
+zones can have any names. The map actions are named after the node name,
+`esphome.<node name>_get_map_config`.
+- **With the Aqara FP2 integration** (since the release after v2.3.0), the
+  card asks it for the device's node name, which it reads from the device's
+  ESPHome entry. Renaming the device or its entities doesn't matter.
+- **Without it**, the card guesses the node name from the device name and the
+  entity IDs. If that fails and there is more than one FP2, set
+  `service_prefix`. That happens whenever the device name doesn't match the
+  node name, for example after the device was renamed in Home Assistant or
+  its `friendly_name` changed ([naming.md](naming.md#rename-a-unit)).
+
+`service_prefix` is the node name with `_` for `-`.
 
 ## What the card shows
 
@@ -228,8 +234,9 @@ view for one FP2 that shows every entity of
 1. Replace every `fp2_bedroom` with your device's entity prefix. It expects
    the entity names from [configuration.md](configuration.md#entities);
    delete any tile whose entity you don't have.
-2. In the map card, pick your device (or keep `entity_prefix`), and set
-   `service_prefix` to the node name if the device has been renamed.
+2. In the map card, pick your device (or keep `entity_prefix`). Without the
+   Aqara FP2 integration, also set `service_prefix` to the node name if the
+   device has been renamed.
 3. Open the dashboard's **Raw configuration editor** and paste the file as
    one entry under `views:`. With several FP2s, paste one view per unit.
 
@@ -305,7 +312,7 @@ The response is `{"success": true, "map": {...}}`, with `map` as in
 | Symptom | Fix |
 |---------|-----|
 | Banner: the sensor has no `get_map_config` action | Add the [API actions](#required-api-actions) and flash. With several FP2s, set `service_prefix` |
-| The same banner after renaming the device, with the actions present | Set `service_prefix` to the node name. After a node rename, reload the ESPHome entry once more so Home Assistant renames the actions ([naming.md](naming.md#rename-a-unit)) |
+| The same banner after renaming the device, with the actions present | After a node rename, reload the ESPHome entry once more so Home Assistant renames the actions ([naming.md](naming.md#rename-a-unit)); with the Aqara FP2 integration the card finds them within a minute. Without the integration, also set `service_prefix` to the node name |
 | "Pick the FP2 device (or set entity_prefix)" | Set `device` in the visual editor |
 | A chip or the sleep panel is missing | The entity name differs from [Entity discovery](#entity-discovery). Rename it or set `entities:` |
 | No people on the map | Tap the live tracking button or set `auto_tracking`. Fall Detection and Sleep Monitoring send no targets |
