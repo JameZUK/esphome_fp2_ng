@@ -325,18 +325,30 @@ void FP2LocationSwitch::write_state(bool state) {
 
 void FP2Component::set_pet_filter_enabled(bool enabled) {
   this->pet_filter_enabled_ = enabled;
-  if (init_done_ && !disable_extended_reports_) {
-    // 0x0163 (TARGET_TYPE_ENABLE) forces 0x0111 sensitivity to 3 internally;
-    // re-write 0x0111 immediately after so configured global sensitivity holds.
-    enqueue_command_(OpCode::WRITE, AttrId::TARGET_TYPE_ENABLE, enabled);
+  if (!init_done_ || disable_extended_reports_)
+    return;  // init sends it
+  // FW1 0x19164: 0x0163 TRUE saves 0x0111 and forces it to 3; FALSE puts the
+  // saved value back. While it is TRUE (mode 3), 0x22770 refuses any 0x0111
+  // but 3. So write the sensitivity before turning the filter on, so it is the
+  // value saved, and again after turning it off, in case nothing was saved.
+  if (enabled) {
+    enqueue_command_(OpCode::WRITE, AttrId::PRESENCE_DETECT_SENSITIVITY, global_presence_sensitivity_);
+    enqueue_command_(OpCode::WRITE, AttrId::TARGET_TYPE_ENABLE, true);
+  } else {
+    enqueue_command_(OpCode::WRITE, AttrId::TARGET_TYPE_ENABLE, false);
     enqueue_command_(OpCode::WRITE, AttrId::PRESENCE_DETECT_SENSITIVITY, global_presence_sensitivity_);
   }
 }
 
 void FP2PetFilterSwitch::write_state(bool state) {
-  if (this->parent_ != nullptr) {
-    this->parent_->set_pet_filter_enabled(state);
+  if (this->parent_ == nullptr)
+    return;
+  if (state && this->parent_->extended_reports_disabled()) {
+    ESP_LOGW(TAG, "Pet filter: not sent, because disable_extended_reports is true");
+    this->publish_state(false);
+    return;
   }
+  this->parent_->set_pet_filter_enabled(state);
   this->publish_state(state);
 }
 
@@ -831,6 +843,12 @@ void FP2Component::check_initialization_() {
     // / FW3 FUN_0002dd50. Sending 2 did nothing on a normal SIDE mount.
     enqueue_command_(OpCode::WRITE, AttrId::LEFT_RIGHT_REVERSE,
                      (uint8_t)(left_right_reverse_ ? 1 : 0));
+    // 0x0163 and 0x0111 interact (see set_pet_filter_enabled): with the
+    // filter off, turn it off before the sensitivity write so the radar takes
+    // the value; with it on, turn it on only after.
+    const bool want_pet_filter = pet_filter_enabled_ && !disable_extended_reports_;
+    if (!want_pet_filter)
+      enqueue_command_(OpCode::WRITE, AttrId::TARGET_TYPE_ENABLE, false);                  // BOOL
     enqueue_command_(OpCode::WRITE, AttrId::PRESENCE_DETECT_SENSITIVITY, global_presence_sensitivity_);
     enqueue_command_(OpCode::WRITE, AttrId::CLOSING_SETTING, (uint8_t) 1);
     enqueue_command_(OpCode::WRITE, AttrId::FALL_SENSITIVITY, fall_detection_sensitivity_);
@@ -841,11 +859,12 @@ void FP2Component::check_initialization_() {
     //   0x0157 POSTURE        -> 0x0154 per-track posture
     //   0x0158 PEOPLE_COUNT   -> 0x0166 realtime count, 0x0155 people/dwell
     //   0x0162 PEOPLE_NUMBER  -> 0x0164 / 0x0165 totals, 0x0175 per-zone count
-    //   0x0163 TARGET_TYPE    -> "AI target type"; forces PRESENCE_SENSITIVITY
-    //                            to 3 and re-reports 0x0111. Always FALSE here.
+    //   0x0163 TARGET_TYPE    -> pet / non-human filter; forces
+    //                            PRESENCE_SENSITIVITY to 3 and re-reports 0x0111.
+    //                            FALSE unless pet_filter_switch is on.
     // Each flag is enabled only when an entity consumes its reports. Commit
     // d7e8c9a saw 0x0103/0x0104 go silent with all four TRUE; 0x0163 (the
-    // sensitivity override) is the likely cause, and it stays FALSE.
+    // sensitivity override) is the likely cause, so it is off at boot.
     // disable_extended_reports: true restores the all-FALSE behaviour.
     // Zone people counts come from byte 13 (zone ID) of the 0x0117 records,
     // which need no enable. 0x0158 only adds 0x0155 (zone visits/dwell per
@@ -855,19 +874,14 @@ void FP2Component::check_initialization_() {
     bool want_posture = posture_reports_wanted_();
     bool want_totals = (people_count_sensor_ != nullptr || peak_people_count_sensor_ != nullptr);
     bool want_counting = (new_tracks_count_sensor_ != nullptr || people_entries_sensor_ != nullptr);
-    bool want_pet_filter = pet_filter_enabled_;
     if (disable_extended_reports_) {
       want_totals = false;
       want_counting = false;
-      want_pet_filter = false;
     }
     enqueue_command_(OpCode::WRITE, AttrId::PEOPLE_COUNT_REPORT_ENABLE, want_counting);  // BOOL
     enqueue_command_(OpCode::WRITE, AttrId::PEOPLE_NUMBER_ENABLE, want_totals);          // BOOL
-    enqueue_command_(OpCode::WRITE, AttrId::TARGET_TYPE_ENABLE, want_pet_filter);        // BOOL
-    if (want_pet_filter) {
-      // 0x0163 overrides 0x0111 to 3 internally; restore configured global sensitivity.
-      enqueue_command_(OpCode::WRITE, AttrId::PRESENCE_DETECT_SENSITIVITY, global_presence_sensitivity_);
-    }
+    if (want_pet_filter)
+      enqueue_command_(OpCode::WRITE, AttrId::TARGET_TYPE_ENABLE, true);                    // BOOL
     enqueue_command_(OpCode::WRITE, AttrId::POSTURE_REPORT_ENABLE, want_posture);        // BOOL
     // SLEEP_REPORT_ENABLE isn't part of init; set_operating_mode() sends it.
     //
@@ -1864,10 +1878,12 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
                     ESP_LOGD(TAG, "Zone %u: %u entries, %u s dwell since the last report (0x0155)",
                              zone_id, people_count, (unsigned) dwell_time);
                 }
-                if (people_entries_sensor_ != nullptr) {
+                // The global sensors are the whole room: zone 0 only. Each
+                // zone's own report follows it in the same burst.
+                if (zone_id == 0 && people_entries_sensor_ != nullptr) {
                     people_entries_sensor_->publish_state((float) people_count);
                 }
-                if (dwell_time_sensor_ != nullptr) {
+                if (zone_id == 0 && dwell_time_sensor_ != nullptr) {
                     dwell_time_sensor_->publish_state((float) dwell_time);
                 }
             }

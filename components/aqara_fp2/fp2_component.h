@@ -445,6 +445,7 @@ public:
   void set_debug_mode(bool val) { debug_mode_ = val; }
   void set_emulate_stock(bool val) { emulate_stock_ = val; }
   void set_disable_extended_reports(bool val) { disable_extended_reports_ = val; }
+  bool extended_reports_disabled() const { return disable_extended_reports_; }
   void set_radar_reset_pin(GPIOPin *pin) { reset_pin_ = pin; }
   void set_mounting_position(uint8_t pos) { mounting_position_ = pos; }
   void set_left_right_reverse(bool val) { left_right_reverse_ = val; }
