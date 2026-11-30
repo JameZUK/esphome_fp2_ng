@@ -74,6 +74,21 @@ def from_file(path: str | Path) -> SharedKeys:
     raise KeySourceError(f"{path} is neither a stock FP2 app image nor a stock flash backup")
 
 
+def _keep(path: Path, data: bytes) -> None:
+    """Cache a copy for the next run. Best effort: the caller has the data.
+
+    A cache written by an older run under sudo can belong to root; a run as
+    the user can read it but not replace it.
+    """
+    try:
+        if path.exists() and path.read_bytes() == data:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    except OSError:
+        pass
+
+
 def from_cdn(cache_dir: Path, progress=print) -> SharedKeys:
     """Aqara's public copy of app 1.3.6, cached after the first download."""
     cache = cache_dir / f"stock-{STOCK_CDN_MD5}.bin"
@@ -87,14 +102,12 @@ def from_cdn(cache_dir: Path, progress=print) -> SharedKeys:
         raise KeySourceError(f"can't download the stock app from Aqara ({err}); use --stock-image or --aqara-login") from err
     if hashlib.md5(data).hexdigest() != STOCK_CDN_MD5:
         raise KeySourceError("Aqara's CDN served a different file than expected; use --stock-image or --aqara-login")
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    cache.write_bytes(data)
+    _keep(cache, data)
     return find_keys(data, "Aqara CDN app 1.3.6")
 
 
 def from_bytes(data: bytes, source: str, cache_dir: Path | None = None) -> SharedKeys:
     keys = find_keys(data, source)
     if cache_dir is not None:
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        (cache_dir / f"stock-{hashlib.md5(data).hexdigest()}.bin").write_bytes(data)
+        _keep(cache_dir / f"stock-{hashlib.md5(data).hexdigest()}.bin", data)
     return keys

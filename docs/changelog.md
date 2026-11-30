@@ -28,6 +28,22 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
+## Unreleased
+
+**Fixed**
+
+- **`fp2-migrate key` could stop after finding the key.** A run under sudo
+  left `~/.cache/fp2-migrate` owned by root, and the cache write then failed
+  for a run as the user (`--aqara-login key` stopped with "Permission
+  denied").
+  - The cache is now only a convenience. A write that fails no longer stops
+    a run, and an identical cached file isn't written again.
+  - After a run under sudo the cache is given back to the user, as the run
+    folder already was.
+- **`--aqara-login` is now tested** with a real Aqara account: the login,
+  the FP2 list, the offered app (1.3.6, the same file as the CDN copy) and
+  the key search.
+
 ## 2026-11-30: v2.5.1
 
 Release v2.5.1.
