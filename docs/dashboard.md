@@ -35,7 +35,7 @@ editor. The YAML options are:
 | `show_grid` | `true` | Grid lines |
 | `show_zone_labels` | `true` | Zone name tags on the map |
 | `show_zone_list` | `true` | Zone list under the map |
-| `display_mode` | `full` | `full`: the whole 7 m × 7 m grid. `zoomed`: crop to the cells that aren't excluded |
+| `display_mode` | `full` | How the map starts: `full`, the whole 7 m × 7 m grid; `zoomed`, cropped to the cells that aren't excluded. The zoom button in the header changes it, and each browser remembers that per sensor |
 | `heatmap_range` | `24h` | The heat map's first range: `1h`, `24h`, `7d`, `30d`, `90d`, `1y` or `all` |
 | `service_prefix` | found automatically | ESPHome node name for the map actions, e.g. `fp2_bedroom` |
 | `entities` | found automatically | Entity IDs by role, e.g. `{targets: sensor.x_targets}` |
@@ -92,8 +92,12 @@ zones can have any names. The map actions are named after the node name,
 ![Live map, dark theme](../images/card-map.png)
 
 - **Header:** the title, a warning line when the radar is booting or not
-  responding, the **live tracking** button, the **heat map** button and the
-  **pencil** (map editor).
+  responding, the **zoom** button (once there is an Excluded area: it crops
+  the map to the room), the **live tracking** button, the **heat map** button
+  and the **pencil** (map editor).
+- **Walls:** where the room meets an Excluded area, from **Auto-detect** or
+  drawn, the map draws a wall. The edge of the grid isn't drawn as one. After
+  **Auto-detect** finds a boundary, the card points to the zoom button.
   Live tracking switches **Report Targets**; people appear only while it is
   on, and a banner says so when it is off and `auto_tracking` isn't set.
 - **Chips:** Occupied or Clear, people count, Motion and Fall detected (only
@@ -170,6 +174,8 @@ the recorder keeps (its `keep_days`), and says where the history starts.
 4. Draw on the map with a tool:
    - **Brush** paints cell by cell, **Box** fills the rectangle you drag, and
      **Move** drags the whole zone or layer (it stops at the grid's edge).
+   - **Room** (on **Excluded**): drag the room's outline, and everything
+     outside it is excluded.
    - **Paint** or **Erase** sets what Brush and Box do. Hold Shift to do the
      opposite.
    - **Undo** and **Redo** (Ctrl+Z, Ctrl+Shift+Z) step back and forward

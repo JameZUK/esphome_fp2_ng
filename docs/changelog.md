@@ -32,6 +32,14 @@ Compared with upstream it:
 
 **Added**
 
+- **The room in the card:**
+  - **Walls:** drawn where the room meets the Excluded area, whether
+    Auto-detect found it or it was drawn.
+  - **Zoom button:** in the header, it crops the map to the room. Each
+    browser remembers the choice per sensor; `display_mode` is the starting
+    point. The card points to it once Auto-detect has found a boundary.
+  - **Room tool** on the Excluded tab: drag the room's outline, and
+    everything outside it is excluded.
 - **Sensor tab in the card's map editor** ([dashboard.md](dashboard.md#sensor-tab)):
   - The mount (wall, left or right corner) and the left/right mirror. Zones
     keep their place in the room, and cells the new mount doesn't cover are

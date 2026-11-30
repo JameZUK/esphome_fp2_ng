@@ -266,6 +266,22 @@ function outlinePath(cells) {
     }
   return d;
 }
+// The room's walls as the boundary found by Auto-detect (or drawn) gives
+// them: the sides of open cells that meet an excluded one. The grid's own
+// edge is not a wall.
+function wallsPath(edge) {
+  const ex = (x, y) => x >= 0 && y >= 0 && x < GRID && y < GRID && edge[y][x];
+  let d = "";
+  for (let y = 0; y < GRID; y++)
+    for (let x = 0; x < GRID; x++) {
+      if (edge[y][x]) continue;
+      if (ex(x, y - 1)) d += `M${x} ${y}h1`;
+      if (ex(x, y + 1)) d += `M${x} ${y + 1}h1`;
+      if (ex(x - 1, y)) d += `M${x} ${y}v1`;
+      if (ex(x + 1, y)) d += `M${x + 1} ${y}v1`;
+    }
+  return d;
+}
 function crossPath(cells) {
   let d = "";
   for (let y = 0; y < GRID; y++)
@@ -602,7 +618,12 @@ class AqaraFP2Card extends HTMLElement {
     this._lastFetch = Date.now();
     try {
       const res = await this._hass.callService("esphome", `${r.servicePrefix}_get_map_config`, {}, undefined, false, true);
+      const hadRoom = this._mapConfig && countCells(hexToCells(this._mapConfig.edge_grid, this._off)) > 0;
       this._mapConfig = res?.response || {};
+      if (this._calibrating && !hadRoom && countCells(hexToCells(this._mapConfig.edge_grid, this._off)) > 0) {
+        this._calibrating = false;
+        if (!this._zoomed()) this._toast("Room boundary found. Tap the zoom button to show just the room.");
+      }
       this._mapError = null;
       this._resolved = null;
       this._lookupZoneEntities(r.deviceId, true);
@@ -765,6 +786,12 @@ class AqaraFP2Card extends HTMLElement {
       title: "Heat map: where people spent time",
       onclick: () => this._setView(this._view === "heat" ? "live" : "heat"),
     }, icon("mdi:blur"));
+    els.zoom = h("button", {
+      class: "icon-btn zoom",
+      "aria-label": "Zoom to the room",
+      hidden: true,
+      onclick: () => this._setZoom(!this._zoomed()),
+    }, icon("mdi:fit-to-page-outline"));
     els.edit = h("button", {
       class: "icon-btn edit",
       "aria-label": "Edit map",
@@ -786,7 +813,7 @@ class AqaraFP2Card extends HTMLElement {
     root.append(
       h("style", { text: STYLES }),
       h("ha-card", {},
-        h("div", { class: "header" }, h("div", { class: "titles" }, els.title, els.subtitle), h("div", { class: "actions" }, els.live, els.heat, els.edit)),
+        h("div", { class: "header" }, h("div", { class: "titles" }, els.title, els.subtitle), h("div", { class: "actions" }, els.zoom, els.live, els.heat, els.edit)),
         els.chips, els.banner, els.heatBar, els.wrap, els.legend, els.editor, els.panel),
     );
     this._els = els;
@@ -841,7 +868,7 @@ class AqaraFP2Card extends HTMLElement {
 
   _viewBox() {
     let minX = 0, maxX = GRID - 1, minY = 0, maxY = GRID - 1;
-    if (this._config.display_mode === "zoomed" && !this._edit) {
+    if (this._zoomed() && !this._edit) {
       const edge = this._layerCells("edge");
       let found = false;
       minX = GRID; maxX = -1; minY = GRID; maxY = -1;
@@ -859,13 +886,43 @@ class AqaraFP2Card extends HTMLElement {
     return { x: minX - padL, y: top - padT, w: maxX - minX + 1 + padL + padR, h: maxY - top + 1 + padT + padB };
   }
 
+  // Zoomed to the room: the viewer's choice for this sensor (kept in the
+  // browser), else the card's display_mode.
+  _zoomed() {
+    if (this._zoom === undefined) {
+      let saved = null;
+      try {
+        const id = this._resolve().deviceId;
+        saved = id ? localStorage.getItem(`aqara-fp2-card:zoom:${id}`) : null;
+      } catch (_) {
+        // no storage: the card's setting
+      }
+      this._zoom = saved === null ? this._config.display_mode === "zoomed" : saved === "1";
+    }
+    return this._zoom;
+  }
+
+  _setZoom(on) {
+    this._zoom = on;
+    try {
+      const id = this._resolve().deviceId;
+      if (id) localStorage.setItem(`aqara-fp2-card:zoom:${id}`, on ? "1" : "0");
+    } catch (_) {
+      // not kept: fine for this page
+    }
+    this._renderStatic(true);
+    this._renderTargets();
+    this._panelSig = null;
+    this._renderPanels();
+  }
+
   _renderStatic(force) {
     if (!this._els) return;
     const zones = this._zoneModels(true);
     const editing = !!this._edit;
     const heat = this._view === "heat" && !editing;
     const sig = JSON.stringify([
-      this._mapConfig, this._layers, this._config.display_mode, this._config.show_grid, this._config.show_zone_labels,
+      this._mapConfig, this._layers, this._config.display_mode, this._zoom, this._config.show_grid, this._config.show_zone_labels,
       editing && [this._edit.rev, this._edit.layer, this._edit.zone],
       zones.map((z) => [z.occupied, z.people, z.label]),
       heat && [this._heat.key, this._heat.version, this._heat.filter, this._dark(), this._heat.loading, this._heat.zone],
@@ -909,13 +966,16 @@ class AqaraFP2Card extends HTMLElement {
       for (let i = 1; i < GRID; i++) d += `M${i} 0V${GRID}M0 ${i}H${GRID}`;
       parts.push(sv("path", { class: "gridline", d }));
     }
-    for (let m = 1; m <= GRID / 2; m++) parts.push(sv("text", { class: "tick", x: -0.12, y: m * 2 + 0.14, "text-anchor": "end", text: `${m}m` }));
+    // Distances along the left edge of what is shown (the room, when zoomed).
+    for (let m = 1; m <= GRID / 2; m++) parts.push(sv("text", { class: "tick", x: vb.x + 0.63, y: m * 2 + 0.14, "text-anchor": "end", text: `${m}m` }));
     // In heat view the heat cells go under the room overlays, which are
     // drawn as outlines so the colours stay readable.
     if (heat) parts.push(this._heatLayer());
 
     if (this._layers.edge || active === "edge") {
-      parts.push(sv("path", { class: `edge${dim("edge")}`, d: cellsPath(this._layerCells("edge")) }));
+      const edge = this._layerCells("edge");
+      parts.push(sv("path", { class: `edge${dim("edge")}`, d: cellsPath(edge) }));
+      if (countCells(edge)) parts.push(sv("path", { class: `walls${dim("edge")}`, d: wallsPath(edge) }));
     }
     if (this._layers.interference || active === "interference") {
       const c = this._layerCells("interference");
@@ -955,6 +1015,8 @@ class AqaraFP2Card extends HTMLElement {
     svg.replaceChildren(...parts);
     svg.setAttribute("aria-label", heat ? `Heat map of where people spent time, last ${this._heatRangeLabel()}` : "Radar map");
     this._els.wrap.classList.toggle("editing", editing);
+    // Zoomed, the map is cropped: nothing drawn outside the room shows.
+    this._els.wrap.classList.toggle("zoomed", this._zoomed() && !editing && countCells(this._layerCells("edge")) > 0);
     this._els.wrap.dataset.drawTool = editing ? this._edit.tool : "";
     this._els.wrap.classList.toggle("heat", heat);
     this._els.wrap.classList.toggle("loading", heat && this._heat.loading);
@@ -1120,6 +1182,12 @@ class AqaraFP2Card extends HTMLElement {
     this._els.live.setAttribute("aria-pressed", String(live));
     this._els.edit.classList.toggle("on", !!this._edit);
     this._els.edit.hidden = !this._mapConfig;
+    // Zoom: once there is a boundary (Excluded cells) to zoom to.
+    const hasRoom = !!this._mapConfig && countCells(hexToCells(this._mapConfig.edge_grid, this._off)) > 0;
+    this._els.zoom.hidden = !hasRoom || !!this._edit;
+    this._els.zoom.classList.toggle("on", hasRoom && this._zoomed());
+    this._els.zoom.setAttribute("aria-pressed", String(hasRoom && this._zoomed()));
+    this._els.zoom.title = this._zoomed() ? "Showing the room only. Tap for the whole grid." : "Zoom to the room (the area that isn't excluded)";
     const heatView = this._view === "heat" && !this._edit;
     this._els.heat.hidden = !this._mapConfig || !!this._edit || !(this._mapConfig.heatmap || this._state(r.roles.heatmap));
     this._els.heat.classList.toggle("on", heatView);
@@ -2065,7 +2133,7 @@ class AqaraFP2Card extends HTMLElement {
       zones: zones.some((z) => !z.unused)
         ? "Draw the selected zone on the map. Each zone is one area with its own entities: for another desk or area, use Add zone."
         : "No zones yet. Use Add zone to draw one.",
-      edge: "Cells the radar ignores, such as space outside the room or behind a wall. Leave empty to track everywhere.",
+      edge: "Cells the radar ignores, such as space outside the room or behind a wall. Leave empty to track everywhere. Room: drag the room's outline, and everything outside it is excluded.",
       interference: "Spots with moving objects (fans, curtains, plants) that cause false targets.",
       exit: "Doorways. People leaving through these cells are cleared faster.",
       sensor: "How the sensor is mounted. Zones and areas stay where they are in the room; the map shows the part the radar covers for this mount.",
@@ -2100,10 +2168,12 @@ class AqaraFP2Card extends HTMLElement {
     // Drawing tools, for every tab but Sensor. Shift while drawing does the opposite.
     const tools = [["brush", "Brush", "mdi:brush", "Paint cell by cell"], ["box", "Box", "mdi:selection-drag", "Drag a rectangle"],
       ["move", "Move", "mdi:cursor-move", e.layer === "zones" ? "Drag the whole zone" : "Drag the whole layer"]];
+    if (e.layer === "edge") tools.push(["room", "Room", "mdi:floor-plan", "Drag the room's outline: everything outside it is excluded"]);
+    else if (e.tool === "room") e.tool = "brush";
     if (e.layer !== "sensor") children.push(h("div", { class: "row draw" },
       h("div", { class: "segs small", role: "radiogroup", "aria-label": "Drawing tool" },
         ...tools.map(([k, l, ic, t]) => h("button", { class: `seg${e.tool === k ? " active" : ""}`, role: "radio", "aria-checked": String(e.tool === k), title: t, dataset: { tool: k } }, icon(ic), l))),
-      e.tool === "move" ? null : h("div", { class: "segs small", role: "radiogroup", "aria-label": "Paint or erase" },
+      e.tool === "move" || e.tool === "room" ? null : h("div", { class: "segs small", role: "radiogroup", "aria-label": "Paint or erase" },
         ...[["paint", "Paint", "mdi:format-paint", false], ["erase", "Erase", "mdi:eraser-variant", true]].map(([k, l, ic, er]) =>
           h("button", { class: `seg${e.erase === er ? " active" : ""}`, role: "radio", "aria-checked": String(e.erase === er), title: `${l} (hold Shift to ${er ? "paint" : "erase"})`, dataset: { paint: k } }, icon(ic), l))),
       h("span", { class: "spacer" }),
@@ -2373,6 +2443,7 @@ class AqaraFP2Card extends HTMLElement {
           break;
         }
         case "calibrate": {
+          if (e.layer === "edge") this._calibrating = true;
           const id = this._resolve().roles[e.layer === "edge" ? "calibrate_edge" : "calibrate_interference"];
           if (id) this._hass.callService("button", "press", { entity_id: id });
           this._toast("Auto-detect started on the sensor");
@@ -2435,7 +2506,9 @@ class AqaraFP2Card extends HTMLElement {
         return;
       }
       const c = cellAt(ev, true);
-      const next = pt.tool === "box" ? rectCells(pt.base, pt.start, c, pt.value) : shiftCells(pt.base, c[0] - pt.start[0], c[1] - pt.start[1]);
+      const next = pt.tool === "box" ? rectCells(pt.base, pt.start, c, pt.value)
+        : pt.tool === "room" ? rectCells(emptyCells().map((r) => r.fill(true)), pt.start, c, false)
+        : shiftCells(pt.base, c[0] - pt.start[0], c[1] - pt.start[1]);
       if (sameCells(cells, next)) return;
       copyCellsInto(cells, next);
       changed();
@@ -2638,6 +2711,8 @@ const STYLES = `
     width: 100%; max-width: var(--fp2-maxw, none); aspect-ratio: var(--fp2-ar, 1); margin: 0 auto; container-type: inline-size; }
   .map-wrap.editing { touch-action: none; }
   svg.map { display: block; width: 100%; height: 100%; overflow: visible; }
+  .map-wrap.zoomed { overflow: hidden; }
+  .map-wrap.zoomed svg.map { overflow: hidden; }
   .floor { fill: var(--fp2-floor); }
   .fov { fill: rgba(var(--rgb-primary-color, 3,169,244), 0.07); }
   .ring { fill: none; stroke: rgba(var(--rgb-primary-color, 3,169,244), 0.18); stroke-width: 0.03; stroke-dasharray: 0.12 0.12; }
@@ -2645,6 +2720,8 @@ const STYLES = `
   .tick { font-size: 0.4px; fill: var(--fp2-text2); }
   .hatch-bg { fill: rgba(0,0,0,0.12); } .hatch-line { stroke: rgba(127,127,127,0.45); stroke-width: 0.06; }
   .edge { fill: url(#hatch); }
+  .walls { fill: none; stroke: var(--fp2-text, var(--primary-text-color)); stroke-width: 0.09; stroke-linecap: square; opacity: 0.75; }
+  .icon-btn.zoom[hidden] { display: none; }
   .interference { fill: rgba(239,83,80,0.18); }
   .interference-x { stroke: rgba(239,83,80,0.65); stroke-width: 0.05; stroke-linecap: round; }
   .exit { fill: rgba(76,175,80,0.16); }
