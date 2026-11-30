@@ -147,7 +147,7 @@ The cause was the accelerometer's own I2C watchdog. Stock sets it to 1 ms
 (register 0x0F = 0x40), and a 6-byte read can stall that long, so the chip
 reset its I2C side mid-read. That gave the NACKs, and also reads whose last
 bytes came back as 0xFF with no error, which showed as spikes and false
-Vibration. Since the release after v2.2.0 the component sets 50 ms (0x60). On
+Vibration. Since v2.3.0 the component sets 50 ms (0x60). On
 the test unit that took the retries from about 2 a minute to none. If the
 line still shows up now and then, the rest below applies.
 
