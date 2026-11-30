@@ -85,7 +85,10 @@ Example: `fp2-bedroom` moved to the office and becomes `fp2-office`.
    settings (**Entity ID**), or let the device rename dialog do it. Rename any
    new entity that picked up the area's name too.
 8. **Card:** with the Aqara FP2 integration, nothing to do: the card asks it
-   for the node name. Without it, set `service_prefix: fp2_office` on the map
+   for the node name. If the card's config sets `service_prefix`, though,
+   that wins: change it to the new node name (`fp2_office`), or remove it.
+   With the old one the card can't load the map, and hides the pencil.
+   Without the integration, set `service_prefix: fp2_office` on the map
    card. The card then guesses the actions from the device name, and with two
    or more FP2s it can't once the device name and node name disagree
    ([dashboard.md](dashboard.md#entity-discovery)).
