@@ -80,6 +80,10 @@ Compared with upstream it:
 
 **Fixed**
 
+- **The first click after typing a zone name did nothing** in the card's
+  map editor, so a rename needed **Save** pressed twice. Finishing the name
+  rebuilt the editor under the button being clicked. Now only the map and the
+  zone's button update.
 - **The card's heat map listed unused spare zones** ("Zone Slot 1", "Zone
   Slot 2") in its time-per-zone table, always empty. They are left out now,
   as on the map, in the zone list and in the "When" menu.

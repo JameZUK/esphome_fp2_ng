@@ -1967,7 +1967,7 @@ class AqaraFP2Card extends HTMLElement {
       const full = !spare && zones.length >= MAX_ZONES;
       children.push(h("div", { class: "zone-picker" },
         ...zones.map((z, i) => (z.unused ? null : h("button", { class: `zone-pick${z.draft ? " draft" : ""}${e.zone === i ? " active" : ""}${z.occupied || z.people ? " occupied" : ""}`, style: { "--zc": z.color }, dataset: { zone: String(i) } },
-          h("span", { class: "zone-dot" }), z.label,
+          h("span", { class: "zone-dot" }), h("span", { class: "zone-name", text: z.label }),
           h("small", {}, z.draft || e.zones[i]?.adding ? `new, ${countCells(z.cells)} cells` : `${countCells(z.cells)} cells`, h("span", { class: "zone-live", text: z.draft ? "" : liveText(z) }))))).filter(Boolean),
         h("button", { class: "zone-pick add", dataset: { act: "add-zone" }, disabled: full,
           title: full ? `The radar takes at most ${MAX_ZONES} zones`
@@ -1992,10 +1992,15 @@ class AqaraFP2Card extends HTMLElement {
           this._stashSoon();
           this._refreshSaveButton();
         });
+        // In place, not a rebuild: change fires as the field loses focus, so
+        // rebuilding would replace the button being clicked and lose the click.
         input.addEventListener("change", () => {
           e.rev++;
           this._renderStatic();
-          this._renderEditor();
+          const z = this._zoneModels(true)[e.zone];
+          const name = this._els.editor.querySelector(`.zone-pick[data-zone="${e.zone}"] .zone-name`);
+          if (z && name) name.textContent = z.label;
+          this._refreshSaveButton();
         });
         children.push(h("div", { class: "row zone-name-row" }, h("span", { class: "row-label", text: "Name" }), input));
       }
