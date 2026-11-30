@@ -273,14 +273,6 @@ float AqaraFP2Accel::get_lux() const {
   return value;
 }
 
-bool AqaraFP2Accel::has_lux() const {
-  if (mutex_ == nullptr) return false;
-  xSemaphoreTake(mutex_, portMAX_DELAY);
-  bool valid = lux_valid_;
-  xSemaphoreGive(mutex_);
-  return valid;
-}
-
 bool AqaraFP2Accel::is_any_led_on_() const {
   for (uint8_t pin : FP2_LED_PINS) {
     if (is_active_low_led_pin_on(pin)) {
@@ -432,6 +424,13 @@ void AqaraFP2Accel::setup() {
 }
 
 void AqaraFP2Accel::loop() {
+  // The netif list is only changed on the main loop (Wi-Fi setup), so read it
+  // here rather than from accel_task_, where esp_netif_next_unsafe() could
+  // race it.
+  if (accel_stream_port_ != 0 && !stream_netif_seen_.load() && esp_netif_next_unsafe(nullptr) != nullptr) {
+    stream_netif_seen_.store(true);
+  }
+
   // Report I2C errors at most once a minute, only when there are new ones. A
   // failed transfer that the retry recovered is a debug message; a lost read
   // (both attempts failed) is a warning.
@@ -601,7 +600,9 @@ void AqaraFP2Accel::stream_poll_() {
   // Lazily open listen socket only after lwIP netif is initialized so we never
   // trip lwIP's tcpip_thread mutex assertion during early BUS-priority boot.
   if (stream_listen_fd_ < 0) {
-    if (esp_netif_next_unsafe(nullptr) == nullptr) {
+    // Set by loop() once a network interface exists; lwIP sockets assert
+    // before the TCP/IP stack is up.
+    if (!stream_netif_seen_.load()) {
       return;
     }
     if (stream_netif_ready_ms_ == 0) {
@@ -688,7 +689,6 @@ void AqaraFP2Accel::stream_poll_() {
   if (had_clients && !stream_has_clients_()) {
     stream_batch_len_ = 0;
     stream_batch_count_ = 0;
-    stream_decimate_ = 0;
     ESP_LOGI(TAG, "Accel stream: all clients disconnected (returning to %" PRIu32 " ms interval)",
              update_interval_ms_);
   }
@@ -730,6 +730,7 @@ void AqaraFP2Accel::stream_flush_batch_() {
 void AqaraFP2Accel::task_loop_() {
   ESP_LOGI(TAG, "Accelerometer task started (interval: %" PRIu32 " ms)", update_interval_ms_);
   last_opt3001_read_ms_ = millis();
+  TickType_t last_wake = xTaskGetTickCount();
 
   while (task_running_) {
     if (accel_stream_port_ != 0) {
@@ -740,16 +741,14 @@ void AqaraFP2Accel::task_loop_() {
     // Read accelerometer XYZ in a single I2C transaction
     int16_t x = 0, y = 0, z = 0;
     if (i2c_read_accel_xyz(&x, &y, &z)) {
+      const uint32_t sample_ms = millis();
       if (streaming) {
-        stream_append_sample_(millis(), x, y, z);
-        // Decimate 10:1 while streaming at 100 Hz so orientation/vibration
-        // debounce timing stays at its normal 10 Hz cadence.
-        if (++stream_decimate_ >= 10) {
-          stream_decimate_ = 0;
-          process_accel_sample_(x, y, z);
-        }
-      } else {
-        stream_decimate_ = 0;
+        stream_append_sample_(sample_ms, x, y, z);
+      }
+      // Orientation, tilt and vibration run at the update_interval cadence
+      // whether or not a stream client is connected.
+      if (!streaming || (sample_ms - last_process_ms_) >= update_interval_ms_) {
+        last_process_ms_ = sample_ms;
         process_accel_sample_(x, y, z);
       }
     }
@@ -775,10 +774,22 @@ void AqaraFP2Accel::task_loop_() {
       }
     }
 
-    // Always yield so single-core ESP32 never starves Wi-Fi/lwIP/OTA.
-    const uint32_t delay_ms = streaming ? 10 : update_interval_ms_;
-    TickType_t ticks = pdMS_TO_TICKS(delay_ms);
-    vTaskDelay(ticks > 0 ? ticks : 1);
+    // While streaming, wake every 10 ms from the last wake-up, so the I2C and
+    // socket work doesn't stretch the period. Otherwise sleep update_interval.
+    // Always block at least one tick so single-core ESP32 never starves
+    // Wi-Fi/lwIP/OTA or the main loop.
+    if (streaming) {
+      const TickType_t period = pdMS_TO_TICKS(1000 / ACCEL_STREAM_RATE_HZ);
+      if (xTaskDelayUntil(&last_wake, period > 0 ? period : 1) == pdFALSE) {
+        // Behind schedule: yield anyway and restart the schedule from now.
+        vTaskDelay(1);
+        last_wake = xTaskGetTickCount();
+      }
+    } else {
+      TickType_t ticks = pdMS_TO_TICKS(update_interval_ms_);
+      vTaskDelay(ticks > 0 ? ticks : 1);
+      last_wake = xTaskGetTickCount();
+    }
   }
 
   ESP_LOGI(TAG, "Accelerometer task stopped");
@@ -829,8 +840,17 @@ void AqaraFP2Accel::dump_config() {
     ESP_LOGCONFIG(TAG, "    Low:  k=%.3f b=%.1f (raw <= %ld lux)", lux_low_k_, lux_low_b_, (long) lux_low_max_);
   if (lux_high_valid_)
     ESP_LOGCONFIG(TAG, "    High: k=%.3f b=%.1f (min %ld lux)", lux_high_k_, lux_high_b_, (long) lux_high_min_);
+  char regs[3][4];
+  for (size_t i = 0; i < 3; i++) {
+    if (accel_cfg_regs_[i] < 0)
+      snprintf(regs[i], sizeof(regs[i]), "??");
+    else
+      snprintf(regs[i], sizeof(regs[i]), "%02X", (unsigned) (accel_cfg_regs_[i] & 0xFF));
+  }
+  ESP_LOGCONFIG(TAG, "  da218B registers: 0x0F=%s 0x10=%s 0x11=%s", regs[0], regs[1], regs[2]);
   if (accel_stream_port_ != 0)
-    ESP_LOGCONFIG(TAG, "  Accel TCP Stream Port: %u (100 Hz while connected)", (unsigned) accel_stream_port_);
+    ESP_LOGCONFIG(TAG, "  Accel TCP Stream Port: %u (%u Hz while connected; unauthenticated)",
+                  (unsigned) accel_stream_port_, (unsigned) ACCEL_STREAM_RATE_HZ);
 
 }
 
@@ -916,6 +936,16 @@ void AqaraFP2Accel::i2c_init_acc() {
 
   if (!i2c_write_reg(0x0f, 0x40)) {
     ESP_LOGW(TAG, "Failed to write to register 0x0F");
+  }
+
+  // Neither stock nor the component sets the output data rate. Read back the
+  // rate-related registers for the config dump (on MiraMEMS' DA217 map: 0x0F
+  // resolution and range, 0x10 axes and ODR, 0x11 mode and bandwidth).
+  for (size_t i = 0; i < accel_cfg_regs_.size(); i++) {
+    uint8_t reg = static_cast<uint8_t>(0x0f + i);
+    uint8_t val = 0;
+    if (i2c_master_transmit_receive(device_handle_, &reg, 1, &val, 1, I2C_XFER_TIMEOUT_MS) == ESP_OK)
+      accel_cfg_regs_[i] = val;
   }
 }
 

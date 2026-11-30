@@ -80,7 +80,6 @@ class AqaraFP2Accel : public Component {
 
   // Light sensor
   float get_lux() const;
-  bool has_lux() const;
   void set_light_sensor(sensor::Sensor *sensor) { light_sensor_ = sensor; }
   void set_i2c_errors_sensor(sensor::Sensor *sensor) { i2c_errors_sensor_ = sensor; }
   void set_pause_lux_on_led(bool pause) { pause_lux_on_led_ = pause; }
@@ -120,6 +119,8 @@ class AqaraFP2Accel : public Component {
 
   // Non-blocking high-Hz TCP CSV stream (polled inside accel_task_)
   static constexpr size_t ACCEL_STREAM_MAX_CLIENTS = 2;
+  // Stream sample rate while a client is connected (fixed-period wake-ups).
+  static constexpr uint32_t ACCEL_STREAM_RATE_HZ = 100;
   static constexpr uint8_t ACCEL_STREAM_BATCH_SIZE = 5;
   void stream_poll_();
   bool stream_has_clients_() const;
@@ -215,8 +216,11 @@ class AqaraFP2Accel : public Component {
   char stream_batch_buf_[256]{};
   size_t stream_batch_len_{0};
   uint8_t stream_batch_count_{0};
-  uint8_t stream_decimate_{0};
+  std::atomic<bool> stream_netif_seen_{false};  // set by loop(), read by accel_task_
+  uint32_t last_process_ms_{0};
   uint32_t last_opt3001_read_ms_{0};
+  // 0x0F, 0x10, 0x11 as read back at init; -1 if the read failed.
+  std::array<int16_t, 3> accel_cfg_regs_{-1, -1, -1};
 
   // Factory NVS lux calibration (two-range piecewise linear), all in lux.
   // Mirrors stock fw1 FUN_400e8238: each range is usable only when its k > 0
