@@ -52,6 +52,17 @@ def _give_back(path: Path) -> None:
             os.chown(p, int(uid), int(gid))
 
 
+def _give_back_cache() -> None:
+    """The cache too, so a later run without sudo (fp2-migrate key) can use it."""
+    cache = _cache_dir()
+    uid, gid = os.environ.get("SUDO_UID"), os.environ.get("SUDO_GID")
+    if not (uid and gid) or not cache.exists():
+        return
+    if cache.parent.stat().st_uid == 0:  # ~/.cache itself, made by this run
+        os.chown(cache.parent, int(uid), int(gid))
+    _give_back(cache)
+
+
 def _need_root() -> None:
     """Re-run under sudo with this same interpreter (keeps a pipx/venv install's packages)."""
     if os.geteuid() == 0:
@@ -145,16 +156,19 @@ def _prepare(args, need_bootstrap: bool):
     wd = _workdir(args)
     say = Log(wd / "run.log")
     say(f"fp2-migrate {__version__}; files go to {wd}")
-    # Payloads first: a release without them stops the run before anything is downloaded or touched.
-    p = payloads.load(args.release, Path(args.payload_dir) if args.payload_dir else None, _cache_dir(), say)
-    if not need_bootstrap:
-        p.pop("bootstrap", None)
-    dev = pick_device(args.interface)
-    if not dev.ap_capable:
-        raise NetError(f"{dev.iface} can't run a hotspot (no AP mode)")
-    if dev.busy:
-        say(f"Note: {dev.iface} is connected to {dev.connection}; it is taken over for the run.")
-    k = get_keys(args, say)
+    try:
+        # Payloads first: a release without them stops the run before anything is downloaded or touched.
+        p = payloads.load(args.release, Path(args.payload_dir) if args.payload_dir else None, _cache_dir(), say)
+        if not need_bootstrap:
+            p.pop("bootstrap", None)
+        dev = pick_device(args.interface)
+        if not dev.ap_capable:
+            raise NetError(f"{dev.iface} can't run a hotspot (no AP mode)")
+        if dev.busy:
+            say(f"Note: {dev.iface} is connected to {dev.connection}; it is taken over for the run.")
+        k = get_keys(args, say)
+    finally:
+        _give_back_cache()  # both write the cache, as root
     say(f"Stock key found in {k.source}")
     return wd, say, dev, k, p
 

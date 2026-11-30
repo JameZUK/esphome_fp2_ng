@@ -2,9 +2,11 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -73,3 +75,25 @@ class DoctorTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GiveBackCacheTest(unittest.TestCase):
+    def test_cache_goes_back_to_the_sudo_user(self):
+        from fp2migrate import cli
+        with tempfile.TemporaryDirectory() as d:
+            cache = Path(d, ".cache", "fp2-migrate")
+            (cache / "v2.5.1").mkdir(parents=True)
+            (cache / "stock-x.bin").write_bytes(b"x")
+            with mock.patch.object(cli, "_cache_dir", return_value=cache), \
+                    mock.patch.dict(os.environ, {"SUDO_UID": "1000", "SUDO_GID": "1000"}), \
+                    mock.patch("os.chown") as chown:
+                cli._give_back_cache()
+            owned = {Path(c.args[0]) for c in chown.call_args_list}
+            self.assertEqual(owned, {cache, cache / "v2.5.1", cache / "stock-x.bin"})
+
+    def test_nothing_without_sudo(self):
+        from fp2migrate import cli
+        env = {k: v for k, v in os.environ.items() if k not in ("SUDO_UID", "SUDO_GID")}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch("os.chown") as chown:
+            cli._give_back_cache()
+        chown.assert_not_called()

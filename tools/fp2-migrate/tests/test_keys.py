@@ -58,6 +58,44 @@ class FindKeysTest(unittest.TestCase):
                 keys.from_cdn(Path(d), progress=lambda *_: None)
 
 
+@mock.patch.multiple(keys, **TEST_HASHES)
+class CacheTest(unittest.TestCase):
+    """The cache is only a convenience: a run that has the key never stops on it."""
+
+    def test_account_copy_cache_unwritable(self):
+        with tempfile.TemporaryDirectory() as d:
+            not_a_dir = Path(d, "cache")
+            not_a_dir.write_bytes(b"")  # mkdir and the write both fail
+            self.assertEqual(keys.from_bytes(stock_like(), "Aqara account", not_a_dir).key, TEST_KEY)
+
+    def test_account_copy_already_cached_read_only(self):
+        # The laptop case: a cache left by an earlier sudo run, read-only to the user.
+        data = stock_like()
+        with tempfile.TemporaryDirectory() as d:
+            cache = Path(d, "cache")
+            cache.mkdir()
+            cached = cache / f"stock-{hashlib.md5(data).hexdigest()}.bin"
+            cached.write_bytes(data)
+            cached.chmod(0o444)
+            cache.chmod(0o555)
+            try:
+                with mock.patch.object(Path, "write_bytes", side_effect=AssertionError("rewrote the cache")):
+                    self.assertEqual(keys.from_bytes(data, "Aqara account", cache).iv, TEST_IV)
+            finally:
+                cache.chmod(0o755)
+
+    def test_cdn_download_cache_unwritable(self):
+        data = stock_like()
+        fake = mock.MagicMock()
+        fake.__enter__.return_value.read.return_value = data
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(keys, "STOCK_CDN_MD5", hashlib.md5(data).hexdigest()), \
+                mock.patch("urllib.request.urlopen", return_value=fake):
+            not_a_dir = Path(d, "cache")
+            not_a_dir.write_bytes(b"")
+            self.assertEqual(keys.from_cdn(not_a_dir, progress=lambda *_: None).key, TEST_KEY)
+
+
 class RealHashesTest(unittest.TestCase):
     def test_hashes_are_not_the_test_values(self):
         self.assertEqual(len(keys.KEY_SHA256), 32)
