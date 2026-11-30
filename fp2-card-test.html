@@ -137,6 +137,44 @@
         { presence: "Zone Slot 2 Presence", motion: "Zone Slot 2 Motion", people: "Zone Slot 2 People Count", posture: "Zone Slot 2 Posture" },
       ];
       fw.live = { edge_grid: userHex(edge), exit_grid: userHex(exit), interference_grid: userHex(intf), zones: fw.yaml.zones.map(([g, s]) => ({ grid: g, sensitivity: s })) };
+
+      // Auto-detect as FP2Component tracks it: 180 / 50 frames of 150 ms,
+      // counted in heartbeats of 8 frames. window.__calibSpeed speeds it up.
+      fw.calib = { edge: { state: "idle" }, interference: { state: "idle" } };
+      const CAL_FRAMES = { edge: 180, interference: 50 };
+      const calibResult = {
+        edge: () => { const g = blank.slice(); for (let r = 0; r < 14; r++) g[r] = r >= 11 ? "XXXXXXXXXXXXXX" : "X............X"; return g; },
+        interference: () => { const g = blank.slice(); g[4] = "............X."; g[2] = "..X..........."; return g; },
+      };
+      function calibStart(kind) {
+        if (window.__calibNoResult) { fw.calib[kind] = { state: "starting", t: Date.now() }; return; }
+        fw.calib[kind] = { state: "starting", t: Date.now() };
+        setTimeout(() => (fw.calib[kind] = { state: "running", t: Date.now() }), 300);
+      }
+      function calibJson() {
+        const speed = window.__calibSpeed || 1, now = Date.now(), out = { frame_ms: 150 };
+        for (const kind of ["edge", "interference"]) {
+          const c = fw.calib[kind];
+          if (c.state === "running") {
+            const frames = Math.floor(((now - c.t) * speed) / 150 / 8) * 8;
+            if (frames >= CAL_FRAMES[kind]) {
+              const g = calibResult[kind]();
+              fw.live[kind === "edge" ? "edge_grid" : "interference_grid"] = userHex(g);
+              fw.overrides[kind] = true;
+              const n = g.join("").split("X").length - 1;
+              fw.calib[kind] = { state: "done", t: now, cells: n, cells_total: n + (kind === "edge" ? 96 : 0) };
+            } else {
+              out[kind] = { state: "running", elapsed_ms: now - c.t, frames: CAL_FRAMES[kind], frames_done: frames, remaining_ms: Math.round(((CAL_FRAMES[kind] - frames) * 150) / speed) };
+              continue;
+            }
+          }
+          const d = fw.calib[kind];
+          out[kind] = d.state === "starting" ? { state: "starting", elapsed_ms: now - d.t }
+            : d.state === "done" ? { state: "done", age_ms: now - d.t, cells: d.cells, cells_total: d.cells_total }
+            : d.state === "no_result" ? { state: "no_result", age_ms: now - d.t, reason: d.reason } : { state: "idle" };
+        }
+        return out;
+      }
       fw.overrides.edge = fw.overrides.exit = fw.overrides.interference = true;
 
       const mapJson = () => ({
@@ -147,6 +185,7 @@
         pet_filter: false,
         objects_settable: true, objects_max: 16, objects: JSON.parse(JSON.stringify(fw.objects)),
         posture_reports: true, heatmap: true,
+        ...(window.__noCalibJson ? {} : { calibration: calibJson() }),
         edge_grid: fw.live.edge_grid, exit_grid: fw.live.exit_grid, interference_grid: fw.live.interference_grid,
         overrides: { ...fw.overrides },
         zones: fw.yamlLabels.map((yl, i) => ({
@@ -422,6 +461,11 @@
               return { response: setMap(data.config) };
             }
             if (domain === "switch") set(data.entity_id, service === "turn_on" ? "on" : "off");
+            if (domain === "button" && service === "press") {
+              set(data.entity_id, new Date().toISOString());
+              if (data.entity_id.endsWith("_calibrate_room_boundaries")) calibStart("edge");
+              if (data.entity_id.endsWith("_calibrate_interference")) calibStart("interference");
+            }
             push();
             return {};
           },

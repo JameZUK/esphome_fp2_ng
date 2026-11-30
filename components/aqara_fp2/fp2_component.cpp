@@ -149,6 +149,7 @@ void FP2Component::publish_radar_state_(const char *state) {
 }
 
 void FP2Component::publish_mode_scoped_sensor_reset_(uint8_t scene_mode) {
+  active_scene_mode_ = scene_mode;
   // Mark sensors N/A (NaN for numeric, false for binary, "none" for
   // text) when they're not applicable to the newly-entered mode.
   // Sensors the new mode DOES emit will be re-populated by the normal
@@ -289,6 +290,7 @@ void FP2Component::setup() {
   }
   set_debug_port_enabled(debug_on);
 #endif
+  publish_calibration_status_();  // "Idle" from boot, not unknown
 }
 
 void FP2Component::perform_reset_() {
@@ -426,6 +428,7 @@ bool FP2Component::set_operating_mode(const std::string &mode) {
 
   // Everything still queued was aimed at the old firmware, and a full queue
   // must not swallow WORK_MODE: start the mode change from an empty queue.
+  calibration_cancel_("the operating mode changed");
   command_queue_.clear();
   waiting_for_ack_attr_id_ = AttrId::INVALID;
 
@@ -548,12 +551,207 @@ bool FP2Component::set_operating_mode(const std::string &mode) {
 
 void FP2Component::trigger_edge_calibration() {
   ESP_LOGI(TAG, "Starting edge auto-calibration...");
+  calibration_queued_(CalibKind::EDGE);
   enqueue_command_(OpCode::WRITE, AttrId::EDGE_AUTO_ENABLE, true);
 }
 
 void FP2Component::trigger_interference_calibration() {
   ESP_LOGI(TAG, "Starting interference auto-calibration...");
+  calibration_queued_(CalibKind::INTERFERENCE);
   enqueue_command_(OpCode::WRITE, AttrId::INTERFERENCE_AUTO_ENABLE, true);
+}
+
+// ---------- auto-detection progress ----------
+
+const char *FP2Component::calibration_state_name_(CalibState state) {
+  switch (state) {
+    case CalibState::QUEUED: return "starting";
+    case CalibState::RUNNING: return "running";
+    case CalibState::DONE: return "done";
+    case CalibState::NO_RESULT: return "no_result";
+    default: return "idle";
+  }
+}
+
+// Heartbeats come every 8 frames in FW1, 10 in FW2 and 15 in FW3.
+uint8_t FP2Component::frames_per_heartbeat_() const {
+  return active_scene_mode_ == 9 ? 15 : (active_scene_mode_ == 8 ? 10 : 8);
+}
+
+// How many frames a run lasts, where the radar code has been read: FW1 (Zone
+// Detection) only. 0 = not known; progress is then shown as elapsed time.
+uint16_t FP2Component::calibration_frames_(CalibKind kind) const {
+  if (active_scene_mode_ != 3) return 0;
+  return kind == CalibKind::EDGE ? 180 : 50;
+}
+
+void FP2Component::calibration_queued_(CalibKind kind) {
+  CalibrationRun &c = calibrations_[(int) kind];
+  c = CalibrationRun{};
+  c.state = CalibState::QUEUED;
+  c.queued_ms = millis();
+  publish_calibration_status_();
+}
+
+// The radar ACKs the start: its countdown begins with the next frame.
+void FP2Component::calibration_acked_(AttrId attr_id) {
+  int k = attr_id == AttrId::EDGE_AUTO_ENABLE ? 0 : (attr_id == AttrId::INTERFERENCE_AUTO_ENABLE ? 1 : -1);
+  if (k < 0) return;
+  CalibrationRun &c = calibrations_[k];
+  c.state = CalibState::RUNNING;
+  c.started_ms = millis();
+  c.frames_done = 0;
+  publish_calibration_status_();
+}
+
+void FP2Component::calibration_dropped_(AttrId attr_id, const char *reason) {
+  int k = attr_id == AttrId::EDGE_AUTO_ENABLE ? 0 : (attr_id == AttrId::INTERFERENCE_AUTO_ENABLE ? 1 : -1);
+  if (k < 0 || calibrations_[k].state != CalibState::QUEUED) return;
+  calibrations_[k].state = CalibState::NO_RESULT;
+  calibrations_[k].finished_ms = millis();
+  calibrations_[k].reason = reason;
+  ESP_LOGW(TAG, "Auto-detection didn't start: %s", reason);
+  publish_calibration_status_();
+}
+
+// A radar restart or mode change ends a run without a result.
+void FP2Component::calibration_cancel_(const char *reason) {
+  bool changed = false;
+  for (auto &c : calibrations_) {
+    if (c.state == CalibState::QUEUED || c.state == CalibState::RUNNING) {
+      c.state = CalibState::NO_RESULT;
+      c.finished_ms = millis();
+      c.reason = reason;
+      changed = true;
+    }
+  }
+  if (changed) {
+    ESP_LOGW(TAG, "Auto-detection ended without a result: %s", reason);
+    publish_calibration_status_();
+  }
+}
+
+void FP2Component::calibration_heartbeat_() {
+  bool changed = false;
+  const uint8_t fph = frames_per_heartbeat_();
+  // While interference detection runs, FW1's frame loop skips everything
+  // after it, room-boundary counting included (0x7fa8), so that pauses.
+  const bool interference_running = calibrations_[1].state == CalibState::RUNNING;
+  for (int k = 0; k < 2; k++) {
+    CalibrationRun &c = calibrations_[k];
+    if (c.state != CalibState::RUNNING) continue;
+    if (k == 0 && interference_running) continue;
+    c.frames_done = c.frames_done + fph > 0xFFFF ? 0xFFFF : c.frames_done + fph;
+    changed = true;
+  }
+  if (changed) publish_calibration_status_();
+}
+
+void FP2Component::calibration_result_(CalibKind kind, const GridMap &grid) {
+  CalibrationRun &c = calibrations_[(int) kind];
+  // Count the result's cells in the 14 x 14 view (bit layout as 0x0107:
+  // row r, column col is bit 7 - (i & 7) of byte i >> 3, i = r * 16 + col).
+  const int off = mounting_position_ == 0x02 ? 0 : (mounting_position_ == 0x03 ? 2 : 1);
+  uint16_t cells = 0, total = 0;
+  for (int i = 0; i < 320; i++) {
+    if (!(grid[i >> 3] & (1 << (7 - (i & 7))))) continue;
+    total++;
+    const int r = i / 16, col = i % 16;
+    if (r < 14 && col >= off && col < off + 14) cells++;
+  }
+  c.state = CalibState::DONE;
+  c.finished_ms = millis();
+  c.cells = cells;
+  c.cells_total = total;
+  c.reason = nullptr;
+  // Room boundaries exclude every row from the furthest one the person reached
+  // (FW1 0x13c44), so an empty result means the radar followed nobody.
+  ESP_LOGI(TAG, "%s auto-detection done: %u cells in view, %u in all", kind == CalibKind::EDGE ? "Room boundary" : "Interference",
+           (unsigned) cells, (unsigned) total);
+  publish_calibration_status_();
+}
+
+// A run whose result is overdue gets no result. With a known length, three
+// heartbeats late; otherwise (or if the heartbeats stop) after 2 minutes.
+void FP2Component::calibration_check_() {
+  const uint32_t now = millis();
+  for (int k = 0; k < 2; k++) {
+    CalibrationRun &c = calibrations_[k];
+    if (c.state == CalibState::QUEUED && now - c.queued_ms > 60000) {
+      c.state = CalibState::NO_RESULT;
+      c.finished_ms = now;
+      c.reason = "the radar didn't take the start";
+      publish_calibration_status_();
+    } else if (c.state == CalibState::RUNNING) {
+      const uint16_t frames = calibration_frames_((CalibKind) k);
+      const bool overdue = frames != 0 && c.frames_done >= frames + 3 * frames_per_heartbeat_();
+      if (overdue || now - c.started_ms > 120000) {
+        c.state = CalibState::NO_RESULT;
+        c.finished_ms = now;
+        c.reason = "the radar sent no result";
+        ESP_LOGW(TAG, "Auto-detection: no result from the radar");
+        publish_calibration_status_();
+      }
+    }
+  }
+}
+
+// One line for Home Assistant: a run in progress first, else the latest one.
+void FP2Component::publish_calibration_status_() {
+  if (calibration_status_sensor_ == nullptr) return;
+  static const char *const NAMES[2] = {"Room boundaries", "Interference"};
+  std::string text = "Idle";
+  int show = -1;
+  for (int k = 0; k < 2; k++) {
+    const auto st = calibrations_[k].state;
+    if (st == CalibState::QUEUED || st == CalibState::RUNNING) {
+      show = k;
+      break;
+    }
+  }
+  if (show < 0) {
+    uint32_t latest = 0;
+    for (int k = 0; k < 2; k++) {
+      const auto &c = calibrations_[k];
+      if ((c.state == CalibState::DONE || c.state == CalibState::NO_RESULT) && (show < 0 || c.finished_ms - latest < 0x80000000u)) {
+        show = k;
+        latest = c.finished_ms;
+      }
+    }
+  }
+  if (show >= 0) {
+    const CalibrationRun &c = calibrations_[show];
+    char buf[96];
+    const uint16_t frames = calibration_frames_((CalibKind) show);
+    switch (c.state) {
+      case CalibState::QUEUED:
+        snprintf(buf, sizeof(buf), "%s: starting", NAMES[show]);
+        break;
+      case CalibState::RUNNING:
+        if (frames != 0) {
+          const unsigned pct = c.frames_done >= frames ? 99 : (unsigned) c.frames_done * 100 / frames;
+          snprintf(buf, sizeof(buf), "%s: %u%%", NAMES[show], pct);
+        } else {
+          snprintf(buf, sizeof(buf), "%s: running", NAMES[show]);
+        }
+        break;
+      case CalibState::DONE:
+        if (show == 0 && c.cells_total == 0) {
+          snprintf(buf, sizeof(buf), "%s: done, nobody tracked", NAMES[show]);
+        } else {
+          snprintf(buf, sizeof(buf), "%s: done, %u cells", NAMES[show], (unsigned) c.cells);
+        }
+        break;
+      default:
+        snprintf(buf, sizeof(buf), "%s: no result", NAMES[show]);
+        break;
+    }
+    text = buf;
+  }
+  if (text != calibration_status_last_) {
+    calibration_status_last_ = text;
+    calibration_status_sensor_->publish_state(text);
+  }
 }
 
 void FP2CalibrateEdgeButton::press_action() {
@@ -751,6 +949,7 @@ void FP2Component::loop() {
 
   check_initialization_();
   process_command_queue_();
+  calibration_check_();
   check_sleep_quiet_timeout_();
   publish_orientation_if_changed_();
 }
@@ -1199,6 +1398,7 @@ void FP2Component::process_command_queue_() {
           if ((uint16_t) cmd.attr_id == 0x0116) {
             awaiting_mode_restart_ = false;  // never ACKed: stop waiting, init on next heartbeat
           }
+          calibration_dropped_(cmd.attr_id, "the radar didn't take the start");
           command_queue_.pop_front();
           waiting_for_ack_attr_id_ = AttrId::INVALID;
         } else {
@@ -1519,6 +1719,7 @@ void FP2Component::handle_ack_(AttrId attr_id, const std::vector<uint8_t> &paylo
                  command_queue_.front().seq);
       }
       command_queue_.pop_front();
+      calibration_acked_(attr_id);
     } else {
       ESP_LOGW(TAG, "ACK 0x%04X matched but queue front is not that WRITE", (uint16_t) attr_id);
     }
@@ -1556,7 +1757,17 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
       if (first_heartbeat_millis_ == 0) {
         first_heartbeat_millis_ = millis();
       }
+      // The per-frame heartbeat's interval gives the radar's frame period.
+      if (heartbeats_this_boot_ > 2 && last_heartbeat_millis_ != 0) {
+        const uint32_t dt = millis() - last_heartbeat_millis_;
+        if (dt > 100 && dt < 10000) {
+          heartbeat_interval_ms_ = heartbeat_interval_ms_ == 0 ? dt : (heartbeat_interval_ms_ * 3 + dt) / 4;
+        }
+      }
       last_heartbeat_millis_ = millis();
+      if (heartbeats_this_boot_ > 1) {
+        calibration_heartbeat_();
+      }
 
       // Stock's heartbeat_config_sync (0x400decd4) sends WRITE 0x0203 only
       // once, on the first heartbeat after a "timeout reset" (three failed
@@ -2202,6 +2413,7 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
                 ESP_LOGI(TAG, "Received auto-calibrated edge grid (%d bytes)", blob_len);
                 std::copy(payload.begin() + 5, payload.begin() + 45, edge_grid_.begin());
                 has_edge_grid_ = true;
+                calibration_result_(CalibKind::EDGE, edge_grid_);
                 // Keep it across reboots, apply it, update the card sensor.
                 persist_layer_(MapLayer::EDGE);
                 global_preferences->sync();
@@ -2230,6 +2442,7 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
                 ESP_LOGI(TAG, "Received auto-calibrated interference grid (%d bytes)", blob_len);
                 std::copy(payload.begin() + 5, payload.begin() + 45, interference_grid_.begin());
                 has_interference_grid_ = true;
+                calibration_result_(CalibKind::INTERFERENCE, interference_grid_);
                 // Keep it across reboots, apply it, update the card sensor.
                 persist_layer_(MapLayer::INTERFERENCE);
                 global_preferences->sync();
@@ -2682,11 +2895,13 @@ void FP2Component::push_command_(FP2Command &&cmd) {
     // The radar is in (or entering) XMODEM; the queue is discarded when the
     // OTA/probe ends, so say so now instead of dropping it silently later.
     ESP_LOGW(TAG, "Radar OTA/probe in progress — command 0x%04X not sent", (uint16_t) cmd.attr_id);
+    calibration_dropped_(cmd.attr_id, "a radar update is running");
     return;
   }
   if (command_queue_.size() >= MAX_QUEUE) {
     ESP_LOGW(TAG, "Command queue full (%u) — dropping 0x%04X", (unsigned) command_queue_.size(),
              (uint16_t) cmd.attr_id);
+    calibration_dropped_(cmd.attr_id, "the command queue is full");
     return;
   }
   if (!radar_running_()) {
@@ -2898,6 +3113,36 @@ void FP2Component::json_get_map_data(JsonObject root) {
       o["rot"] = m.rot;
       o["label"] = m.label;
     }
+  }
+  // Auto-detection runs, for the card's progress and result.
+  {
+    const uint32_t now = millis();
+    const uint32_t frame_ms = heartbeat_interval_ms_ / frames_per_heartbeat_();
+    JsonObject cal = root["calibration"].to<JsonObject>();
+    for (int k = 0; k < 2; k++) {
+      const CalibrationRun &c = calibrations_[k];
+      JsonObject o = cal[k == 0 ? "edge" : "interference"].to<JsonObject>();
+      o["state"] = calibration_state_name_(c.state);
+      const uint16_t frames = calibration_frames_((CalibKind) k);
+      if (c.state == CalibState::RUNNING) {
+        o["elapsed_ms"] = now - c.started_ms;
+        if (frames != 0) {
+          o["frames"] = frames;
+          o["frames_done"] = c.frames_done > frames ? frames : c.frames_done;
+          if (frame_ms != 0) o["remaining_ms"] = (uint32_t) (c.frames_done >= frames ? 0 : frames - c.frames_done) * frame_ms;
+        }
+      } else if (c.state == CalibState::QUEUED) {
+        o["elapsed_ms"] = now - c.queued_ms;
+      } else if (c.state == CalibState::DONE || c.state == CalibState::NO_RESULT) {
+        o["age_ms"] = now - c.finished_ms;
+        if (c.state == CalibState::DONE) {
+          o["cells"] = c.cells;
+          o["cells_total"] = c.cells_total;
+        }
+        if (c.reason != nullptr) o["reason"] = c.reason;
+      }
+    }
+    if (frame_ms != 0) cal["frame_ms"] = frame_ms;
   }
   root["settings_settable"] = true;
   {
@@ -4570,6 +4815,7 @@ void FP2Component::pulse_radar_reset_() {
 // Forget everything the ESP believes about the radar's state, so init runs
 // again once the restarted radar is running (check_initialization_()).
 void FP2Component::reset_protocol_state_() {
+  calibration_cancel_("the radar restarted");
   init_done_ = false;
   radar_ready_ = false;
   last_heartbeat_millis_ = 0;

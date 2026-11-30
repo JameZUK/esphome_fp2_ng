@@ -189,12 +189,40 @@ aqara_fp2:
 
 | Key | SubID | What it does | Name |
 |-----|-------|--------------|------|
-| `calibrate_edge` | 0x0150 → 0x0149 | Auto-detects the room boundary into the edge grid. Walk along the walls while it runs (about a minute) | Calibrate Room Boundaries |
-| `calibrate_interference` | 0x0139 → 0x0125 | Auto-detects interference into the interference grid. Leave the room empty while it runs | Calibrate Interference |
+| `calibrate_edge` | 0x0150 → 0x0149 | Auto-detects the room boundary into the edge grid (below). About 27 s | Calibrate Room Boundaries |
+| `calibrate_interference` | 0x0139 → 0x0125 | Auto-detects interference into the interference grid. Leave the room empty while it runs. About 8 s | Calibrate Interference |
 | `clear_edge` | 0x0107 | Sends an empty edge grid | Clear Room Boundaries |
 | `clear_interference` | 0x0110 | Sends an empty interference grid | Clear Interference |
 | `delete_false_targets` | 0x0160 | Deletes every current track (IDs 0–9). Real people come back within a few frames | Delete False Targets |
 | `reset_absence` | 0x0113 | Forces the radar's presence state to empty. In Sleep Monitoring the radar also saves and restarts | Reset Absence |
+
+How the two auto-detections work (FW1, the Zone Detection radar image):
+
+- **Room boundaries** run for 180 radar frames, about 27 s.
+  - The radar follows one person and records the cells they walk through. If
+    it sees a second person, it drops its tracks and starts following again.
+  - The result excludes everything beyond the furthest points that person
+    reached: past their furthest row from the sensor, and past their leftmost
+    and rightmost columns.
+  - So one person walks to the far wall and along both side walls, into the
+    corners, and everyone else stays out.
+  - An empty result means the radar followed nobody.
+- **Interference** runs for 50 frames, about 8 s. The radar reports no
+  people while it runs.
+- **No progress from the radar:** it sends only the result.
+  - The component counts the radar's frames from its heartbeats (every 8
+    frames), so it knows how far a run is and how long it has left.
+  - It gives up on a run whose result is overdue, or that a radar restart or
+    mode change cut short.
+  - In the other modes, where the lengths aren't known, it shows the run until
+    the result arrives, for up to 2 minutes.
+- **Showing it:**
+  - `calibration_status` (optional text sensor) says what Auto-detect is doing:
+    `Idle`, `Room boundaries: 40%`, `Room boundaries: done, 52 cells`,
+    `Room boundaries: done, nobody tracked`, `Interference: done, 3 cells`,
+    `Interference: no result`.
+  - The card's editor shows the same with instructions, a progress bar and
+    the time left ([dashboard.md](dashboard.md#map-editor)).
 
 These buttons, and **Report Targets**, are in Home Assistant's
 **Configuration** entity category. A calibration result or a cleared grid is
@@ -208,6 +236,7 @@ copy it with the card editor's **YAML** button.
 | Key | Type | Reports | Name |
 |-----|------|---------|------|
 | `radar_state` | text_sensor | `Booting`, `Init sent`, `Re-init`, `Ready`, `Presence`, `Sleep`, `No response`, `Lost` | Radar State |
+| `calibration_status` | text_sensor | What Auto-detect is doing: `Idle`, `Room boundaries: 40%`, `… done, 52 cells`, `… no result` ([Room setup buttons](#room-setup-buttons-and-auto-calibration)) | Calibration |
 | `radar_temperature` | sensor (°C) | Radar chip temperature (0x0128) | Radar Temperature |
 | `radar_software_version` | text_sensor | Radar firmware build (0x0102) | Radar Version |
 | `debug_log` | text_sensor | Latest radar debug string (0x0201), truncated to 255 characters | — |

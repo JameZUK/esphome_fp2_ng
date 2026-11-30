@@ -231,9 +231,23 @@ most 30 zones.
 - **YAML** shows the grid as YAML for your config, and copies it when Home
   Assistant is served over HTTPS.
 - **Auto-detect** (Excluded and Interference tabs) presses **Calibrate Room
-  Boundaries** or **Calibrate Interference**. For boundaries, walk along the
-  walls for about a minute; for interference, leave the room empty. The
-  result is saved on the sensor, and the card picks it up within about a
+  Boundaries** or **Calibrate Interference**. A panel above the map says what
+  to do and shows the progress and the time left.
+  - **Room boundaries,** about 27 s: one person walks to the far wall and
+    along both side walls, into the corners. Everyone else stays out: the
+    sensor follows one person.
+  - **Interference,** about 8 s: leave the room empty. People aren't shown
+    while it runs.
+  - **The result:** the panel says how many cells were found, highlights the
+    new ones on the map, and offers **Undo**. In the editor, Undo puts the
+    previous grid back as an unsaved change; elsewhere it puts it back on the
+    sensor.
+  - **Nobody tracked:** if the sensor followed nobody, the panel says so.
+  - **Pressed elsewhere:** a press from Home Assistant shows the same panel
+    on the card.
+  - **Older firmware:** without progress reports, the panel waits for the
+    new grid.
+  - The result is saved on the sensor, and the card picks it up within about a
   minute and a half. It also re-reads the map every 2 minutes, so changes made
   elsewhere appear without a reload.
 - **Reset to YAML** (confirmed) forgets every grid saved on the sensor, and
