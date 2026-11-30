@@ -207,9 +207,10 @@ before adding any of them.
 
 ### Grid format
 
-Every grid is 14 lines of 14 cells. Each cell is 0.5 m, so a grid covers
-7 m × 7 m. Row 0 is nearest the sensor. `X` or `x` sets a cell, `.` leaves
-it clear, and spaces are ignored (`. . X X` equals `..XX`).
+A grid is either **14 lines of 14 cells** (7 m × 7 m) or **20 lines of 16
+cells** (10 m × 8 m, the radar's full native bitmap). Each cell is 0.5 m and
+row 0 is nearest the sensor. `X` or `x` sets a cell, `.` leaves it clear, and
+spaces are ignored (`. . X X` equals `..XX`).
 
 ```yaml
 zones:
@@ -257,16 +258,20 @@ entrance grids are sent at every init, empty if not configured.
 
 ### Mounting
 
-The 14 grid columns are placed on the radar's 16-column field according to
-`mounting_position`. User column `c` is radar column `c + offset`:
+For 14 × 14 grids, the 14 columns are placed on the radar's 16-column field
+according to `mounting_position`. User column `c` is radar column `c + offset`:
 
-| `mounting_position` | Offset | Coverage |
-|---------------------|--------|----------|
+| `mounting_position` | Offset | Coverage (14 × 14 grid) |
+|---------------------|--------|-------------------------|
 | `left_corner` (default) | 0 | The whole area the radar covers |
-| `wall` | 1 | Centred, ±3.5 m. The outer 0.5 m on each side and 7–10 m can't be drawn |
+| `wall` | 1 | Centred, ±3.5 m. Use a 20 × 16 grid to draw the outer 0.5 m on each side and 7–10 m |
 | `right_corner` | 2 | The whole area the radar covers |
 
-The offset applies to every grid. The card draws the sensor and its field of
+A 20 × 16 grid maps 1:1 onto the radar's 20 × 16 bitmap (columns 0–15,
+rows 0–19) with no offset shift, covering the full 8 m × 10 m wall-mount
+field.
+
+The offset applies to every 14 × 14 grid. The card draws the sensor and its field of
 view, so check YAML zones there. Zones written for builds before 2026-11-28
 may sit up to two columns off ([changelog.md](changelog.md)). A wall mount
 should read `SIDE` in **Sensor Orientation**; face down (`DOWN`) confuses the
@@ -285,6 +290,10 @@ zone sensitivities on the sensor ([dashboard.md](dashboard.md#map-editor)).
 - The auto-detect and Clear buttons save their result the same way.
 - The number of zones, their IDs, names and entities always come from YAML.
 - The editor's **YAML** button shows a grid in YAML form for your config.
+- `get_map_config` keeps the 56-character (14-row) hex fields for the card
+  and adds `full_rows: 20`, `full_cols: 16` and 80-character `*_full` hex
+  fields for full 20 × 16 consumers. `set_map_config` accepts either 56- or
+  80-character hex strings (56-character updates preserve rows 14–19).
 
 ## Operating modes
 

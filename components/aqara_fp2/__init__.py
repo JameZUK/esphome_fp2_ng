@@ -160,39 +160,56 @@ GRID_COL_OFFSETS = {
 
 def parse_ascii_grid(value):
     """
-    Validates a 14x14 ASCII grid and returns it as 14 row bitmasks, bit 13 =
-    user column 0. Converted to the radar's 40-byte layout at codegen, once
-    the mounting position (and so the column offset) is known.
+    Validates either:
+      - a 14x14 ASCII grid (14 row bitmasks, bit 13 = user column 0; shifted by
+        GRID_COL_OFFSETS[mount] at codegen into rows 0..13), OR
+      - a full native 20x16 ASCII grid (20 row bitmasks, bit 15 = radar column 0;
+        mapped 1:1 to the radar's 40-byte 10m x 8m bitmap with no offset shift).
 
     Chars: 'x', 'X' = Active. '.', ' ' = Inactive.
     """
     lines = value.strip().splitlines()
     lines = [li.strip() for li in lines if li.strip()]
 
-    if len(lines) != 14:
-        raise cv.Invalid(f"Grid must have exactly 14 rows, got {len(lines)}")
+    if len(lines) == 14:
+        expected_cols = 14
+    elif len(lines) == 20:
+        expected_cols = 16
+    else:
+        raise cv.Invalid(
+            f"Grid must have 14 rows (14x14) or 20 rows (20x16), got {len(lines)}"
+        )
 
     rows = []
     for i, line in enumerate(lines):
         clean_line = line.replace(" ", "")
-        if len(clean_line) != 14:
+        if len(clean_line) != expected_cols:
             raise cv.Invalid(
-                f"Row {i + 1} must have 14 characters (excluding spaces), got {len(clean_line)}: '{clean_line}'"
+                f"Row {i + 1} must have {expected_cols} characters (excluding spaces), "
+                f"got {len(clean_line)}: '{clean_line}'"
             )
         row = 0
         for c, char in enumerate(clean_line):
             if char in ("x", "X"):
-                row |= 1 << (13 - c)
+                row |= 1 << ((expected_cols - 1) - c)
         rows.append(row)
     return rows
 
 
 def user_grid_to_radar(rows, col_offset):
     """
-    14 user row bitmasks -> 40-byte radar grid (20 rows x 16 cols, each row a
+    User row bitmasks -> 40-byte radar grid (20 rows x 16 cols, each row a
     big-endian u16, bit 15 = radar column 0).
+    - 20 rows (20x16): mapped 1:1 directly with no column offset shift.
+    - 14 rows (14x14): shifted by col_offset into rows 0..13 (rows 14..19 = 0).
     """
     grid_data = bytearray(40)
+    if len(rows) == 20:
+        for r, row_val in enumerate(rows):
+            grid_data[r * 2] = (row_val >> 8) & 0xFF
+            grid_data[r * 2 + 1] = row_val & 0xFF
+        return list(grid_data)
+
     for r, row in enumerate(rows):
         row_val = 0
         for c in range(14):
