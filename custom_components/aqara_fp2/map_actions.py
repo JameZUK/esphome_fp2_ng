@@ -26,13 +26,13 @@ MAP_ACTIONS = ("get_map_config", "set_map_config")
 def node_names(hass: HomeAssistant, device_id: str) -> list[str]:
     """Node names from the device's ESPHome config entries: the running
     device's first (a loaded entry's device info), then the saved one."""
-    device = dr.async_get(hass).async_get(device_id)
-    if device is None:
-        return []
+    dev_reg = dr.async_get(hass)
     names: list[str] = []
-    for entry_id in device.config_entries:
-        entry = hass.config_entries.async_get_entry(entry_id)
-        if entry is None or entry.domain != ESPHOME:
+    # From the ESPHome entries to their devices: newer Home Assistant
+    # deprecates DeviceEntry.config_entries (a device has one config entry),
+    # and older versions have no config_entry_id.
+    for entry in hass.config_entries.async_entries(ESPHOME):
+        if not any(d.id == device_id for d in dr.async_entries_for_config_entry(dev_reg, entry.entry_id)):
             continue
         info = getattr(getattr(entry, "runtime_data", None), "device_info", None)
         for name in (getattr(info, "name", None), entry.data.get(CONF_DEVICE_NAME)):
