@@ -28,7 +28,20 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
-## Unreleased
+## 2026-11-30: v2.4.0
+
+Release v2.4.0.
+
+The card's map editor becomes a setup tool: zones added from the card with no
+YAML, the mount, mirror and detection settings, furniture, walls and a zoom to
+the room, a guided setup, and map export and import. The radar's boot timing
+is fixed, and renamed sensors work with the card and the heat-map setup.
+
+**Check your config** ⚠
+
+- **`zone_slots`, 4 by default**, builds four spare zones into the firmware,
+  for **Add zone** in the card. Their entities stay disabled in Home
+  Assistant until a zone is added. `zone_slots: 0` leaves them out.
 
 **Added**
 
