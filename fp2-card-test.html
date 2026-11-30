@@ -406,6 +406,11 @@
           callWS: async (msg) => {
             log(`callWS ${msg.type} ${msg.start_time || msg.start || "(all)"} → ${msg.end_time || msg.end}${msg.hours ? " hours " + msg.hours : ""}${msg.weekdays ? " days " + msg.weekdays : ""}${msg.cells ? ` cells ${msg.cells.length}` : ""}`);
             await new Promise((r) => setTimeout(r, 300));
+            if (msg.type === "frontend/get_user_data") return { value: (window.__userData || {})[msg.key] ?? null };
+            if (msg.type === "frontend/set_user_data") {
+              window.__userData = { ...(window.__userData || {}), [msg.key]: msg.value };
+              return null;
+            }
             if (msg.type === "config/device_registry/update") {
               window.__devName = msg.name_by_user;
               return { id: msg.device_id, name_by_user: msg.name_by_user };
