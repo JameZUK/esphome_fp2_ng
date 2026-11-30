@@ -325,6 +325,11 @@ user's 14 columns as they were.
 | `mount_settable` | `true` when `set_map_config` can change the mount and mirror |
 | `mount_overridden` | `true` when a mount or mirror saved from the card replaces the YAML one |
 | `yaml_mounting_position`, `yaml_left_right_reverse` | The YAML settings |
+| `settings_settable` | `true` when `set_map_config` takes `settings` |
+| `settings` | The settings in use: `presence_sensitivity` (1–3), `fall_detection_sensitivity` (0–3), `sleep_mount_position` (0–3), `sleep_bed_height` and `overhead_height` (cm, `null` when never set), `sleep_zone_size` (`{width, length}` in cm, or `null`) |
+| `yaml_settings` | The same from the YAML; `null` where the YAML leaves it unset and the radar keeps the last value written |
+| `settings_overridden` | Per setting, `true` when a value saved from the card replaces the YAML one |
+| `pet_filter` | `true` while the pet filter is on: the radar then holds the room sensitivity at high, and a new one applies once the filter is off |
 | `posture_reports` | `true` when posture reports (0x0157) are on, so target records carry real postures |
 | `heatmap` | `true` when `occupancy_heatmap` is configured |
 | `edge_grid`, `exit_grid`, `interference_grid` | The live grids (all zeros if unset) |
@@ -339,6 +344,13 @@ request must change something. In a zone entry, `index` is required;
 `grid`, `sensitivity` (1 low, 2 medium, 3 high) and `label` are optional.
 A `label` of at most 31 bytes renames the zone; an empty one goes back to the
 YAML name. A rename alone doesn't resend the zone to the radar.
+
+`settings` changes any of: `presence_sensitivity` (1–3, the room
+sensitivity), `fall_detection_sensitivity` (0–3), `sleep_mount_position`
+(0–3), `sleep_bed_height` (1–150 cm), `overhead_height` (150–400 cm) and
+`sleep_zone_size` (`{"width": cm, "length": cm}`, 50–1000 each). They are
+sent to the radar at once, saved on the sensor until the YAML ones change,
+and a value set back to the YAML one is no longer saved.
 
 `mounting_position` (`wall`, `left_corner` or `right_corner`) and
 `left_right_reverse` (`true` or `false`) change the mount and mirror. They
@@ -355,11 +367,13 @@ only the part of the radar grid the 14 columns show moves
   "interference_grid": "<56 hex>",
   "zones": [{ "index": 0, "grid": "<56 hex>", "sensitivity": 3, "label": "Reading chair" }],
   "mounting_position": "left_corner",
-  "left_right_reverse": false
+  "left_right_reverse": false,
+  "settings": { "presence_sensitivity": 3, "sleep_bed_height": 45, "sleep_zone_size": { "width": 160, "length": 200 } }
 }
 ```
 
-`{"reset": true}` drops every saved edit, zone names and the mount included. From **Developer tools → Actions**:
+`{"reset": true}` drops every saved edit, zone names, the mount and the
+settings included. From **Developer tools → Actions**:
 
 ```yaml
 action: esphome.fp2_bedroom_set_map_config

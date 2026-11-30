@@ -2875,6 +2875,47 @@ void FP2Component::json_get_map_data(JsonObject root) {
   root["mount_overridden"] = mount_overridden_;
   root["yaml_mounting_position"] = yaml_mounting_position_ == 0x02 ? "left_upper_corner" : (yaml_mounting_position_ == 0x03 ? "right_upper_corner" : "wall");
   root["yaml_left_right_reverse"] = yaml_left_right_reverse_;
+  // Settings the card can change: values in use, the YAML ones (null = not
+  // set: the radar keeps whatever was written last), and which the card set.
+  root["settings_settable"] = true;
+  {
+    JsonObject st = root["settings"].to<JsonObject>();
+    JsonObject ys = root["yaml_settings"].to<JsonObject>();
+    JsonObject ov = root["settings_overridden"].to<JsonObject>();
+    const MapSettingsPref &y = yaml_settings_;
+    st["presence_sensitivity"] = global_presence_sensitivity_;
+    ys["presence_sensitivity"] = y.presence_sensitivity;
+    st["fall_detection_sensitivity"] = fall_detection_sensitivity_;
+    ys["fall_detection_sensitivity"] = y.fall_sensitivity;
+    st["sleep_mount_position"] = sleep_mount_position_;
+    ys["sleep_mount_position"] = y.sleep_mount_position;
+    auto opt = [](JsonObject o, const char *k, uint32_t v) {
+      if (v) o[k] = v;
+      else o[k] = nullptr;
+    };
+    opt(st, "sleep_bed_height", sleep_bed_height_);
+    opt(ys, "sleep_bed_height", y.sleep_bed_height);
+    opt(st, "overhead_height", overhead_height_);
+    opt(ys, "overhead_height", y.overhead_height);
+    auto size = [](JsonObject o, uint32_t v) {
+      if (!v) {
+        o["sleep_zone_size"] = nullptr;
+        return;
+      }
+      JsonObject z = o["sleep_zone_size"].to<JsonObject>();
+      z["width"] = v >> 16;
+      z["length"] = v & 0xFFFF;
+    };
+    size(st, sleep_zone_size_);
+    size(ys, y.sleep_zone_size);
+    ov["presence_sensitivity"] = (settings_mask_ & SETTING_PRESENCE) != 0;
+    ov["fall_detection_sensitivity"] = (settings_mask_ & SETTING_FALL) != 0;
+    ov["sleep_mount_position"] = (settings_mask_ & SETTING_SLEEP_POS) != 0;
+    ov["sleep_bed_height"] = (settings_mask_ & SETTING_BED) != 0;
+    ov["overhead_height"] = (settings_mask_ & SETTING_CEILING) != 0;
+    ov["sleep_zone_size"] = (settings_mask_ & SETTING_SLEEP_SIZE) != 0;
+    root["pet_filter"] = pet_filter_enabled_ && !disable_extended_reports_;
+  }
   // 0x0117 byte 12 only carries a real posture while posture reports
   // (0x0157) are on; otherwise the radar fills in a constant.
   root["posture_reports"] = posture_reports_wanted_();
@@ -2959,7 +3000,82 @@ uint32_t FP2Component::map_hash_(const GridMap &grid, uint8_t extra) {
   return h == 0 ? 1 : h;  // 0 means "no saved edit"
 }
 
+MapSettingsPref FP2Component::current_settings_() const {
+  MapSettingsPref s{};
+  s.presence_sensitivity = global_presence_sensitivity_;
+  s.fall_sensitivity = fall_detection_sensitivity_;
+  s.sleep_mount_position = sleep_mount_position_;
+  s.sleep_bed_height = sleep_bed_height_;
+  s.overhead_height = overhead_height_;
+  s.sleep_zone_size = sleep_zone_size_;
+  return s;
+}
+
+uint32_t FP2Component::settings_hash_(const MapSettingsPref &s) {
+  uint32_t h = 2166136261UL;  // FNV-1a over the values
+  auto mix = [&h](uint32_t v, int bytes) {
+    for (int i = 0; i < bytes; i++) {
+      h ^= (v >> (8 * i)) & 0xFF;
+      h *= 16777619UL;
+    }
+  };
+  mix(0x53, 1);  // format
+  mix(s.presence_sensitivity, 1);
+  mix(s.fall_sensitivity, 1);
+  mix(s.sleep_mount_position, 1);
+  mix(s.sleep_bed_height, 2);
+  mix(s.overhead_height, 2);
+  mix(s.sleep_zone_size, 4);
+  return h == 0 ? 1 : h;
+}
+
+void FP2Component::send_setting_(uint8_t bit) {
+  if (!init_done_) return;  // the next init sends it
+  switch (bit) {
+    case SETTING_PRESENCE:
+      // As at init: with the pet filter on the radar holds 3 and refuses
+      // others, so it is sent once the filter is off.
+      if (!(pet_filter_enabled_ && !disable_extended_reports_))
+        enqueue_command_(OpCode::WRITE, AttrId::PRESENCE_DETECT_SENSITIVITY, global_presence_sensitivity_);
+      break;
+    case SETTING_FALL:
+      enqueue_command_(OpCode::WRITE, AttrId::FALL_SENSITIVITY, fall_detection_sensitivity_);
+      break;
+    case SETTING_SLEEP_POS:
+      enqueue_command_(OpCode::WRITE, AttrId::SLEEP_MOUNT_POSITION, (uint8_t) sleep_mount_position_);
+      break;
+    case SETTING_BED:
+      if (sleep_bed_height_ > 0) enqueue_command_(OpCode::WRITE, AttrId::SLEEP_BED_HEIGHT, sleep_bed_height_);
+      break;
+    case SETTING_CEILING:
+      if (overhead_height_ > 0) enqueue_command_(OpCode::WRITE, AttrId::OVERHEAD_HEIGHT, overhead_height_);
+      break;
+    case SETTING_SLEEP_SIZE:
+      if (sleep_zone_size_ > 0) enqueue_command_(OpCode::WRITE, AttrId::SLEEP_ZONE_SIZE, (uint32_t) sleep_zone_size_);
+      break;
+  }
+}
+
 void FP2Component::load_map_overrides_() {
+  yaml_settings_ = current_settings_();
+  settings_pref_ = global_preferences->make_preference<MapSettingsPref>(fnv1_hash("fp2_map_settings"));
+  MapSettingsPref saved_settings{};
+  if (settings_pref_.load(&saved_settings) && saved_settings.yaml_hash != 0) {
+    if (saved_settings.yaml_hash == settings_hash_(yaml_settings_)) {
+      const uint8_t m = saved_settings.mask;
+      if ((m & SETTING_PRESENCE) && saved_settings.presence_sensitivity >= 1 && saved_settings.presence_sensitivity <= 3)
+        global_presence_sensitivity_ = saved_settings.presence_sensitivity;
+      if ((m & SETTING_FALL) && saved_settings.fall_sensitivity <= 3) fall_detection_sensitivity_ = saved_settings.fall_sensitivity;
+      if ((m & SETTING_SLEEP_POS) && saved_settings.sleep_mount_position <= 3) sleep_mount_position_ = saved_settings.sleep_mount_position;
+      if (m & SETTING_BED) sleep_bed_height_ = saved_settings.sleep_bed_height;
+      if (m & SETTING_CEILING) overhead_height_ = saved_settings.overhead_height;
+      if (m & SETTING_SLEEP_SIZE) sleep_zone_size_ = saved_settings.sleep_zone_size;
+      settings_mask_ = m;
+      if (m) ESP_LOGI(TAG, "Using settings saved on the device (mask 0x%02X)", m);
+    } else {
+      ESP_LOGI(TAG, "YAML settings changed: ignoring the ones saved on the device");
+    }
+  }
   yaml_mounting_position_ = mounting_position_;
   yaml_left_right_reverse_ = left_right_reverse_;
   mount_pref_ = global_preferences->make_preference<MapMountPref>(fnv1_hash("fp2_map_mount"));
@@ -3148,6 +3264,22 @@ void FP2Component::reset_map_to_yaml_() {
     send_zone_activation_();  // the spare zones are empty again: deleted on the radar
   if (mount_overridden_ || mounting_position_ != yaml_mounting_position_ || left_right_reverse_ != yaml_left_right_reverse_)
     apply_mount_(yaml_mounting_position_, yaml_left_right_reverse_, true);
+  if (settings_mask_) {
+    const uint8_t was = settings_mask_;
+    global_presence_sensitivity_ = yaml_settings_.presence_sensitivity;
+    fall_detection_sensitivity_ = yaml_settings_.fall_sensitivity;
+    sleep_mount_position_ = yaml_settings_.sleep_mount_position;
+    sleep_bed_height_ = yaml_settings_.sleep_bed_height;
+    overhead_height_ = yaml_settings_.overhead_height;
+    sleep_zone_size_ = yaml_settings_.sleep_zone_size;
+    settings_mask_ = 0;
+    MapSettingsPref cleared{};
+    settings_pref_.save(&cleared);
+    // A setting the YAML leaves unset (0) isn't sent: the radar keeps the
+    // last value written, as at init.
+    for (uint8_t bit = 1; bit < 64; bit <<= 1)
+      if (was & bit) send_setting_(bit);
+  }
   global_preferences->sync();
 }
 
@@ -3278,8 +3410,67 @@ void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
     lr_new = lv.as<bool>();
     mount_set = true;
   }
-  if (!layer_set[0] && !layer_set[1] && !layer_set[2] && zone_changes.empty() && !mount_set)
+  // "settings": {"presence_sensitivity": 1-3, "fall_detection_sensitivity": 0-3,
+  //   "sleep_mount_position": 0-3, "sleep_bed_height": 1-150 (cm),
+  //   "overhead_height": 150-400 (cm), "sleep_zone_size": {"width": cm, "length": cm}}
+  MapSettingsPref next = current_settings_();
+  uint8_t settings_set = 0;
+  JsonVariantConst sv = in["settings"];
+  if (!sv.isNull()) {
+    if (!sv.is<JsonObjectConst>()) return fail("settings must be an object");
+    JsonObjectConst so = sv.as<JsonObjectConst>();
+    auto int_in = [&](const char *key, int lo, int hi, int &out) -> int {
+      JsonVariantConst v = so[key];
+      if (v.isNull()) return 0;
+      if (!v.is<int>()) return -1;
+      out = v.as<int>();
+      return (out < lo || out > hi) ? -1 : 1;
+    };
+    int v = 0, r;
+    if ((r = int_in("presence_sensitivity", 1, 3, v)) < 0) return fail("presence_sensitivity must be 1 (low), 2 (medium) or 3 (high)");
+    if (r) { next.presence_sensitivity = v; settings_set |= SETTING_PRESENCE; }
+    if ((r = int_in("fall_detection_sensitivity", 0, 3, v)) < 0) return fail("fall_detection_sensitivity must be 0-3");
+    if (r) { next.fall_sensitivity = v; settings_set |= SETTING_FALL; }
+    if ((r = int_in("sleep_mount_position", 0, 3, v)) < 0) return fail("sleep_mount_position must be 0-3");
+    if (r) { next.sleep_mount_position = v; settings_set |= SETTING_SLEEP_POS; }
+    if ((r = int_in("sleep_bed_height", 1, 150, v)) < 0) return fail("sleep_bed_height must be 1-150 cm");
+    if (r) { next.sleep_bed_height = v; settings_set |= SETTING_BED; }
+    if ((r = int_in("overhead_height", 150, 400, v)) < 0) return fail("overhead_height must be 150-400 cm");
+    if (r) { next.overhead_height = v; settings_set |= SETTING_CEILING; }
+    JsonVariantConst zs = so["sleep_zone_size"];
+    if (!zs.isNull()) {
+      const int w = zs["width"] | -1, l = zs["length"] | -1;
+      if (w < 50 || w > 1000 || l < 50 || l > 1000) return fail("sleep_zone_size needs width and length of 50-1000 cm");
+      next.sleep_zone_size = (static_cast<uint32_t>(w) << 16) | static_cast<uint32_t>(l);
+      settings_set |= SETTING_SLEEP_SIZE;
+    }
+  }
+  if (!layer_set[0] && !layer_set[1] && !layer_set[2] && zone_changes.empty() && !mount_set && !settings_set)
     return fail("nothing to change");
+  if (settings_set) {
+    global_presence_sensitivity_ = next.presence_sensitivity;
+    fall_detection_sensitivity_ = next.fall_sensitivity;
+    sleep_mount_position_ = next.sleep_mount_position;
+    sleep_bed_height_ = next.sleep_bed_height;
+    overhead_height_ = next.overhead_height;
+    sleep_zone_size_ = next.sleep_zone_size;
+    // A setting set back to its YAML value is no longer saved.
+    const MapSettingsPref &y = yaml_settings_;
+    auto mark = [&](uint8_t bit, bool differs) { settings_mask_ = differs ? (settings_mask_ | bit) : (settings_mask_ & ~bit); };
+    if (settings_set & SETTING_PRESENCE) mark(SETTING_PRESENCE, next.presence_sensitivity != y.presence_sensitivity);
+    if (settings_set & SETTING_FALL) mark(SETTING_FALL, next.fall_sensitivity != y.fall_sensitivity);
+    if (settings_set & SETTING_SLEEP_POS) mark(SETTING_SLEEP_POS, next.sleep_mount_position != y.sleep_mount_position);
+    if (settings_set & SETTING_BED) mark(SETTING_BED, next.sleep_bed_height != y.sleep_bed_height);
+    if (settings_set & SETTING_CEILING) mark(SETTING_CEILING, next.overhead_height != y.overhead_height);
+    if (settings_set & SETTING_SLEEP_SIZE) mark(SETTING_SLEEP_SIZE, next.sleep_zone_size != y.sleep_zone_size);
+    MapSettingsPref p = next;
+    p.mask = settings_mask_;
+    p.yaml_hash = settings_mask_ ? settings_hash_(yaml_settings_) : 0;
+    settings_pref_.save(&p);
+    for (uint8_t bit = 1; bit < 64; bit <<= 1)
+      if (settings_set & bit) send_setting_(bit);
+    ESP_LOGI(TAG, "Settings set from Home Assistant (saved mask 0x%02X)", settings_mask_);
+  }
   if (mount_set) {
     apply_mount_(mount_new, lr_new, true);
     ESP_LOGI(TAG, "Mount set from Home Assistant: %s%s", get_mounting_position_string_(), left_right_reverse_ ? ", mirrored" : "");

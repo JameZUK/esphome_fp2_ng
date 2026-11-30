@@ -151,6 +151,18 @@ struct MapZoneLabelPref {
 };
 // The mount and left/right mirror set from the card. yaml_hash covers the
 // YAML values, as for the grids: a YAML change wins. 0 = nothing saved.
+// Settings changed from the card (bits in mask say which). Tied to the YAML
+// values like the grids: a YAML change wins.
+struct MapSettingsPref {
+  uint32_t yaml_hash;
+  uint8_t mask;
+  uint8_t presence_sensitivity;   // 0x0111, 1-3
+  uint8_t fall_sensitivity;       // 0x0123, 0-3
+  uint8_t sleep_mount_position;   // 0x0168, 0-3
+  uint16_t sleep_bed_height;      // 0x0177, cm
+  uint16_t overhead_height;       // 0x0178, cm
+  uint32_t sleep_zone_size;       // 0x0169, (width_cm << 16) | length_cm
+};
 struct MapMountPref {
   uint32_t yaml_hash;
   uint8_t mounting_position;  // 1 wall, 2 left corner, 3 right corner
@@ -809,6 +821,13 @@ protected:
   bool yaml_left_right_reverse_{false};
   bool mount_overridden_{false};
   ESPPreferenceObject mount_pref_;
+  // Settings the card can change, as compiled from YAML, and which of them
+  // the card has changed (MapSettingsPref::mask bits, SETTING_*).
+  MapSettingsPref yaml_settings_{};
+  uint8_t settings_mask_{0};
+  ESPPreferenceObject settings_pref_;
+  static constexpr uint8_t SETTING_PRESENCE = 1, SETTING_FALL = 2, SETTING_SLEEP_POS = 4, SETTING_BED = 8,
+                           SETTING_CEILING = 16, SETTING_SLEEP_SIZE = 32;
   uint8_t fall_detection_sensitivity_{1};
   uint32_t fall_overtime_period_{0};    // 0 = not configured (ms)
   uint16_t fall_delay_time_{0};         // 0 = not configured
@@ -858,6 +877,11 @@ protected:
   // Sets the mount and mirror, sends them to the radar if it is set up, and
   // publishes the mounting text sensor. persist: save them on the device.
   void apply_mount_(uint8_t mounting_position, bool left_right_reverse, bool persist);
+  // The settings as they are now, and their hash for MapSettingsPref.
+  MapSettingsPref current_settings_() const;
+  static uint32_t settings_hash_(const MapSettingsPref &s);
+  // Sends one setting (SETTING_* bit) to the radar, if it is set up.
+  void send_setting_(uint8_t bit);
   uint32_t mount_yaml_hash_() const {
     return 0x4D300000UL | (static_cast<uint32_t>(yaml_mounting_position_) << 8) | (yaml_left_right_reverse_ ? 1 : 0);
   }

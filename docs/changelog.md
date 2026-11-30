@@ -36,6 +36,14 @@ Compared with upstream it:
   mount (wall, left or right corner) and the left/right mirror. Zones keep
   their place in the room, cells the new mount doesn't cover are listed, and
   the change is undoable and saved with the rest of the edit.
+- **Settings from Home Assistant** ([dashboard.md](dashboard.md#set_map_config-request)):
+  - `set_map_config` takes `settings`: room sensitivity, fall sensitivity,
+    and for Sleep Monitoring the bed's size, position and height, and the
+    ceiling height.
+  - Each is validated, sent to the radar at once and saved on the sensor
+    until its YAML value changes. Reset to YAML clears them.
+  - The map reports them with their YAML values, and which were set from
+    the card.
 - **Mount and mirror from Home Assistant** ([dashboard.md](dashboard.md#set_map_config-request)):
   - `set_map_config` takes `mounting_position` (`wall`, `left_corner`,
     `right_corner`) and `left_right_reverse`. They are sent to the radar at
