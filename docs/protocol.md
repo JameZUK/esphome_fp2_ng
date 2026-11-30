@@ -178,7 +178,7 @@ presence comes from 0x0167, 0x0171 and 0x0159 (CONFIRMED).
 | 0x0116 | WORK_MODE | UINT8 | E↔R | Radar image: 3 Zone Detection (FW1), 8 Fall (FW2), 9 Sleep (FW3) | The radar ACKs, saves the mode in its boot parameters and restarts into that image ([firmware.md](firmware.md)). Stock `cloud_work_mode` (`0x400e4cb8`) sends 3, 5, 8 or 9 (cloud 1 becomes 3). Stock and FW1 (`0x13e44`) accept 5. `lazy_read_and_publish_state` (`0x400e5c50`) flags mode 3 on a face-down unit and mode 5 otherwise, so 5 is LIKELY a ceiling-mount zone mode. The component doesn't use 5. |
 | 0x0105 | MONITOR_MODE | UINT8 | E→R | Detection direction: 0 default, 1 left/right | Stock range 0–1. The component sends 0. |
 | 0x0106 | CLOSING_SETTING | UINT8 | E→R | Proximity: 0 far, 1 medium, 2 close | Stock range 0–2. Sets the 0x0103 6/7 distance. The component sends 1. |
-| 0x0111 | PRESENCE_DETECT_SENSITIVITY | UINT8 | E→R | Global sensitivity | Stock range 0–3; the component sends 1–3. In mode 3 with 0x0163 = 1, any value other than 3 gets status 1 (`0x22770`). |
+| 0x0111 | PRESENCE_DETECT_SENSITIVITY | UINT8 | E→R | Global sensitivity | Stock range 0–3; the component sends 1–3. In mode 3 with 0x0163 = 1, any value other than 3 gets status 1 (`0x22770`) and the sensitivity stays 3. |
 | 0x0122 | LEFT_RIGHT_REVERSE | UINT8 | E→R | Mirror X: 0 off, 1 always, 2 only when 0x0143 is SIDE_REV (4) or DOWN_TILT_REV (7) | CONFIRMED (FW1 `0x279e8`, FW3 `0x2dd50`). Stock range 0–2 (`0x400e2e50`). FW1 stores it at cfg+0x510 (`0x24d74`). The component sends 1 for `left_right_reverse: true`. |
 | 0x0170 | WALL_CORNER_POS | UINT8 | E→R | Mount: 1 wall, 2 left corner, 3 right corner | Stock range 0–3. Sets the valid area ([Coordinates](#coordinates)). |
 
@@ -224,8 +224,8 @@ Live counts come from 0x0164 (total) and the 0x0117 zone byte (per zone).
 | 0x0164 | REALTIME_PEOPLE | UINT32 | R→E | Live total | FW1 `0x253c0`, on change, at most every 8 frames while 0x0112 = 1. Needs 0x0162. The component's `people_count`. |
 | 0x0165 | ONTIME_PEOPLE_NUMBER | UINT32 | R→E | Most people seen in the last 400 frames (~60 s) | FW1 `0x1f408`, on change (window peak at `0x08028adc`). Needs 0x0162. Logged only. |
 | 0x0175 | ZONE_PEOPLE_NUMBER | UINT16 | R→E | `[zone << 8 \| count]`, per-zone peak over ~60 s | FW1 `0x1f408`, on change. Needs 0x0162. Stays up for a minute after a zone empties. Logged only. |
-| 0x0166 | REALTIME_COUNT | UINT32 | R→E | New tracks since the last report | FW1 `0x25368`. Needs 0x0158. Logged only. |
-| 0x0155 | PEOPLE_COUNTING | BLOB2(7) | R→E | `[zone:1][entries:2][dwell:4]`, big-endian | **Entries, not occupancy:** `0x1670c` adds 1 each time a track enters the zone; dwell adds 1 per person-frame. `0x156cc` reports and zeroes both every 12,000 frames (~30 min, called from `0x8312`). Entries need 0x0158 = 1, dwell needs 0x0172 = 1. Not a fall indicator: stock (`0x400e04c4`) forwards it as dwell time. Logged only. |
+| 0x0166 | REALTIME_COUNT | UINT32 | R→E | New tracks since the last 0x0166 | FW1 `0x1670c` adds 1 per new track; `0x25368` sends the count only when it is non-zero, then zeroes it, so there is no report of 0. Needs 0x0158. Logged only. |
+| 0x0155 | PEOPLE_COUNTING | BLOB2(7) | R→E | `[zone:1][entries:2][dwell:4]`, big-endian; zone 0 is the whole room | **Entries, not occupancy.** Each frame `0x1670c` adds 1 to a zone's entries when a track moves into it, 1 to zone 0's for each new track, and 1 dwell per tracked person to zone 0 and to that person's zone. A person in no zone is zone 0, so zone 0 gets 2 for them: the whole-room dwell counts time outside zones twice (CONFIRMED in the code, `0x167a4`–`0x167c0`). Every 12,000 frames (~30 min, called from `0x8312`) `0x156cc` sends zone 0 and then each zone, each only when its counters are non-zero, and zeroes them. Dwell goes out as round(person-frames × 0.15): seconds, at FW1's 150 ms frames. Entries need 0x0158 = 1 and dwell 0x0172 = 1; a field that isn't enabled is sent as 0. Not a fall indicator: stock (`0x400e04c4`) forwards it as dwell time. Logged only. |
 | 0x0158 | PEOPLE_COUNT_REPORT_ENABLE | BOOL | E→R | Enables 0x0166 and 0x0155 entries | See [Report enables](#report-enables). |
 | 0x0162 | PEOPLE_NUMBER_ENABLE | BOOL | E→R | Enables 0x0164, 0x0165, 0x0175 | See [Report enables](#report-enables). |
 | 0x0163 | TARGET_TYPE_ENABLE | BOOL | E→R | Pet / non-human filter | See [Report enables](#report-enables). |
@@ -345,11 +345,14 @@ proximity check (`0x1c234`). FW1's frame loop (`0x7fa8`) checks the flags.
 | 0x0157 | `0x24a14` | cfg+0xb70 | Send 0x0154 (`0x22a78`) and run the posture classifier (`0x1d7b4`) that fills 0x0117 byte 12 | TRUE if any zone has a `posture` sensor or the heat map is configured |
 | 0x0158 | `0x232b8` | cfg+0xb74 | Send 0x0166 (`0x25368`) and fill the 0x0155 entries field (`0x156cc`) | FALSE |
 | 0x0162 | `0x23f10` | cfg+0xb80 | Send 0x0164 (`0x253c0`), 0x0165 and 0x0175 (`0x1f408`) | TRUE if `people_count` exists |
-| 0x0163 | `0x19164` | cfg+0xb81 | Filter pets and other non-humans: classification in 0x0117 byte 11, byte 12 = 0xFF, non-human tracks dropped before the presence, zone and count logic (`0x20a98`). It also saves 0x0111, forces it to 3 and sends a READ_RESPONSE 0x0111 = 3; FALSE restores it. | FALSE |
+| 0x0163 | `0x19164` | cfg+0xb81 | Filter pets and other non-humans: classification in 0x0117 byte 11, byte 12 = 0xFF, non-human tracks dropped before the presence, zone and count logic (`0x20a98`). It also saves 0x0111, forces it to 3 and sends a READ_RESPONSE 0x0111 = 3; FALSE restores the saved value. If 0x0111 is already 3, nothing is saved, so FALSE restores whatever was saved before. | FALSE |
 
 `disable_extended_reports: true` makes the component send all four FALSE.
 Presence and motion once went quiet with all four TRUE; the LIKELY cause is
-0x0163's sensitivity override. If you enable 0x0163, send it before 0x0111.
+0x0163's sensitivity override. While 0x0163 = 1 in mode 3 the sensitivity is 3
+whatever you send, because 0x0111 other than 3 is refused. Send 0x0111 before
+0x0163 so the radar saves your value and restores it when 0x0163 goes FALSE.
+Outside mode 3 a 0x0111 sent after 0x0163 takes effect.
 
 ## Target records (0x0117)
 

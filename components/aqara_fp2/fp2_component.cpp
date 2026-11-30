@@ -1689,8 +1689,10 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
 
     case AttrId::PEOPLE_COUNTING:
         // 0x0155 — BLOB2, 7 bytes per report. People counting + dwell time.
-        // Format: [ZoneID:1] [PeopleCount:2 BE] [DwellTime:4 BE]
-        // DwellTime = 0.15 * cumulative_frame_count (NOT a fall indicator).
+        // Format: [ZoneID:1] [Entries:2 BE] [DwellTime:4 BE]. Zone 0 is the
+        // whole room, sent first; each zone follows only when its counters
+        // are non-zero. DwellTime = round(0.15 * person-frames), i.e. seconds
+        // (NOT a fall indicator).
         // This SubID is sent from the radar's people counting function, which
         // also handles the "fall area" debug output — but the ontime/dwell field
         // is NOT fall detection. Fall events use SubID 0x0121 (see
@@ -1711,8 +1713,13 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
                 // track enters the zone, and FUN_000156cc reports and zeroes
                 // the counters about every 30 min. Logged only (and 0x0158,
                 // which enables it, is no longer sent).
-                ESP_LOGD(TAG, "Zone %u: %u entries, %u dwell frames x0.15 since the last report (0x0155)",
-                         zone_id, people_count, (unsigned) dwell_time);
+                if (zone_id == 0) {
+                    ESP_LOGD(TAG, "Whole room: %u entries, %u s dwell since the last report (0x0155)",
+                             people_count, (unsigned) dwell_time);
+                } else {
+                    ESP_LOGD(TAG, "Zone %u: %u entries, %u s dwell since the last report (0x0155)",
+                             zone_id, people_count, (unsigned) dwell_time);
+                }
             }
         }
         break;

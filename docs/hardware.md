@@ -144,9 +144,10 @@ and EN. See [install.md](install.md).
   ([factory-data.md](factory-data.md)).
 - **LED cross-talk.** The sensor and the LED share the front window, so a lit
   LED raises the reading, most of all in a dark room. Stock pauses lux
-  sampling while the LED is on (led.c callback `0x400de620` → `0x400e80c0`
-  clears the sampling flag). The component doesn't yet (OPEN). For clean
-  readings, turn the `Status LED` off.
+  sampling while the LED is on and for about 2 s after it goes off (led.c
+  callback `0x400de620` → `0x400e80c0` clears the sampling flag;
+  [firmware.md](firmware.md#light-sensor-opt3001)). The component doesn't yet
+  (OPEN). For clean readings, turn the `Status LED` off.
 
 ## RGB LED, I2C bus and power
 

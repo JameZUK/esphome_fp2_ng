@@ -30,8 +30,8 @@ Compared with upstream it:
 
 ## Unreleased
 
-Examples and docs only. No component, card or integration code changed and no
-entity name changed, so existing configs and dashboards keep working.
+Examples and docs, and one debug log line. No entity, setting or behaviour
+changed, so existing configs and dashboards keep working.
 
 **Changed**
 
@@ -54,6 +54,8 @@ entity name changed, so existing configs and dashboards keep working.
 - `LICENSE` is the standard MIT text again, so GitHub and HACS identify it.
   The note on the parts still from upstream moved to `NOTICE`
   ([#30](https://github.com/JameZUK/esphome_fp2_ng/pull/30)).
+- The 0x0155 debug log gives dwell in seconds, and labels zone 0 as the
+  whole room. It used to call the value frames.
 
 **Docs**
 
@@ -66,6 +68,14 @@ entity name changed, so existing configs and dashboards keep working.
   two open problems found while renaming units. With several FP2s, the card
   can't find a renamed unit's map actions. Heat-map history setup offers an
   already-configured sensor again.
+- [protocol.md](protocol.md#people-counting), checked against the FW1 code:
+  0x0155 dwell is in seconds, zone 0 is the whole room (its dwell counts time
+  outside zones twice), and a zone is reported only when its counts aren't
+  zero; 0x0166 is sent only when it isn't zero. While the pet filter (0x0163)
+  is on in Zone Detection, the radar refuses any presence sensitivity but
+  high; send 0x0111 first and the radar restores it when the filter goes off.
+- [firmware.md](firmware.md#light-sensor-opt3001): stock's lux value holds
+  while the LED is lit and moves about 2 s after it goes off.
 
 ## 2026-11-29
 
