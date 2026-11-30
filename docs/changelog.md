@@ -32,6 +32,14 @@ Compared with upstream it:
 
 **Added**
 
+- **Mount and mirror from Home Assistant** ([dashboard.md](dashboard.md#set_map_config-request)):
+  - `set_map_config` takes `mounting_position` (`wall`, `left_corner`,
+    `right_corner`) and `left_right_reverse`. They are sent to the radar at
+    once and saved on the sensor until the YAML ones change, and Reset to
+    YAML clears them.
+  - The map reports `mount_settable`, `mount_overridden` and the YAML values.
+  - Grids stay in the radar's own columns, so zones stay where they are in
+    the room.
 - **Map editor tools** ([dashboard.md](dashboard.md#map-editor)):
   - **Brush**, **Box** (fill the rectangle you drag) and **Move** (drag the
     whole zone or layer).

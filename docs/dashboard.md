@@ -300,9 +300,12 @@ user's 14 columns as they were.
 | Key | Meaning |
 |-----|---------|
 | `version` | `2` |
-| `mounting_position` | `wall`, `left_upper_corner` or `right_upper_corner` |
+| `mounting_position` | `wall`, `left_upper_corner` or `right_upper_corner`: the mount in use |
 | `grid_col_offset` | `0` left corner, `1` wall, `2` right corner |
-| `left_right_reverse` | The YAML setting |
+| `left_right_reverse` | The mirror in use |
+| `mount_settable` | `true` when `set_map_config` can change the mount and mirror |
+| `mount_overridden` | `true` when a mount or mirror saved from the card replaces the YAML one |
+| `yaml_mounting_position`, `yaml_left_right_reverse` | The YAML settings |
 | `posture_reports` | `true` when posture reports (0x0157) are on, so target records carry real postures |
 | `heatmap` | `true` when `occupancy_heatmap` is configured |
 | `edge_grid`, `exit_grid`, `interference_grid` | The live grids (all zeros if unset) |
@@ -318,16 +321,26 @@ request must change something. In a zone entry, `index` is required;
 A `label` of at most 31 bytes renames the zone; an empty one goes back to the
 YAML name. A rename alone doesn't resend the zone to the radar.
 
+`mounting_position` (`wall`, `left_corner` or `right_corner`) and
+`left_right_reverse` (`true` or `false`) change the mount and mirror. They
+are sent to the radar at once and saved on the sensor until the YAML ones
+change; setting them back to the YAML values drops the saved ones. The grids
+are kept in the radar's own columns, so zones stay where they are in the room;
+only the part of the radar grid the 14 columns show moves
+(`grid_col_offset`).
+
 ```json
 {
   "edge_grid": "<56 hex>",
   "exit_grid": "<56 hex>",
   "interference_grid": "<56 hex>",
-  "zones": [{ "index": 0, "grid": "<56 hex>", "sensitivity": 3, "label": "Reading chair" }]
+  "zones": [{ "index": 0, "grid": "<56 hex>", "sensitivity": 3, "label": "Reading chair" }],
+  "mounting_position": "left_corner",
+  "left_right_reverse": false
 }
 ```
 
-`{"reset": true}` drops every saved edit, zone names included. From **Developer tools → Actions**:
+`{"reset": true}` drops every saved edit, zone names and the mount included. From **Developer tools → Actions**:
 
 ```yaml
 action: esphome.fp2_bedroom_set_map_config

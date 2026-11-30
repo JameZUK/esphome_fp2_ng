@@ -2869,6 +2869,12 @@ void FP2Component::json_get_map_data(JsonObject root) {
   // and place targets.
   root["grid_col_offset"] = mounting_position_ == 0x02 ? 0 : (mounting_position_ == 0x03 ? 2 : 1);
   root["left_right_reverse"] = left_right_reverse_;
+  // The card can change the mount (set_map_config); these say what the YAML
+  // has and whether a change from the card is in use.
+  root["mount_settable"] = true;
+  root["mount_overridden"] = mount_overridden_;
+  root["yaml_mounting_position"] = yaml_mounting_position_ == 0x02 ? "left_upper_corner" : (yaml_mounting_position_ == 0x03 ? "right_upper_corner" : "wall");
+  root["yaml_left_right_reverse"] = yaml_left_right_reverse_;
   // 0x0117 byte 12 only carries a real posture while posture reports
   // (0x0157) are on; otherwise the radar fills in a constant.
   root["posture_reports"] = posture_reports_wanted_();
@@ -2954,6 +2960,22 @@ uint32_t FP2Component::map_hash_(const GridMap &grid, uint8_t extra) {
 }
 
 void FP2Component::load_map_overrides_() {
+  yaml_mounting_position_ = mounting_position_;
+  yaml_left_right_reverse_ = left_right_reverse_;
+  mount_pref_ = global_preferences->make_preference<MapMountPref>(fnv1_hash("fp2_map_mount"));
+  MapMountPref saved_mount{};
+  if (mount_pref_.load(&saved_mount) && saved_mount.yaml_hash != 0) {
+    if (saved_mount.yaml_hash == mount_yaml_hash_() && saved_mount.mounting_position >= 1 && saved_mount.mounting_position <= 3) {
+      mounting_position_ = saved_mount.mounting_position;
+      left_right_reverse_ = saved_mount.left_right_reverse != 0;
+      mount_overridden_ = true;
+      if (mounting_position_sensor_ != nullptr) mounting_position_sensor_->publish_state(get_mounting_position_string_());
+      ESP_LOGI(TAG, "Using the mount saved on the device: %s%s", get_mounting_position_string_(),
+               left_right_reverse_ ? ", mirrored" : "");
+    } else {
+      ESP_LOGI(TAG, "YAML mount changed: ignoring the one saved on the device");
+    }
+  }
   for (int i = 0; i < 3; i++) {
     auto layer = static_cast<MapLayer>(i);
     LayerState &st = layer_state_[i];
@@ -3020,6 +3042,29 @@ void FP2Component::persist_zone_(FP2Zone *zone) {
   p.sensitivity = zone->sensitivity;
   zone->overridden = true;
   zone->map_pref.save(&p);
+}
+
+void FP2Component::apply_mount_(uint8_t mounting_position, bool left_right_reverse, bool persist) {
+  mounting_position_ = mounting_position;
+  left_right_reverse_ = left_right_reverse;
+  if (persist) {
+    MapMountPref p{};
+    const bool is_yaml = mounting_position_ == yaml_mounting_position_ && left_right_reverse_ == yaml_left_right_reverse_;
+    if (!is_yaml) {
+      p.yaml_hash = mount_yaml_hash_();
+      p.mounting_position = mounting_position_;
+      p.left_right_reverse = left_right_reverse_ ? 1 : 0;
+    }
+    mount_overridden_ = !is_yaml;
+    mount_pref_.save(&p);
+  }
+  // As at init: the mirror (0x0122), then the mount (0x0170). The grids are
+  // in the radar's own columns, so they stay where they are in the room.
+  if (init_done_) {
+    enqueue_command_(OpCode::WRITE, AttrId::LEFT_RIGHT_REVERSE, (uint8_t) (left_right_reverse_ ? 1 : 0));
+    enqueue_command_(OpCode::WRITE, AttrId::WALL_CORNER_POS, mounting_position_);
+  }
+  if (mounting_position_sensor_ != nullptr) mounting_position_sensor_->publish_state(get_mounting_position_string_());
 }
 
 // Applies a layer to the radar now (if it has been initialised; otherwise the
@@ -3101,6 +3146,8 @@ void FP2Component::reset_map_to_yaml_() {
   }
   if (init_done_ && std::any_of(zones_.begin(), zones_.end(), [](const FP2Zone *z) { return z->slot != 0; }))
     send_zone_activation_();  // the spare zones are empty again: deleted on the radar
+  if (mount_overridden_ || mounting_position_ != yaml_mounting_position_ || left_right_reverse_ != yaml_left_right_reverse_)
+    apply_mount_(yaml_mounting_position_, yaml_left_right_reverse_, true);
   global_preferences->sync();
 }
 
@@ -3211,8 +3258,32 @@ void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
       zone_changes.push_back(c);
     }
   }
-  if (!layer_set[0] && !layer_set[1] && !layer_set[2] && zone_changes.empty())
+  // The mount: "wall", "left_corner" or "right_corner" (the map's own
+  // "left_upper_corner" / "right_upper_corner" are accepted too).
+  bool mount_set = false;
+  uint8_t mount_new = mounting_position_;
+  bool lr_new = left_right_reverse_;
+  JsonVariantConst mv = in["mounting_position"];
+  if (!mv.isNull()) {
+    const char *m = mv.is<const char *>() ? mv.as<const char *>() : "";
+    if (strcmp(m, "wall") == 0) mount_new = 0x01;
+    else if (strcmp(m, "left_corner") == 0 || strcmp(m, "left_upper_corner") == 0) mount_new = 0x02;
+    else if (strcmp(m, "right_corner") == 0 || strcmp(m, "right_upper_corner") == 0) mount_new = 0x03;
+    else return fail("mounting_position must be wall, left_corner or right_corner");
+    mount_set = true;
+  }
+  JsonVariantConst lv = in["left_right_reverse"];
+  if (!lv.isNull()) {
+    if (!lv.is<bool>()) return fail("left_right_reverse must be true or false");
+    lr_new = lv.as<bool>();
+    mount_set = true;
+  }
+  if (!layer_set[0] && !layer_set[1] && !layer_set[2] && zone_changes.empty() && !mount_set)
     return fail("nothing to change");
+  if (mount_set) {
+    apply_mount_(mount_new, lr_new, true);
+    ESP_LOGI(TAG, "Mount set from Home Assistant: %s%s", get_mounting_position_string_(), left_right_reverse_ ? ", mirrored" : "");
+  }
 
   // Apply, save, send. The 56-char card format covers rows 0-13 (0-7 m); keep
   // rows 14-19 of the current grid unless a full 80-char (20x16) grid was sent.

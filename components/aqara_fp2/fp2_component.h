@@ -149,6 +149,13 @@ static const size_t ZONE_LABEL_MAX = 31;  // bytes of UTF-8
 struct MapZoneLabelPref {
   char label[ZONE_LABEL_MAX + 1];
 };
+// The mount and left/right mirror set from the card. yaml_hash covers the
+// YAML values, as for the grids: a YAML change wins. 0 = nothing saved.
+struct MapMountPref {
+  uint32_t yaml_hash;
+  uint8_t mounting_position;  // 1 wall, 2 left corner, 3 right corner
+  uint8_t left_right_reverse;
+};
 
 enum class MapLayer : uint8_t { EDGE = 0, EXIT = 1, INTERFERENCE = 2 };
 
@@ -639,15 +646,8 @@ public:
   }
   void set_mounting_position_sensor(text_sensor::TextSensor *sensor) {
     mounting_position_sensor_ = sensor;
-    if (mounting_position_sensor_ != nullptr) {
-      const char* pos_str;
-      switch (mounting_position_) {
-        case 0x02: pos_str = "left_upper_corner"; break;
-        case 0x03: pos_str = "right_upper_corner"; break;
-        default: pos_str = "wall"; break;
-      }
-      mounting_position_sensor_->publish_state(pos_str);
-    }
+    if (mounting_position_sensor_ != nullptr)
+      mounting_position_sensor_->publish_state(get_mounting_position_string_());
   }
   // Live accel-derived orientation (independent of YAML mounting_position).
   // This is the value we send to the radar in response to its 0x0143
@@ -803,6 +803,12 @@ protected:
   // Configuration State
   uint8_t mounting_position_{0x01}; // Default Wall
   bool left_right_reverse_{false};
+  // As compiled from YAML; mounting_position_ / left_right_reverse_ may have
+  // been changed from the card since (mount_overridden_).
+  uint8_t yaml_mounting_position_{0x01};
+  bool yaml_left_right_reverse_{false};
+  bool mount_overridden_{false};
+  ESPPreferenceObject mount_pref_;
   uint8_t fall_detection_sensitivity_{1};
   uint32_t fall_overtime_period_{0};    // 0 = not configured (ms)
   uint16_t fall_delay_time_{0};         // 0 = not configured
@@ -849,6 +855,12 @@ protected:
   bool zone_active_(const FP2Zone *zone) const;
   void reset_map_to_yaml_();
   void apply_map_json_(const std::string &config, JsonObject root);
+  // Sets the mount and mirror, sends them to the radar if it is set up, and
+  // publishes the mounting text sensor. persist: save them on the device.
+  void apply_mount_(uint8_t mounting_position, bool left_right_reverse, bool persist);
+  uint32_t mount_yaml_hash_() const {
+    return 0x4D300000UL | (static_cast<uint32_t>(yaml_mounting_position_) << 8) | (yaml_left_right_reverse_ ? 1 : 0);
+  }
   static uint32_t map_hash_(const GridMap &grid, uint8_t extra);
 
   // Global zone
