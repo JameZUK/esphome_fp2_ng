@@ -28,7 +28,13 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
-## Unreleased
+## 2026-11-30: v2.5.0
+
+Release v2.5.0.
+
+Auto-detect (Calibrate Room Boundaries, Calibrate Interference) shows its
+progress and result in Home Assistant and on the card. Its instructions
+now match what the radar does.
 
 **Added**
 
