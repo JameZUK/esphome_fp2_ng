@@ -114,6 +114,8 @@ zones can have any names. The map actions are named after the node name,
 - **Map:** 14 × 14 cells of 0.5 m, with the sensor at the top, its field of
   view and 1 m distance rings. Tap a legend item to hide or show a layer.
   - **Zones** are outlined, fill when occupied and show their people count.
+    Tap a zone to open its presence entity's details in Home Assistant, as
+    its row in the zone list does.
   - **Excluded** cells are hatched, **interference** cells crossed and
     **entrances** outlined; with none drawn, entrances the radar learned
     are shown dashed.
@@ -346,8 +348,10 @@ a bar above the map:
 
 **Back** and **Next** move between steps; **Leave the setup** keeps the edit
 open. On a sensor with nothing drawn (no excluded area, objects or zones),
-the card offers it in a banner; **Guided setup** at the bottom of the editor
-starts it any time.
+the card offers it in a banner. **Hide** stops the offer for that sensor:
+the choice is kept in your Home Assistant user's settings, so it stays
+hidden in every browser you use. **Guided setup** at the bottom of the
+editor starts it any time.
 
 Saved grids replace the YAML ones until that YAML grid changes
 ([details](configuration.md#editing-grids-from-the-card)). How many zones

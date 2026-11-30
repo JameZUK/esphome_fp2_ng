@@ -28,6 +28,23 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
+## Unreleased
+
+**Added**
+
+- **Tap a zone on the live map** to open its presence entity's details in
+  Home Assistant, as its row in the zone list does.
+
+**Fixed**
+
+- **The "New sensor? Set it up" offer came back** after it was dismissed:
+  the card only remembered it until the next reload.
+  - **Hide** (was "Not now") now keeps it hidden for that sensor, in the
+    Home Assistant user's frontend settings, so every browser they use
+    agrees.
+  - The card waits for those settings before offering it, so it doesn't
+    flash up.
+
 ## 2026-11-30: v2.5.0
 
 Release v2.5.0.

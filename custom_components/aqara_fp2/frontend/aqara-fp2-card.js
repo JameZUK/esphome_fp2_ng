@@ -1172,7 +1172,7 @@ class AqaraFP2Card extends HTMLElement {
       const b = ev.target.closest("button[data-act]");
       if (!b) return;
       if (b.dataset.act === "dismiss-guide") {
-        this._guideDismissed = true;
+        this._hideGuide(this._resolve().deviceId);
         this._panelSig = null;
         this._renderPanels();
       } else if (b.dataset.act === "start-guide") {
@@ -1234,6 +1234,48 @@ class AqaraFP2Card extends HTMLElement {
     const padL = 0.75, padT = 0.95, padR = 0.25, padB = 0.25;
     const top = Math.min(minY, 0);
     return { x: minX - padL, y: top - padT, w: maxX - minX + 1 + padL + padR, h: maxY - top + 1 + padT + padB };
+  }
+
+  // The "New sensor? Set it up" offer, once hidden, stays hidden for that
+  // sensor: kept in the Home Assistant user's frontend data (every browser
+  // they use) and in this browser's storage (no wait on the next load).
+  _guideHidden(id) {
+    if (!id) return false;
+    if (this._guideHiddenIds?.has(id)) return true;
+    try {
+      if (localStorage.getItem(`aqara-fp2-card:guide-hidden:${id}`) === "1") return true;
+    } catch (_) {
+      // no storage: the user data below
+    }
+    if (this._userData === undefined && this._hass?.callWS) {
+      this._userData = null;
+      this._hass.callWS({ type: "frontend/get_user_data", key: "aqara_fp2_card" })
+        .then((r) => (this._userData = r?.value || {}))
+        .catch(() => (this._userData = {}))
+        .finally(() => {
+          this._panelSig = null;
+          this._renderPanels();
+        });
+    }
+    // Not offered until the user data has answered, so it doesn't flash.
+    if (this._userData === null) return true;
+    return !!this._userData?.guide_hidden?.includes(id);
+  }
+
+  _hideGuide(id) {
+    if (!id) return;
+    this._guideHiddenIds = new Set([...(this._guideHiddenIds || []), id]);
+    try {
+      localStorage.setItem(`aqara-fp2-card:guide-hidden:${id}`, "1");
+    } catch (_) {
+      // not kept in this browser; the user data still has it
+    }
+    if (!this._hass?.callWS) return;
+    const value = { ...(this._userData || {}) };
+    value.guide_hidden = [...new Set([...(value.guide_hidden || []), id])];
+    this._userData = value;
+    this._hass.callWS({ type: "frontend/set_user_data", key: "aqara_fp2_card", value }).catch((err) =>
+      console.warn("[FP2 card] couldn't save the hidden setup offer", err));
   }
 
   // Zoomed to the room: the viewer's choice for this sensor (kept in the
@@ -1640,11 +1682,11 @@ class AqaraFP2Card extends HTMLElement {
       else if (this._heat.error) banner.push(h("div", { text: `Couldn't load the history: ${this._heat.error}` }));
     } else if (report && !live && !this._config.auto_tracking) banner.push(h("div", {}, "Live tracking is off. Tap ", icon("mdi:crosshairs-gps"), " to see people on the map."));
     // A sensor with nothing set up yet: offer the guided setup.
-    if (!this._edit && !this._view.startsWith("heat") && this._mapConfig && this._hasService("set_map_config") && !this._guideDismissed &&
+    if (!this._edit && !this._view.startsWith("heat") && this._mapConfig && this._hasService("set_map_config") && !this._guideHidden(this._resolve().deviceId) &&
       !countCells(hexToCells(this._mapConfig.edge_grid, this._off)) && !(this._mapConfig.objects || []).length && !zones.some((z) => !z.unused && countCells(z.cells)))
       banner.push(h("div", { class: "guide-offer" }, "New sensor? ",
         h("button", { class: "btn small", dataset: { act: "start-guide" } }, icon("mdi:map-marker-path"), "Set it up"),
-        h("button", { class: "btn subtle small", dataset: { act: "dismiss-guide" } }, "Not now")));
+        h("button", { class: "btn subtle small", dataset: { act: "dismiss-guide" }, title: "Don't offer it again for this sensor. Guided setup stays in the editor." }, "Hide")));
     this._els.banner.hidden = !banner.length;
     this._els.banner.replaceChildren(...banner);
 
@@ -3212,6 +3254,18 @@ class AqaraFP2Card extends HTMLElement {
       copyCellsInto(cells, next);
       changed();
     };
+    // Live map: a click on a zone opens its entity's details in Home
+    // Assistant, as its row in the zone list does. People keep their own
+    // details (they sit above the map); the heat map keeps its square info.
+    svg.addEventListener("click", (ev) => {
+      if (this._edit || this._view !== "live") return;
+      const c = cellAt(ev);
+      if (!c) return;
+      const zone = this._zoneModels().find((z) => !z.unused && z.cells?.[c[1]]?.[c[0]]);
+      const ent = zone && (zone.entities.presence || zone.entities.people);
+      if (ent) this._moreInfo(ent);
+    });
+
     // The pointer in grid cells (not rounded), for moving objects.
     const ptAt = (ev) => {
       const ctm = svg.getScreenCTM();
@@ -3570,6 +3624,8 @@ const STYLES = `
   .exit.learned { fill: rgba(76,175,80,0.08); }
   .exit-line.learned { stroke-dasharray: 0.15 0.12; stroke-opacity: 0.7; }
   .zone .zone-fill { fill: var(--zc); fill-opacity: 0.12; transition: fill-opacity .3s; }
+  .map-wrap:not(.editing):not(.heat) .zone .zone-fill { cursor: pointer; }
+  .map-wrap:not(.editing):not(.heat) .zone:hover .zone-fill { fill-opacity: 0.24; }
   .zone .zone-line { stroke: var(--zc); stroke-width: 0.06; stroke-opacity: 0.6; fill: none; stroke-linecap: round; }
   .zone.occupied .zone-fill { fill-opacity: 0.3; }
   .zone.occupied .zone-line { stroke-opacity: 1; stroke-width: 0.09; }
