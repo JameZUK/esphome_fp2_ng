@@ -95,6 +95,9 @@ zones can have any names. The map actions are named after the node name,
   responding, the **zoom** button (once there is an Excluded area: it crops
   the map to the room), the **live tracking** button, the **heat map** button
   and the **pencil** (map editor).
+- **Objects:** furniture, doors and windows added in the map editor, with
+  their icon and name ([Objects tab](#objects-tab)). **Objects** in the
+  legend hides them.
 - **Walls:** where the room meets an Excluded area, from **Auto-detect** or
   drawn, the map draws a wall. The edge of the grid isn't drawn as one. After
   **Auto-detect** finds a boundary, the card points to the zoom button.
@@ -166,11 +169,12 @@ the recorder keeps (its `keep_days`), and says where the history starts.
 1. Tap the pencil. Live tracking turns on so you can see where people are:
    zones with someone in them stay highlighted, and each zone's button says
    who is there ("Bed · 1 person").
-2. Pick a tab: **Zones**, **Excluded**, **Interference**, **Entrances** or
-   **Sensor** (see below).
-3. On **Zones**, pick the zone, its **Name** and its **Sensitivity** (Low,
-   Medium, High). The name is saved on the sensor and shown on every
-   dashboard. Clear it to go back to the YAML name; entity names don't change.
+2. Pick a tab: **Zones**, **Excluded**, **Interference**, **Entrances**,
+   **Objects** or **Sensor** (see below).
+3. On **Zones**, pick the zone, its **Name**, its **Sensitivity** (Low,
+   Medium, High) and its **Colour** (Auto, or one of ten). The name and the
+   colour are saved on the sensor and shown on every dashboard. Clear the name
+   to go back to the YAML one; entity names don't change.
 4. Draw on the map with a tool:
    - **Brush** paints cell by cell, **Box** fills the rectangle you drag, and
      **Move** drags the whole zone or layer (it stops at the grid's edge).
@@ -227,6 +231,29 @@ most 30 zones.
   the mount.
 
 ![The Excluded tab: a strip by the window boxed out, with Auto-detect](../images/card-editor-excluded.png)
+
+### Objects tab
+
+![The Objects tab: the palette, the objects on the map, and the selected desk with its resize handle](../images/card-editor-objects.png)
+
+**Objects** adds furniture, doors and windows to the map, so it is easier to
+read: bed, sofa, chair, desk, table, TV, wardrobe, door, window, fan, curtain,
+plant or other, up to 16.
+
+- **Add** one from the palette: it appears in the middle of the map.
+- **Drag** an object to move it, and the handle at its corner to resize it.
+  They move in 25 cm steps.
+- **Name**, **Rotate** (a quarter turn) and **Delete** the selected one.
+- **Shortcuts:**
+  - A bed, sofa, chair, desk or table: **Make a zone from it** adds a zone
+    covering it, named after it.
+  - A door: **Mark it as an entrance**.
+  - A fan, curtain or plant: **Mark it as interference**.
+- **Saving:** objects are saved on the sensor and shown on every dashboard.
+  They have no YAML version, so **Reset to YAML** keeps them. They stay where
+  they are in the room if the mount changes.
+
+![The live map with a bed, desk, chair, wardrobe, door, plant and TV](../images/card-objects.png)
 
 ### Sensor tab
 

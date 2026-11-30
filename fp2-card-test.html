@@ -125,6 +125,7 @@
         mount: "wall", lr: false, // as set from the card; the YAML has wall, no mirror
         yamlSettings: { presence_sensitivity: 2, fall_detection_sensitivity: 1, sleep_mount_position: 0, sleep_bed_height: 45, overhead_height: null, sleep_zone_size: { width: 160, length: 200 } },
         settings: null,
+        objects: [], colors: [0, 0, 0, 0],
       };
       fw.settings = JSON.parse(JSON.stringify(fw.yamlSettings));
       const MOUNT_NAMES = { wall: "wall", left_corner: "left_upper_corner", right_corner: "right_upper_corner", left_upper_corner: "left_upper_corner", right_upper_corner: "right_upper_corner" };
@@ -144,11 +145,12 @@
         settings_settable: true, settings: JSON.parse(JSON.stringify(fw.settings)), yaml_settings: JSON.parse(JSON.stringify(fw.yamlSettings)),
         settings_overridden: Object.fromEntries(Object.keys(fw.settings).map((k) => [k, JSON.stringify(fw.settings[k]) !== JSON.stringify(fw.yamlSettings[k])])),
         pet_filter: false,
+        objects_settable: true, objects_max: 16, objects: JSON.parse(JSON.stringify(fw.objects)),
         posture_reports: true, heatmap: true,
         edge_grid: fw.live.edge_grid, exit_grid: fw.live.exit_grid, interference_grid: fw.live.interference_grid,
         overrides: { ...fw.overrides },
         zones: fw.yamlLabels.map((yl, i) => ({
-          index: i, id: i + 1, label: fw.labels[i] || yl, yaml_label: yl, label_overridden: !!fw.labels[i], sensitivity: fw.live.zones[i].sensitivity,
+          index: i, id: i + 1, label: fw.labels[i] || yl, yaml_label: yl, label_overridden: !!fw.labels[i], color: fw.colors[i], sensitivity: fw.live.zones[i].sensitivity,
           grid: fw.live.zones[i].grid, overridden: fw.zoneOverride[i], name: zoneEntityNames[i].presence, entities: zoneEntityNames[i],
           ...(i >= 2 ? { slot: i - 1 } : {}),
         })),
@@ -179,6 +181,13 @@
           } else if (!RANGES[k] || !Number.isInteger(v) || v < RANGES[k][0] || v > RANGES[k][1]) return { success: false, error: `${k} out of range` };
         }
         for (const [k, v] of Object.entries(cfg.settings || {})) fw.settings[k] = k === "sleep_zone_size" ? { width: v.width, length: v.length } : v;
+        const TYPES = ["bed", "sofa", "chair", "desk", "table", "tv", "wardrobe", "door", "window", "fan", "curtain", "plant", "other"];
+        if ("objects" in cfg) {
+          if (!Array.isArray(cfg.objects) || cfg.objects.length > 16) return { success: false, error: "at most 16 objects" };
+          for (const o of cfg.objects) if (!TYPES.includes(o.type) || !(o.x >= 0 && o.x <= 63 && o.y >= 0 && o.y <= 79 && o.w >= 1 && o.w <= 64 && o.h >= 1 && o.h <= 80)) return { success: false, error: "bad object" };
+          fw.objects = cfg.objects.map((o) => ({ type: o.type, x: o.x, y: o.y, w: o.w, h: o.h, rot: o.rot || 0, label: (o.label || "").slice(0, 15) }));
+        }
+        for (const z of cfg.zones || []) if ("color" in z) fw.colors[z.index] = z.color;
         for (const k of ["edge_grid", "exit_grid", "interference_grid"]) if (k in cfg && !hexOk(cfg[k])) return { success: false, error: "grids must be 56-character hex strings" };
         for (const z of cfg.zones || []) {
           if (!(z.index >= 0 && z.index < fw.yamlLabels.length)) return { success: false, error: "zone index out of range" };

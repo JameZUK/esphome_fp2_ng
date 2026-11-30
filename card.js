@@ -30,6 +30,18 @@ const MAX_ZONES = 30; // the radar's limit
 // column 0 for each (GRID_COL_OFFSETS in the component).
 const MOUNTS = [["wall", "Wall", "mdi:wall"], ["left_corner", "Left corner", "mdi:arrow-top-left"], ["right_corner", "Right corner", "mdi:arrow-top-right"]];
 const MOUNT_OFFSETS = { wall: 1, left_corner: 0, right_corner: 2 };
+// Objects on the map: type, name, icon, default width and height in quarter
+// metres. Positions and sizes are quarter metres in the radar grid.
+const OBJECT_TYPES = [
+  ["bed", "Bed", "mdi:bed", 6, 8], ["sofa", "Sofa", "mdi:sofa", 8, 4], ["chair", "Chair", "mdi:chair-rolling", 2, 2],
+  ["desk", "Desk", "mdi:desk", 6, 3], ["table", "Table", "mdi:table-furniture", 4, 4], ["tv", "TV", "mdi:television", 5, 1],
+  ["wardrobe", "Wardrobe", "mdi:wardrobe", 4, 2], ["door", "Door", "mdi:door", 4, 1], ["window", "Window", "mdi:window-closed-variant", 6, 1],
+  ["fan", "Fan", "mdi:fan", 2, 2], ["curtain", "Curtain", "mdi:curtains", 6, 1], ["plant", "Plant", "mdi:sprout", 2, 2],
+  ["other", "Other", "mdi:shape-outline", 2, 2],
+];
+const objectType = (t) => OBJECT_TYPES.find(([k]) => k === t) || OBJECT_TYPES[OBJECT_TYPES.length - 1];
+const OBJECTS_MAX = 16;
+
 // Settings the Sensor tab can change (set_map_config "settings"): numbers
 // in cm with their ranges; the rest are picked from segments.
 const SETTING_NUMBERS = { sleep_bed_height: [1, 150], overhead_height: [150, 400], width: [50, 1000], length: [50, 1000] };
@@ -84,6 +96,7 @@ const LAYERS = {
   edge: { label: "Excluded", icon: "mdi:border-none-variant", key: "edge_grid", yaml: "edge_grid" },
   interference: { label: "Interference", icon: "mdi:signal-off", key: "interference_grid", yaml: "interference_grid" },
   exit: { label: "Entrances", icon: "mdi:door-open", key: "exit_grid", yaml: "exit_grid" },
+  objects: { label: "Objects", icon: "mdi:sofa-outline" },
   targets: { label: "People", icon: "mdi:account" },
   trails: { label: "Trails", icon: "mdi:chart-timeline-variant" },
 };
@@ -359,7 +372,7 @@ class AqaraFP2Card extends HTMLElement {
     this._config = {};
     this._mapConfig = null;
     this._mapError = null;
-    this._layers = { zones: true, edge: true, interference: true, exit: true, targets: true, trails: true };
+    this._layers = { zones: true, edge: true, interference: true, exit: true, objects: true, targets: true, trails: true };
     this._trails = new Map();
     this._targetEls = new Map();
     this._edit = null;
@@ -671,6 +684,30 @@ class AqaraFP2Card extends HTMLElement {
     return typeof o === "number" ? o : 1;
   }
 
+  _objects() {
+    if (this._edit?.objects) return this._edit.objects;
+    return Array.isArray(this._mapConfig?.objects) ? this._mapConfig.objects : [];
+  }
+
+  // An object's box in user-grid cells for the mount in use.
+  _objBox(o) {
+    return { x: o.x / 2 - this._off, y: o.y / 2, w: o.w / 2, h: o.h / 2 };
+  }
+
+  // User cells an object covers (for the shortcuts): at least half the cell
+  // each way, or all of the object's own width or depth where it is thinner
+  // than half a cell (a door, a window).
+  _objCells(o) {
+    const b = this._objBox(o), cells = emptyCells();
+    const need = (size) => Math.min(0.5, size) - 1e-6;
+    for (let y = 0; y < GRID; y++)
+      for (let x = 0; x < GRID; x++) {
+        const ox = Math.min(x + 1, b.x + b.w) - Math.max(x, b.x), oy = Math.min(y + 1, b.y + b.h) - Math.max(y, b.y);
+        if (ox > 0 && oy > 0 && ox >= need(b.w) && oy >= need(b.h)) cells[y][x] = true;
+      }
+    return cells;
+  }
+
   _layerCells(layer) {
     if (this._edit) return this._edit.layers[layer];
     return hexToCells(this._mapConfig?.[LAYERS[layer].key], this._off);
@@ -696,7 +733,8 @@ class AqaraFP2Card extends HTMLElement {
         index: z.index ?? i,
         id: z.id,
         label: (ez?.adding && (ez.label.trim() || "New zone")) || (ez && ez.label.trim()) || z.label || (z.name || "").replace(/ (Presence|Occupancy)$/i, "") || `Zone ${i + 1}`,
-        color: ZONE_COLORS[i % ZONE_COLORS.length],
+        color: ZONE_COLORS[((ez ? ez.color : z.color) || 0) ? (ez ? ez.color : z.color) - 1 : i % ZONE_COLORS.length],
+        colorIndex: (ez ? ez.color : z.color) || 0,
         slot: z.slot || 0,
         unused,
         cells: zcells,
@@ -923,7 +961,7 @@ class AqaraFP2Card extends HTMLElement {
     const heat = this._view === "heat" && !editing;
     const sig = JSON.stringify([
       this._mapConfig, this._layers, this._config.display_mode, this._zoom, this._config.show_grid, this._config.show_zone_labels,
-      editing && [this._edit.rev, this._edit.layer, this._edit.zone],
+      editing && [this._edit.rev, this._edit.layer, this._edit.zone, this._edit.objSel],
       zones.map((z) => [z.occupied, z.people, z.label]),
       heat && [this._heat.key, this._heat.version, this._heat.filter, this._dark(), this._heat.loading, this._heat.zone],
     ]);
@@ -992,6 +1030,25 @@ class AqaraFP2Card extends HTMLElement {
       if (!heat) parts.push(sv("path", { class: `exit${extra}`, d: cellsPath(c) }));
       parts.push(sv("path", { class: `exit-line${extra}`, d: outlinePath(c) }));
     }
+    const objects = this._objects();
+    const objTags = [];
+    if ((this._layers.objects || active === "objects") && objects.length) {
+      const g = sv("g", { class: `objects${dim("objects")}${heat ? " heat-outline" : ""}` });
+      objects.forEach((o, i) => {
+        const b = this._objBox(o);
+        const sel = editing && active === "objects" && this._edit.objSel === i;
+        g.append(sv("rect", { class: `obj${sel ? " selected" : ""}`, x: b.x, y: b.y, width: b.w, height: b.h, rx: 0.08 }));
+        if (sel) g.append(sv("rect", { class: "obj-handle", x: b.x + b.w - 0.22, y: b.y + b.h - 0.22, width: 0.32, height: 0.32, rx: 0.06 }));
+        // Icon and name in the top-left corner, clipped to the object's width,
+        // so they stay clear of the zone tags (at the zones' centres).
+        const [px, py] = this._toPct(b.x + 0.06, b.y + 0.05);
+        const wPct = (Math.max(b.w - 0.12, 0.4) / this._vb.w) * 100;
+        objTags.push(h("div", { class: `obj-tag${dim("objects")}${sel ? " selected" : ""}`, style: { left: `${px}%`, top: `${py}%`, "max-width": `${wPct}%` } },
+          h("ha-icon", { icon: objectType(o.type)[2], style: { transform: `rotate(${(o.rot || 0) * 90}deg)` } }),
+          o.label ? h("span", { text: o.label }) : null));
+      });
+      parts.push(g);
+    }
     if (this._layers.zones || active === "zones") {
       zones.forEach((z, i) => {
         if (z.unused) return;
@@ -1020,9 +1077,10 @@ class AqaraFP2Card extends HTMLElement {
     this._els.wrap.dataset.drawTool = editing ? this._edit.tool : "";
     this._els.wrap.classList.toggle("heat", heat);
     this._els.wrap.classList.toggle("loading", heat && this._heat.loading);
-    this._els.labels.replaceChildren(...(showLabels ? zones.map((z) => this._zoneLabel(z, editing && active !== "sensor" && !z.occupied && !z.people && !(active === "zones" && this._edit.zone === zones.indexOf(z)))).filter(Boolean) : []));
+    this._els.labels.replaceChildren(...objTags, ...(showLabels ? zones.map((z) => this._zoneLabel(z, editing && active !== "sensor" && !z.occupied && !z.people && !(active === "zones" && this._edit.zone === zones.indexOf(z)))).filter(Boolean) : []));
 
-    const layerKeys = heat ? ["zones", "edge", "interference", "exit", "targets"] : Object.keys(LAYERS);
+    const layerKeys = (heat ? ["zones", "edge", "interference", "exit", "objects", "targets"] : Object.keys(LAYERS))
+      .filter((k) => k !== "objects" || objects.length || active === "objects");
     this._els.legend.classList.toggle("heat", heat);
     this._els.legend.replaceChildren(
       ...(heat ? [this._heatScale()] : []),
@@ -1720,6 +1778,7 @@ class AqaraFP2Card extends HTMLElement {
       yamlLabel: z.yaml_label ?? "",
       canRename: "yaml_label" in z,
       slot: z.slot || 0,
+      color: z.color || 0,
       names: Object.values(z.entities || {}).filter(Boolean), // YAML names of its entities
       adding: false,
     }));
@@ -1734,7 +1793,8 @@ class AqaraFP2Card extends HTMLElement {
       drafts: this._draftZones,
       orig: {
         layers: Object.fromEntries(Object.entries(layers).map(([k, v]) => [k, cloneCells(v)])),
-        zones: zones.map((z) => ({ cells: cloneCells(z.cells), sensitivity: z.sensitivity, label: z.label, inUse: !z.slot || this._slotInUse(z) })),
+        zones: zones.map((z) => ({ cells: cloneCells(z.cells), sensitivity: z.sensitivity, label: z.label, color: z.color, inUse: !z.slot || this._slotInUse(z) })),
+        objects: this._mapConfig.objects_settable ? JSON.parse(JSON.stringify(this._mapConfig.objects || [])) : null,
         mount: this._mapConfig.mount_settable ? mountName(this._mapConfig.mounting_position) : null,
         lr: !!this._mapConfig.left_right_reverse,
         settings: this._mapConfig.settings_settable && this._mapConfig.settings ? JSON.parse(JSON.stringify(this._mapConfig.settings)) : null,
@@ -1753,6 +1813,8 @@ class AqaraFP2Card extends HTMLElement {
       mount: this._mapConfig.mount_settable ? mountName(this._mapConfig.mounting_position) : null,
       lr: !!this._mapConfig.left_right_reverse,
       settings: this._mapConfig.settings_settable && this._mapConfig.settings ? JSON.parse(JSON.stringify(this._mapConfig.settings)) : null,
+      objects: this._mapConfig.objects_settable ? JSON.parse(JSON.stringify(this._mapConfig.objects || [])) : null,
+      objSel: -1,
       conflict: null,
       forceSave: false,
       restore: null,
@@ -1801,8 +1863,10 @@ class AqaraFP2Card extends HTMLElement {
       lr: e.lr,
       settings: e.settings ? JSON.parse(JSON.stringify(e.settings)) : null,
       layers: Object.fromEntries(Object.entries(e.layers).map(([k, v]) => [k, cloneCells(v)])),
+      objects: e.objects ? JSON.parse(JSON.stringify(e.objects)) : null,
+      objSel: e.objSel,
       zones: e.zones.map((z) => ({
-        cells: cloneCells(z.cells), sensitivity: z.sensitivity, label: z.label, adding: !!z.adding,
+        cells: cloneCells(z.cells), sensitivity: z.sensitivity, label: z.label, color: z.color || 0, adding: !!z.adding,
         beforeAdd: z.beforeAdd ? { label: z.beforeAdd.label, cells: cloneCells(z.beforeAdd.cells) } : null,
       })),
       drafts: e.drafts.map((d) => ({ cells: cloneCells(d.cells), sensitivity: d.sensitivity, label: d.label })),
@@ -1820,11 +1884,15 @@ class AqaraFP2Card extends HTMLElement {
     }
     if ("lr" in snap) e.lr = snap.lr;
     if (snap.settings && e.settings) e.settings = JSON.parse(JSON.stringify(snap.settings));
+    if (snap.objects && e.objects) {
+      e.objects = JSON.parse(JSON.stringify(snap.objects));
+      e.objSel = snap.objSel < e.objects.length ? snap.objSel : -1;
+    }
     for (const k of Object.keys(snap.layers)) e.layers[k] = cloneCells(snap.layers[k]);
     snap.zones.forEach((sz, i) => {
       const z = e.zones[i];
       if (!z) return;
-      Object.assign(z, { cells: cloneCells(sz.cells), sensitivity: sz.sensitivity, label: sz.label, adding: sz.adding });
+      Object.assign(z, { cells: cloneCells(sz.cells), sensitivity: sz.sensitivity, label: sz.label, color: sz.color || 0, adding: sz.adding });
       if (sz.beforeAdd) z.beforeAdd = { label: sz.beforeAdd.label, cells: cloneCells(sz.beforeAdd.cells) };
       else delete z.beforeAdd;
     });
@@ -1923,7 +1991,7 @@ class AqaraFP2Card extends HTMLElement {
 
   _mapSig(map) {
     return JSON.stringify([
-      map?.mounting_position ?? null, !!map?.left_right_reverse, map?.settings ?? null,
+      map?.mounting_position ?? null, !!map?.left_right_reverse, map?.settings ?? null, map?.objects ?? null,
       ...["edge_grid", "interference_grid", "exit_grid"].map((k) => map?.[k] ?? null),
       ...(map?.zones || []).map((z) => [z.grid ?? null, z.label ?? "", z.sensitivity ?? 2]),
     ]);
@@ -1997,6 +2065,55 @@ class AqaraFP2Card extends HTMLElement {
       window.removeEventListener("beforeunload", this._winHandlers.beforeunload);
       this._winHandlers = null;
     }
+  }
+
+  // The Objects tab: add from the palette, pick one to rename, rotate,
+  // delete, or turn into a zone, entrance or interference.
+  _objectRows(e, btn) {
+    const out = [];
+    const full = e.objects.length >= OBJECTS_MAX;
+    out.push(h("div", { class: "obj-palette", role: "group", "aria-label": "Add an object" },
+      ...OBJECT_TYPES.map(([k, l, ic]) => h("button", { class: "seg", dataset: { addObject: k }, disabled: full, title: full ? `At most ${OBJECTS_MAX} objects` : `Add a ${l.toLowerCase()}` }, icon(ic), l))));
+    if (e.objects.length)
+      out.push(h("div", { class: "zone-picker" },
+        ...e.objects.map((o, i) => h("button", { class: `zone-pick${e.objSel === i ? " active" : ""}`, dataset: { obj: String(i) } },
+          icon(objectType(o.type)[2]), h("span", { text: o.label || objectType(o.type)[1] })))));
+    out.push(h("div", { class: "hint small", text: `${e.objects.length} of ${OBJECTS_MAX} objects.` }));
+    const o = e.objects[e.objSel];
+    if (!o) return out;
+    const input = h("input", { type: "text", maxlength: 15, placeholder: objectType(o.type)[1], "aria-label": "Object name", spellcheck: "false" });
+    input.value = o.label || "";
+    let recorded = false;
+    input.addEventListener("focus", () => (recorded = false));
+    input.addEventListener("input", () => {
+      if (!recorded) {
+        this._record();
+        recorded = true;
+      }
+      o.label = input.value;
+      this._stashSoon();
+      this._refreshSaveButton();
+    });
+    // In place: a rebuild here would lose the click that took the focus.
+    input.addEventListener("change", () => {
+      e.rev++;
+      this._renderStatic();
+      const chip = this._els.editor.querySelector(`.zone-pick[data-obj="${e.objSel}"] span`);
+      if (chip) chip.textContent = o.label || objectType(o.type)[1];
+    });
+    out.push(h("div", { class: "row zone-name-row" }, h("span", { class: "row-label", text: "Name" }), input));
+    const shortcut = {
+      bed: ["obj-zone", "mdi:vector-square-plus", "Make a zone from it"], sofa: ["obj-zone", "mdi:vector-square-plus", "Make a zone from it"],
+      chair: ["obj-zone", "mdi:vector-square-plus", "Make a zone from it"], desk: ["obj-zone", "mdi:vector-square-plus", "Make a zone from it"],
+      table: ["obj-zone", "mdi:vector-square-plus", "Make a zone from it"], door: ["obj-exit", "mdi:door-open", "Mark it as an entrance"],
+      fan: ["obj-interference", "mdi:signal-off", "Mark it as interference"], curtain: ["obj-interference", "mdi:signal-off", "Mark it as interference"],
+      plant: ["obj-interference", "mdi:signal-off", "Mark it as interference"],
+    }[o.type];
+    out.push(h("div", { class: "row" },
+      btn({ dataset: { act: "obj-rotate" } }, icon("mdi:rotate-right"), "Rotate"),
+      shortcut ? btn({ dataset: { act: shortcut[0] } }, icon(shortcut[1]), shortcut[2]) : null,
+      btn({ dataset: { act: "obj-delete" } }, icon("mdi:delete-outline"), "Delete")));
+    return out;
   }
 
   // The Sensor tab's settings. Segments go through the normal click path;
@@ -2076,10 +2193,11 @@ class AqaraFP2Card extends HTMLElement {
     // Another mount on the sensor means other columns: the grids can't be compared.
     if (now.mounting_position !== base.mounting_position && !names.length) return { names: ["the mount"], map: now };
     for (const k of ch.settings || []) if (!sameSetting(now.settings?.[k], base.settings?.[k])) names.push(k.replace(/_/g, " "));
+    if (ch.objects && !sameSetting(now.objects, base.objects)) names.push("the objects");
     for (const k of ch.layers) if ((now[LAYERS[k].key] ?? null) !== (base[LAYERS[k].key] ?? null)) names.push(LAYERS[k].label);
     for (const i of ch.zones) {
       const a = now.zones[i], b = base.zones[i];
-      if (a.grid !== b.grid || (a.label || "") !== (b.label || "") || (a.sensitivity || 2) !== (b.sensitivity || 2))
+      if (a.grid !== b.grid || (a.label || "") !== (b.label || "") || (a.sensitivity || 2) !== (b.sensitivity || 2) || (a.color || 0) !== (b.color || 0))
         names.push(b.label || e.zones[i].label.trim() || `Zone ${i + 1}`);
     }
     return names.length ? { names, map: now } : null;
@@ -2091,10 +2209,11 @@ class AqaraFP2Card extends HTMLElement {
     const zones = e.zones
       .map((z, i) => i)
       .filter((i) => !sameCells(e.zones[i].cells, e.orig.zones[i].cells) || e.zones[i].sensitivity !== e.orig.zones[i].sensitivity ||
-        e.zones[i].label.trim() !== e.orig.zones[i].label);
+        e.zones[i].label.trim() !== e.orig.zones[i].label || (e.zones[i].color || 0) !== (e.orig.zones[i].color || 0));
     const mount = e.mount !== e.orig.mount || e.lr !== e.orig.lr;
     const settings = e.settings ? Object.keys(e.settings).filter((k) => !sameSetting(e.settings[k], e.orig.settings[k])) : [];
-    return { layers, zones, mount, settings, count: layers.length + zones.length + (mount ? 1 : 0) + settings.length };
+    const objects = !!e.objects && !sameSetting(e.objects, e.orig.objects);
+    return { layers, zones, mount, settings, objects, count: layers.length + zones.length + (mount ? 1 : 0) + settings.length + (objects ? 1 : 0) };
   }
 
   // The selected zone in the editor: one of the sensor's, or a new one.
@@ -2106,7 +2225,7 @@ class AqaraFP2Card extends HTMLElement {
   // The cells being painted, or null on the Zones tab with no zone yet.
   _activeCells() {
     const e = this._edit;
-    if (e.layer === "sensor") return null;
+    if (e.layer === "sensor" || e.layer === "objects") return null;
     return e.layer === "zones" ? this._editZone()?.cells || null : e.layers[e.layer];
   }
 
@@ -2125,6 +2244,7 @@ class AqaraFP2Card extends HTMLElement {
     const children = [];
 
     const tabs = [["zones", "Zones", LAYERS.zones.icon], ["edge", "Excluded", LAYERS.edge.icon], ["interference", "Interference", LAYERS.interference.icon], ["exit", "Entrances", LAYERS.exit.icon]];
+    if (e.objects) tabs.push(["objects", "Objects", LAYERS.objects.icon]);
     if (e.mount || e.settings) tabs.push(["sensor", "Sensor", "mdi:cog-outline"]);
     children.push(h("div", { class: "segs", role: "tablist" },
       ...tabs.map(([k, label, ic]) => h("button", { class: `seg${e.layer === k ? " active" : ""}`, role: "tab", "aria-selected": String(e.layer === k), dataset: { tab: k } }, icon(ic), label))));
@@ -2136,6 +2256,7 @@ class AqaraFP2Card extends HTMLElement {
       edge: "Cells the radar ignores, such as space outside the room or behind a wall. Leave empty to track everywhere. Room: drag the room's outline, and everything outside it is excluded.",
       interference: "Spots with moving objects (fans, curtains, plants) that cause false targets.",
       exit: "Doorways. People leaving through these cells are cleared faster.",
+      objects: "Furniture, doors and windows, so the map is easier to read. Drag an object to move it and its corner to resize it. They are saved on the sensor.",
       sensor: "How the sensor is mounted. Zones and areas stay where they are in the room; the map shows the part the radar covers for this mount.",
     };
     children.push(h("div", { class: "hint", text: hints[e.layer] }));
@@ -2164,13 +2285,14 @@ class AqaraFP2Card extends HTMLElement {
       if (outside.length) children.push(h("div", { class: "warn", text: `Outside what this mount covers, so the radar ignores them: ${outside.join(", ")}.` }));
     }
     if (e.layer === "sensor" && e.settings) children.push(...this._settingsRows(e));
+    if (e.layer === "objects") children.push(...this._objectRows(e, btn));
 
     // Drawing tools, for every tab but Sensor. Shift while drawing does the opposite.
     const tools = [["brush", "Brush", "mdi:brush", "Paint cell by cell"], ["box", "Box", "mdi:selection-drag", "Drag a rectangle"],
       ["move", "Move", "mdi:cursor-move", e.layer === "zones" ? "Drag the whole zone" : "Drag the whole layer"]];
     if (e.layer === "edge") tools.push(["room", "Room", "mdi:floor-plan", "Drag the room's outline: everything outside it is excluded"]);
     else if (e.tool === "room") e.tool = "brush";
-    if (e.layer !== "sensor") children.push(h("div", { class: "row draw" },
+    if (e.layer !== "sensor" && e.layer !== "objects") children.push(h("div", { class: "row draw" },
       h("div", { class: "segs small", role: "radiogroup", "aria-label": "Drawing tool" },
         ...tools.map(([k, l, ic, t]) => h("button", { class: `seg${e.tool === k ? " active" : ""}`, role: "radio", "aria-checked": String(e.tool === k), title: t, dataset: { tool: k } }, icon(ic), l))),
       e.tool === "move" || e.tool === "room" ? null : h("div", { class: "segs small", role: "radiogroup", "aria-label": "Paint or erase" },
@@ -2228,6 +2350,13 @@ class AqaraFP2Card extends HTMLElement {
           h("div", { class: "segs small" }, ...[[1, "Low"], [2, "Medium"], [3, "High"]].map(([v, l]) =>
             h("button", { class: `seg${sens === v ? " active" : ""}`, dataset: { sens: String(v) } }, l)))));
       }
+      if (ez && !isDraft && e.objects) {
+        const cur = ez.color || 0;
+        children.push(h("div", { class: "row" }, h("span", { class: "row-label", text: "Colour" }),
+          h("div", { class: "swatches", role: "radiogroup", "aria-label": "Zone colour" },
+            h("button", { class: `swatch-pick auto${cur === 0 ? " active" : ""}`, role: "radio", "aria-checked": String(cur === 0), title: "Automatic", dataset: { color: "0" } }, "Auto"),
+            ...ZONE_COLORS.map((c, k) => h("button", { class: `swatch-pick${cur === k + 1 ? " active" : ""}`, role: "radio", "aria-checked": String(cur === k + 1), "aria-label": `Colour ${k + 1}`, style: { "--sc": c }, dataset: { color: String(k + 1) } })))));
+      }
       if (ez && ez.adding) {
         children.push(h("div", { class: "note" },
           h("div", {}, h("b", { text: "New zone. " }), "Name it and paint its area, then press ", h("b", { text: "Save" }),
@@ -2252,7 +2381,7 @@ class AqaraFP2Card extends HTMLElement {
       interference: ["calibrate_interference", "Leave the room empty while it runs."],
     }[e.layer];
     const calibEnt = calib && this._resolve().roles[calib[0]];
-    if (e.layer !== "sensor") children.push(h("div", { class: "row tools" },
+    if (e.layer !== "sensor" && e.layer !== "objects") children.push(h("div", { class: "row tools" },
       btn({ dataset: { act: "clear" } }, icon("mdi:eraser"), "Clear"),
       btn({ dataset: { act: "yaml" }, title: "Show this grid as YAML" }, icon("mdi:code-braces"), "YAML"),
       calib && this._state(calibEnt) ? btn({ dataset: { act: "calibrate" }, title: calib[1] }, icon("mdi:auto-fix"), "Auto-detect") : null));
@@ -2324,6 +2453,25 @@ class AqaraFP2Card extends HTMLElement {
         this._record();
         this._setMount(b.dataset.mount);
       }
+    } else if (b.dataset.addObject) {
+      if (e.objects && e.objects.length < OBJECTS_MAX) {
+        this._record();
+        const [type, , , w, hh] = objectType(b.dataset.addObject);
+        // In the middle of what is shown, in the radar's quarter metres.
+        const off = this._off;
+        const x = Math.max(0, Math.round((GRID / 2 + off) * 2 - w / 2)), y = Math.max(0, Math.round(GRID - hh / 2));
+        e.objects.push({ type, x, y, w, h: hh, rot: 0, label: "" });
+        e.objSel = e.objects.length - 1;
+      }
+    } else if (b.dataset.obj !== undefined) {
+      e.objSel = Number(b.dataset.obj);
+    } else if (b.dataset.color !== undefined) {
+      const ez = this._editZone();
+      const v = Number(b.dataset.color);
+      if (ez && (ez.color || 0) !== v) {
+        this._record();
+        ez.color = v;
+      }
     } else if (b.dataset.setting) {
       const v = Number(b.dataset.value);
       if (e.settings && e.settings[b.dataset.setting] !== v) {
@@ -2355,6 +2503,53 @@ class AqaraFP2Card extends HTMLElement {
         case "redo":
           this._undo(b.dataset.act === "redo");
           return;
+        case "obj-rotate": {
+          const o = e.objects?.[e.objSel];
+          if (!o) break;
+          this._record();
+          // A quarter turn about its centre: width and height swap.
+          const nx = o.x + Math.round((o.w - o.h) / 2), ny = o.y + Math.round((o.h - o.w) / 2);
+          Object.assign(o, { x: Math.max(0, nx), y: Math.max(0, ny), w: o.h, h: o.w, rot: ((o.rot || 0) + 1) % 4 });
+          break;
+        }
+        case "obj-delete":
+          if (!e.objects?.[e.objSel]) break;
+          this._record();
+          e.objects.splice(e.objSel, 1);
+          e.objSel = -1;
+          break;
+        case "obj-exit":
+        case "obj-interference": {
+          const o = e.objects?.[e.objSel];
+          if (!o) break;
+          this._record();
+          const k = b.dataset.act === "obj-exit" ? "exit" : "interference";
+          const add = this._objCells(o);
+          e.layers[k].forEach((row, y) => row.forEach((v, x) => (row[x] = v || add[y][x])));
+          e.layer = k;
+          this._layers[k] = true;
+          this._toast(`${countCells(add)} cells marked as ${k === "exit" ? "an entrance" : "interference"}`);
+          break;
+        }
+        case "obj-zone": {
+          const o = e.objects?.[e.objSel];
+          if (!o) break;
+          this._record();
+          const cells = this._objCells(o);
+          const label = o.label || objectType(o.type)[1];
+          const free = e.zones.findIndex((z) => z.slot && !this._slotInUse(z));
+          if (free >= 0) {
+            const ez = e.zones[free];
+            ez.beforeAdd = { label: ez.label, cells: cloneCells(ez.cells) };
+            Object.assign(ez, { adding: true, label, cells });
+            e.zone = free;
+          } else {
+            e.drafts.push({ cells, sensitivity: 2, label });
+            e.zone = e.zones.length + e.drafts.length - 1;
+          }
+          e.layer = "zones";
+          break;
+        }
         case "discard-yes":
           this._cancelEdit();
           return;
@@ -2513,9 +2708,64 @@ class AqaraFP2Card extends HTMLElement {
       copyCellsInto(cells, next);
       changed();
     };
+    // The pointer in grid cells (not rounded), for moving objects.
+    const ptAt = (ev) => {
+      const ctm = svg.getScreenCTM();
+      if (!ctm) return null;
+      const p = new DOMPoint(ev.clientX, ev.clientY).matrixTransform(ctm.inverse());
+      return [p.x, p.y];
+    };
+    const objStep = (ev) => {
+      const pt = this._paint, e = this._edit;
+      const p = ptAt(ev);
+      if (!pt || !p || !e) return;
+      // Quarter metres: two per cell.
+      const dx = Math.round((p[0] - pt.start[0]) * 2), dy = Math.round((p[1] - pt.start[1]) * 2);
+      const o = e.objects[pt.idx], b = pt.orig, minX = this._off * 2, maxX = (this._off + GRID) * 2, maxY = GRID * 2;
+      const next = pt.tool === "obj-resize"
+        ? { w: Math.max(1, Math.min(maxX - b.x, b.w + dx)), h: Math.max(1, Math.min(maxY - b.y, b.h + dy)) }
+        : { x: Math.max(minX, Math.min(maxX - b.w, b.x + dx)), y: Math.max(0, Math.min(maxY - b.h, b.y + dy)) };
+      if (Object.keys(next).every((k) => o[k] === next[k])) return;
+      Object.assign(o, next);
+      changed();
+    };
     svg.addEventListener("pointerdown", (ev) => {
       const e = this._edit;
       if (!e || e.saving) return;
+      if (e.layer === "objects" && e.objects) {
+        const p = ptAt(ev);
+        if (!p) return;
+        ev.preventDefault();
+        const sel = e.objects[e.objSel];
+        const box = sel && this._objBox(sel);
+        let idx = -1, tool = "obj-move";
+        if (box && Math.abs(p[0] - (box.x + box.w)) < 0.35 && Math.abs(p[1] - (box.y + box.h)) < 0.35) {
+          idx = e.objSel;
+          tool = "obj-resize";
+        } else {
+          for (let i = e.objects.length - 1; i >= 0; i--) {
+            const bb = this._objBox(e.objects[i]);
+            if (p[0] >= bb.x && p[0] <= bb.x + bb.w && p[1] >= bb.y && p[1] <= bb.y + bb.h) {
+              idx = i;
+              break;
+            }
+          }
+        }
+        if (idx < 0) {
+          if (e.objSel !== -1) {
+            e.objSel = -1;
+            changed();
+          }
+          return;
+        }
+        const redo = e.redo.slice();
+        this._record();
+        e.objSel = idx;
+        this._paint = { tool, idx, start: p, orig: { ...e.objects[idx] }, redo, base: null };
+        if (svg.setPointerCapture) svg.setPointerCapture(ev.pointerId);
+        changed();
+        return;
+      }
       const c = cellAt(ev);
       const cells = this._activeCells();
       if (!c || !cells) return;
@@ -2528,12 +2778,25 @@ class AqaraFP2Card extends HTMLElement {
       step(ev);
     });
     svg.addEventListener("pointermove", (ev) => {
-      if (this._paint) step(ev);
+      if (!this._paint) return;
+      if (this._paint.tool === "obj-move" || this._paint.tool === "obj-resize") objStep(ev);
+      else step(ev);
     });
     const end = () => {
       const pt = this._paint, e = this._edit;
       this._paint = null;
       if (!pt || !e) return;
+      if (pt.tool === "obj-move" || pt.tool === "obj-resize") {
+        const o = e.objects[pt.idx];
+        if (o && ["x", "y", "w", "h"].some((k) => o[k] !== pt.orig[k])) {
+          this._stashSoon();
+          return;
+        }
+        e.undo.pop();
+        e.redo.splice(0, e.redo.length, ...pt.redo);
+        this._renderEditor();
+        return;
+      }
       const cells = this._activeCells();
       if (cells && !sameCells(pt.base, cells)) {
         this._stashSoon();
@@ -2615,6 +2878,7 @@ class AqaraFP2Card extends HTMLElement {
         if (e.lr !== e.orig.lr) payload.left_right_reverse = e.lr;
       }
       if (ch.settings.length) payload.settings = Object.fromEntries(ch.settings.map((k) => [k, e.settings[k]]));
+      if (ch.objects) payload.objects = e.objects;
       for (const k of ch.layers) payload[LAYERS[k].key] = cellsToHex(e.layers[k], off, this._mapConfig[LAYERS[k].key]);
       // Only what changed, so a rename doesn't resend the radar's zone map.
       if (ch.zones.length)
@@ -2624,6 +2888,7 @@ class AqaraFP2Card extends HTMLElement {
           if (!sameCells(ez.cells, oz.cells)) out.grid = cellsToHex(ez.cells, off, this._mapConfig.zones[i].grid);
           if (ez.sensitivity !== oz.sensitivity) out.sensitivity = ez.sensitivity;
           if (ez.label.trim() !== oz.label) out.label = ez.label.trim();
+          if ((ez.color || 0) !== (oz.color || 0)) out.color = ez.color || 0;
           return out;
         });
       const unfinished = e.zones.find((z) => z.adding && (!z.label.trim() || !countCells(z.cells)));
@@ -2720,7 +2985,7 @@ const STYLES = `
   .tick { font-size: 0.4px; fill: var(--fp2-text2); }
   .hatch-bg { fill: rgba(0,0,0,0.12); } .hatch-line { stroke: rgba(127,127,127,0.45); stroke-width: 0.06; }
   .edge { fill: url(#hatch); }
-  .walls { fill: none; stroke: var(--fp2-text, var(--primary-text-color)); stroke-width: 0.09; stroke-linecap: square; opacity: 0.75; }
+  .walls { fill: none; stroke: var(--fp2-text, var(--primary-text-color)); stroke-width: 0.07; stroke-linecap: square; opacity: 0.55; }
   .icon-btn.zoom[hidden] { display: none; }
   .interference { fill: rgba(239,83,80,0.18); }
   .interference-x { stroke: rgba(239,83,80,0.65); stroke-width: 0.05; stroke-linecap: round; }
@@ -2771,6 +3036,7 @@ const STYLES = `
   .legend-item.l-edge .swatch { background: repeating-linear-gradient(45deg, rgba(127,127,127,.55) 0 2px, rgba(0,0,0,.12) 2px 4px); }
   .legend-item.l-interference .swatch { background: rgba(239,83,80,0.55); }
   .legend-item.l-exit .swatch { background: rgba(76,175,80,0.6); }
+  .legend-item.l-objects .swatch { background: rgba(150,150,160,0.25); border: 1px solid rgba(170,170,180,0.85); }
   .legend-item.l-targets .swatch { background: ${TARGET_COLORS[0]}; border-radius: 50%; }
   .legend-item.l-trails .swatch { background: linear-gradient(90deg, transparent, ${TARGET_COLORS[0]}); height: 3px; }
   .panel:empty { display: none; }
@@ -2808,6 +3074,23 @@ const STYLES = `
   .zone-pick.add small { color: inherit; opacity: 0.75; }
   .row.draw { column-gap: 14px; row-gap: 6px; }
   .subhead { font-weight: 500; font-size: 0.9rem; margin-top: 4px; }
+  .obj { fill: rgba(150,150,160,0.16); stroke: rgba(170,170,180,0.75); stroke-width: 0.04; }
+  .heat-outline .obj { fill: none; }
+  .obj.selected { stroke: var(--primary-color); stroke-width: 0.07; }
+  .obj-handle { fill: var(--primary-color); stroke: var(--card-background-color, #fff); stroke-width: 0.04; }
+  .obj-tag { position: absolute; display: flex; align-items: center; gap: 2px; overflow: hidden;
+    color: var(--fp2-text2, var(--secondary-text-color)); font-size: clamp(9px, 2.4cqw, 11px); line-height: 1.1; pointer-events: none; white-space: nowrap; }
+  .obj-tag span { overflow: hidden; text-overflow: ellipsis; }
+  .obj-tag ha-icon { flex: none; --mdc-icon-size: clamp(12px, 3.6cqw, 18px); }
+  .obj-tag.selected { color: var(--primary-color); }
+  .obj-palette { display: flex; flex-wrap: wrap; gap: 4px; }
+  .zone-pick ha-icon { --mdc-icon-size: 18px; }
+  .obj-palette .seg { padding: 4px 8px; font-size: 0.85rem; }
+  .swatches { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .swatch-pick { width: 24px; height: 24px; border-radius: 50%; border: 2px solid transparent; background: var(--sc); cursor: pointer; padding: 0; }
+  .swatch-pick.auto { width: auto; height: 24px; border-radius: 12px; padding: 0 8px; background: none; border: 1px solid var(--divider-color); color: var(--primary-text-color); font: inherit; font-size: 0.8rem; }
+  .swatch-pick.active { border-color: var(--primary-text-color); box-shadow: 0 0 0 2px var(--card-background-color) inset; }
+  .swatch-pick.auto.active { border-color: var(--primary-color); color: var(--primary-color); }
   input.num { width: 5.5em; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--divider-color); background: var(--card-background-color); color: var(--primary-text-color); font: inherit; }
   .btn.icon { padding: 6px 8px; }
   .note.warn-note { border-color: var(--warning-color, #ffa000); }

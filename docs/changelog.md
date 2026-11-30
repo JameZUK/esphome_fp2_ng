@@ -32,6 +32,14 @@ Compared with upstream it:
 
 **Added**
 
+- **Objects on the card's map** ([dashboard.md](dashboard.md#objects-tab)):
+  - Furniture, doors and windows (13 types, up to 16), saved on the sensor.
+  - In the editor's Objects tab: add, drag, resize, rotate, name and
+    delete.
+  - Shortcuts: turn a bed, sofa, chair, desk or table into a zone covering
+    it, a door into an entrance, a fan, curtain or plant into interference.
+- **Zone colours:** pick a zone's colour on the Zones tab. It is saved on
+  the sensor, so every dashboard shows it.
 - **The room in the card:**
   - **Walls:** drawn where the room meets the Excluded area, whether
     Auto-detect found it or it was drawn.
