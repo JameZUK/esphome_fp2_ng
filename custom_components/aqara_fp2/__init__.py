@@ -235,7 +235,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await coordinator.async_config_entry_first_refresh()
         entry.runtime_data = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    entry.async_on_unload(entry.add_update_listener(_async_reload))
+    entry.async_on_unload(entry.add_update_listener(_reload_on_new_options(entry)))
     return True
 
 
@@ -248,10 +248,23 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Deleting a heat-map entry deletes its history files."""
+    """Deleting a heat-map entry deletes its history files; deleting an
+    account deletes its repair about devices it no longer has."""
     if entry_kind(entry) == KIND_HEATMAP:
         await heatmap.async_remove_entry(hass, entry)
+    else:
+        ir.async_delete_issue(hass, DOMAIN, f"devices_gone_{entry.entry_id}")
 
 
-async def _async_reload(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    await hass.config_entries.async_reload(entry.entry_id)
+def _reload_on_new_options(entry: ConfigEntry):
+    """An update listener that reloads only when the options change. Home
+    Assistant also calls it for data changes, such as the refreshed Aqara token
+    the running coordinator saves; reloading then would restart the entry in the
+    middle of that coordinator's update."""
+    options = dict(entry.options)
+
+    async def listener(hass: HomeAssistant, updated: ConfigEntry) -> None:
+        if dict(updated.options) != options:
+            await hass.config_entries.async_reload(updated.entry_id)
+
+    return listener

@@ -311,3 +311,44 @@ async def test_options_while_not_loaded(hass: HomeAssistant, aioclient_mock, tmp
     assert entry.state is ConfigEntryState.SETUP_RETRY
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] == "abort" and result["reason"] == "not_loaded"
+
+
+async def test_token_refresh_does_not_reload(hass: HomeAssistant, aioclient_mock, radar_image: bytes, tmp_path: Path) -> None:
+    """A refreshed token is saved in the entry's data by the running
+    coordinator; that mustn't restart the entry in the middle of its update."""
+    from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMockResponse
+
+    replies = iter([firmware_reply(radar_image), {"code": 108, "message": "expired"}, firmware_reply(radar_image)])
+
+    async def firmware(method, url, data):
+        return AiohttpClientMockResponse(method, url, json=next(replies))
+
+    aioclient_mock.get(HOST + FIRMWARE_PATH, side_effect=firmware)
+    aioclient_mock.post(HOST + LOGIN_PATH, json={"code": 0, "result": {"userId": 7, "token": "new"}})
+    aioclient_mock.get(CDN, content=radar_image)
+    entry = make_entry()
+    await setup(hass, entry, tmp_path)
+    coordinator = entry.runtime_data
+    with patch.object(hass.config_entries, "async_reload") as reload:
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+    assert entry.data[CONF_TOKEN] == "new"
+    reload.assert_not_called()
+    assert entry.runtime_data is coordinator and coordinator.last_update_success
+
+
+async def test_removing_account_clears_its_repair(hass: HomeAssistant, aioclient_mock, radar_image: bytes, tmp_path: Path) -> None:
+    from homeassistant.helpers import issue_registry as ir
+    from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMockResponse
+
+    async def firmware(method, url, data):
+        return AiohttpClientMockResponse(method, url, json=GONE)
+
+    aioclient_mock.get(HOST + FIRMWARE_PATH, side_effect=firmware)
+    entry = make_entry()
+    await setup(hass, entry, tmp_path)
+    issue_id = f"devices_gone_{entry.entry_id}"
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id)
+    assert await hass.config_entries.async_remove(entry.entry_id)
+    await hass.async_block_till_done()
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None
