@@ -753,6 +753,13 @@ void AqaraFP2Accel::task_loop_() {
       }
     }
 
+    // Yield between I2C devices to let the bus settle on single-core ESP32.
+    // Outside streaming this also keeps the read period of earlier releases
+    // (update_interval + 5 ms).
+    if (!streaming) {
+      vTaskDelay(pdMS_TO_TICKS(5));
+    }
+
     // Read the OPT3001 about once a second whatever the accelerometer
     // cadence, pausing while any onboard LED is lit or settling.
     if (opt3001_initialized_) {
@@ -760,8 +767,9 @@ void AqaraFP2Accel::task_loop_() {
       uint32_t now = millis();
       if (!lux_paused && (now - last_opt3001_read_ms_) >= 1000) {
         last_opt3001_read_ms_ = now;
-        // Yield between I2C devices to let the bus settle on single-core ESP32
-        vTaskDelay(pdMS_TO_TICKS(5));
+        if (streaming) {
+          vTaskDelay(pdMS_TO_TICKS(5));  // the yield above only runs when not streaming
+        }
         float lux = 0.0f;
         // Re-check after the I2C read so a sample contaminated mid-read is
         // discarded instead of published.
