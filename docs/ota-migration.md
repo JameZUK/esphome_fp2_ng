@@ -255,6 +255,10 @@ from the stock firmware, and differs.
    `mounting_position` and draw zones in the card
    ([configuration.md](configuration.md), [dashboard.md](dashboard.md)).
 4. **Optional**: update the radar firmware ([radar-ota.md](radar-ota.md)).
+   A unit that was never added to the Aqara app can still get Aqara's latest
+   radar image, through the Aqara FP2 integration, as long as at least one
+   FP2 is on your Aqara account
+   ([Firmware from your Aqara account](radar-ota.md#firmware-from-your-aqara-account)).
 
 ## How it works
 

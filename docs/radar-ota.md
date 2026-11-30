@@ -5,9 +5,10 @@ and how that works: to update the radar to a newer Aqara build with the
 [update entity](#update-entity), or to repair damaged firmware. You don't need
 it to switch operating modes.
 
-It has run end to end once, on one unit: on 2026-11-29 the update entity took
-the radar from build 86 to 100 in about 90 seconds ([Tested](#tested)). Treat
-it as young: one success is not a track record.
+It has run end to end on four units, with no failures: on 2026-11-29 the
+update entity took one radar from build 86 to 100 in about 90 seconds
+([Tested](#tested)), and by 2026-11-30 three more from 99 to 100. Treat it as
+young: four successes are not a track record.
 
 > **Warning.** Radar OTA overwrites the radar's live firmware in place. If the
 > transfer is interrupted, the radar's bootloader falls back to a factory
@@ -156,6 +157,21 @@ The **Aqara FP2** integration's **Aqara account** entry
    size, MD5 and [image check](#configuration) all pass.
 4. It saves the file and a manifest in `<config>/aqara_fp2/`. Home
    Assistant serves them on your LAN at `/aqara_fp2/firmware/`.
+
+> **You need at least one FP2 on your Aqara account.** Aqara's cloud offers
+> firmware only for devices on the account, so without one the integration
+> has nothing to ask about, and it won't set up ("There are no Aqara FP2
+> sensors on this account"). One is enough: an FP2 still on the account
+> counts even if it now runs ESPHome.
+>
+> The image it fetches is offered to **every** FP2 whose update entity points
+> at the manifest, not only the ones on the account. That includes units
+> migrated over the air ([ota-migration.md](ota-migration.md)) that were
+> never added to the Aqara app: on 2026-11-30 one such unit took Aqara's
+> build 100 this way.
+>
+> With no FP2 on your account, the update entity's default manifest offers
+> build 99, the stock image in this repository.
 
 Point the update entity at that manifest. The **Latest FP2 radar firmware**
 sensor shows the exact URL in its `manifest_url` attribute:
