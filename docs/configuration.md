@@ -81,6 +81,7 @@ The full block is in [install.md](install.md#5-write-a-first-config).
 | `disable_extended_reports` | bool | `false` | Send the report-enables 0x0157/0x0158/0x0162/0x0163 as FALSE whatever entities exist. See [Report enables](#report-enables) |
 | `debug_mode` | bool | `false` | Verbose protocol logging. See [Debugging](#debugging) |
 | `telnet_port` | port | unset (off) | Raw TCP bridge to the radar UART. See [Debugging](#debugging) |
+| `radar_stream_port` | port | `0` (off) | Read-only, unthrottled NDJSON TCP stream of decoded radar frames and events. See [Debugging](#debugging) |
 | `radar_firmware_url` | URL | — | Radar OTA repair: where to download `radar_firmware.bin`. See [radar-ota.md](radar-ota.md) |
 | `fall_overtime_period` | time | — | Deprecated. No effect; a warning is logged |
 
@@ -430,6 +431,17 @@ Leave both off on a working device.
 |--------|--------|
 | `debug_mode: true` | Logs each frame sent and received, ACKs, the grids sent, the command queue and the radar's own debug strings (0x0201) |
 | `telnet_port: <port>` | Starts a raw TCP bridge to the radar UART |
+| `radar_stream_port: <port>` | Starts a read-only NDJSON TCP stream of live decoded targets and radar events (`0` = off) |
+
+`radar_stream_port` is strictly read-only (any inbound bytes are discarded)
+and never hijacks the UART or pauses the watchdog. Up to two clients can
+connect at once (for example `nc <sensor-ip> <port>`). When no client is
+connected, formatting and socket sends are skipped. Slow clients are dropped
+rather than blocking the main loop. Like `telnet_port`, it has no
+authentication, so leave it off (`0`) unless needed on a trusted LAN. Each
+line is one JSON object with `"t"` (`millis()`), `"type"` (`targets`,
+`presence`, `motion`, `zone_presence`, `zone_motion`, `people`, `posture`,
+`vitals`, `temp`, or `debug`) and the decoded fields.
 
 The telnet bridge has **no authentication** and listens on every interface,
 including the fallback hotspot: anyone who can reach it can inject radar

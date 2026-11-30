@@ -557,6 +557,7 @@ public:
     btn->set_parent(this);
   }
   void set_telnet_port(uint16_t port) { telnet_port_ = port; }
+  void set_radar_stream_port(uint16_t port) { radar_stream_port_ = port; }
 
   void trigger_edge_calibration();
   void trigger_interference_calibration();
@@ -884,6 +885,22 @@ protected:
   void telnet_flush_rx_burst_();
   bool telnet_is_raw_mode_() const { return telnet_raw_mode_; }
   void telnet_close_client_();
+
+  // Read-only unthrottled NDJSON radar telemetry TCP server (polled in loop(),
+  // zero-cost when 0 clients connected, never blocks loop() or pauses watchdog).
+  static constexpr size_t RADAR_STREAM_MAX_CLIENTS = 2;
+  uint16_t radar_stream_port_{0};
+  int radar_stream_listen_fd_{-1};
+  int radar_stream_fds_[RADAR_STREAM_MAX_CLIENTS]{-1, -1};
+  uint32_t radar_stream_netif_ready_ms_{0};
+  uint32_t radar_stream_last_bind_ms_{0};
+  uint32_t radar_stream_last_poll_ms_{0};
+  void radar_stream_poll_();
+  bool radar_stream_has_clients_() const;
+  void radar_stream_broadcast_(const char *data, size_t len);
+  void radar_stream_close_client_(size_t idx);
+  void radar_stream_emit_targets_(const std::vector<uint8_t> &payload);
+  void radar_stream_emit_debug_(const std::string &msg);
   bool location_reporting_active_{false};
   uint32_t target_tracking_interval_ms_{500};
   uint32_t last_target_publish_millis_{0};
