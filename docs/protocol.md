@@ -545,19 +545,31 @@ for it. The component doesn't send it.
   straight after the reverse reads (about 1.9–2.0 s from NRESET release), and
   about 100 ms after frame 8, where an init burst ends. Everything else was
   answered within 30 ms. What the radar does in those pauses is unknown.
+  After a mode change (a soft restart, so the boot heartbeat comes at about
+  0.2 s):
+  - FW2 pauses the same way: after its reverse reads (1.3 s) and after the
+    init burst at its second heartbeat (2.5 s; heartbeats every 10 frames of
+    100 ms).
+  - FW3 sends no reverse reads and showed no pause until init (2.4 s). The
+    first WRITE of the burst was lost there, and three READs right after its
+    retry went unanswered (about 300 ms).
+  - All three images pause around the init burst at their first per-frame
+    heartbeat. After a WRITE FW2 once missed two READs as well.
 - **Parser recovery** (CONFIRMED by sending cut-off frames on purpose): the
   radar's parser takes the payload length from a frame's header and finishes
   the frame with whatever bytes follow, then hunts for the next 0x55. So a
   frame it got only part of also costs the frames after it, until the owed
   bytes are used up: a header owing 38 bytes cost the next four 12-byte READs.
-  Zero bytes after the cut-off frame finish it harmlessly.
+  Zero bytes after the cut-off frame finish it harmlessly. FW1, FW2 and FW3
+  behave the same.
 - **What that did to WRITEs:** a WRITE sent into a pause can arrive in part,
   and its retry 500 ms later then went to finishing it. That is the "radar
   ignored every frame for a second" seen in 3 of 5 resets on 2026-11-30: the
   first send and the first retry lost, the second retry ACKed. The component
   now sends 64 zero bytes before every retry (longer than the rest of any
-  frame it sends), so the first retry gets through. Tested: a cut-off frame
-  owing 38 bytes followed by a real WRITE cost one retry.
+  frame it sends), so the first retry gets through. Tested in FW1, FW2 and
+  FW3: a cut-off frame owing 38 bytes followed by a real WRITE cost one retry
+  each time, and so did the lost WRITE in FW3's init burst.
 - **Persistence:** each config handler compares the new value with the stored
   one and saves only on a change, 30 frames later. The whole 3000-byte block
   goes to QSPI 0x31000 (`0x21310`); grids have their own save flags. Re-sending
