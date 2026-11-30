@@ -6,9 +6,9 @@ firmware, the bootstrap. You adopt the bootstrap in the ESPHome Device
 Builder, which installs the full esphome_fp2_ng config. The factory partition
 (`fctry`: calibration and HomeKit identity) is never touched.
 
-> **⚠ Lightly tested.** The method has been proven on one unit, and the tool
-> has been tested in pieces (see [Test status](#test-status)). The tool as a
-> whole has not yet migrated a unit by itself. Expect rough edges. Use it only
+> **⚠ Lightly tested.** The tool has migrated one unit end to end, and the
+> method was proven on another with its prototype (see
+> [Test status](#test-status)). Expect rough edges. Use it only
 > if you could recover a unit over serial
 > ([Going back to stock](#going-back-to-stock)), and read the whole page first.
 
@@ -51,9 +51,9 @@ only way back to stock.
 | ESPHome on the stock bootloader, ESPHome OTA, radar update 99 → 100 afterwards | CONFIRMED on that unit |
 | Key sources: stock app image, stock flash backup, Aqara's CDN | CONFIRMED (real files) |
 | Wi-Fi layer: adapter detection, fresh scans, hotspot, firewalld ports, servers bound to the hotspot, cleanup (also after Ctrl-C and kill) | CONFIRMED on one machine (Fedora 44, NetworkManager, Realtek RTL8814AU USB dongle) |
-| The packaged tool migrating a unit end to end | OPEN (not yet run on a unit) |
-| The bootstrap on a unit, and its Wi-Fi step through the captive portal | OPEN |
-| Adoption in the ESPHome Device Builder | OPEN |
+| The packaged tool migrating a unit end to end | CONFIRMED on a second unit (radar build 99, ESP32 rev 1.1), 2026-11-30: `fp2-migrate` 2.3.0 from the release, Fedora 44 with the RTL8814AU dongle, 3 min 10 s from the first scan to "Done" (both pairings, backup, bootstrap install) |
+| The bootstrap on a unit, and its Wi-Fi step through the captive portal | CONFIRMED from a phone (`--no-wifi`), 2026-11-30. The tool's own Wi-Fi step (without `--no-wifi`) is OPEN |
+| Adoption in the ESPHome Device Builder | Not discovered with the unit on another VLAN than the Device Builder (mDNS). The hand-written config ([After the migration](#after-the-migration), step 2) CONFIRMED, and Home Assistant's ESPHome integration then took the API key from the Device Builder. Adopt itself is OPEN |
 | `--aqara-login` | OPEN (not run against a live account) |
 | ufw, other distributions, other adapters, other stock versions | OPEN |
 
@@ -235,8 +235,10 @@ certificates. Keep it private; never post it.
 
 ## After the migration
 
-The FP2 is on your Wi-Fi as `fp2-migrated-xxxxxx` (the last six hex digits of
-its MAC), running the bootstrap.
+The FP2 is on your Wi-Fi as `fp2-migrated-xxxxxx`, running the bootstrap. The
+six hex digits are the end of the ESP32's own MAC, which your router's DHCP
+leases show. It isn't the MAC the tool prints when pairing: that one comes
+from the stock firmware, and differs.
 
 1. **Adopt it.** In the ESPHome Device Builder it shows as discovered. Choose
    **Adopt**. The Device Builder writes a config that pulls in
@@ -361,6 +363,11 @@ flash before boot, and reboot into stock.
 - **`fp2-migrate-setup` stays after the Wi-Fi step.** The Wi-Fi name or
   password was wrong, or the network is out of range. Join that hotspot from a
   phone and enter them there.
+- **Ambient Light stays unknown and an LED glows faintly** after the
+  migration (with 2.3.0). The stock firmware dims its LEDs with PWM, which
+  survives the software restarts of the migration, and the light sensor
+  pauses while an LED is lit. Unplug the FP2 and plug it back in once. Later
+  releases switch such an LED off at boot.
 - **Home Assistant can't resolve the new name** just after the migration. Its
   DNS cache can keep a "not found" answer from a lookup made before the DHCP
   lease was registered. Use the address for the first install, or restart
