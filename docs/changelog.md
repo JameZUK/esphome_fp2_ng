@@ -52,6 +52,12 @@ Compared with upstream it:
   - The Zones tab now shows even with no zones yet, and its hint says each
     zone is one area.
 
+**Changed**
+
+- **Each radar frame's CRC is checked in place**, without copying the frame
+  into a new buffer: one heap allocation and copy less per frame, 10–20 times
+  a second while targets are tracked.
+
 **Fixed**
 
 - **The card finds a renamed device's map actions.** ESPHome names them after
@@ -66,6 +72,22 @@ Compared with upstream it:
     is open, it asks again within a minute.
   - The card on its own, without the integration, still guesses;
     `service_prefix` remains the fix there.
+- **Heat-map history counted a summary twice after a reconnect.** The
+  current summary comes back when the FP2's ESPHome connection drops and
+  returns, the ESPHome entry reloads, or Home Assistant restarts. It came
+  with a new timestamp, so it was counted again, and so were such repeats in
+  the recorder during the first backfill. Summaries are now matched by their
+  content, which is kept with the history so a restart doesn't count the
+  current one again.
+- **A first backfill over more than two years of recorder history** could
+  save some months empty: they were evicted from memory before being saved.
+- **An Aqara token refresh reloaded the account entry** in the middle of its
+  update, which could start a second download of the radar image. Only
+  changed options reload it now.
+- **`scripts/fp2_debug.py`:** `--duration` no longer hangs on a frame that
+  never finishes arriving, `--bridge` survives a local client resetting its
+  connection, and an unknown or unreachable host is an error message instead
+  of a traceback.
 - **An Aqara account with a device it no longer has keeps working.** A
   device the account no longer has, such as an FP2 moved to ESPHome, answers
   Aqara error 706. That stopped the firmware check for every device, and the

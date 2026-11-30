@@ -266,12 +266,15 @@ is sent as 0x0151. `name` defaults to the presence entity's name without
 ### Zones added from the card
 
 ESPHome creates a device's entities when the firmware is built, so a zone
-added in the card needs one built in advance. `zone_slots` (default 4) adds
-that many spare zones after the YAML zones.
+added in the card needs one built in advance. `zone_slots` adds that many
+spare zones after the YAML zones: 4 by default, or fewer when the YAML zones
+leave less room under 30.
 
 - **Each slot is a zone with no area.** Its presence, motion and people-count
   entities, plus posture when posture reports are on, start **disabled** in
-  Home Assistant, so unused slots show nowhere.
+  Home Assistant, so unused slots show nowhere. The radar isn't sent an
+  unused slot at all: it stays deleted in the radar's zone list (0x0202)
+  until it gets an area, and is deleted again when it loses it.
 - **Add zone** in the card's map editor takes a free slot: name it, paint it
   and press **Save** ([dashboard.md](dashboard.md#map-editor)).
   - The sensor stores the area and the name; they survive reboots.
@@ -289,6 +292,8 @@ that many spare zones after the YAML zones.
   any rename.
 - **Saved by slot number.** A slot's saved area and name follow the slot,
   not its position, so adding a YAML zone later doesn't move them.
+- **Reset to YAML** in the editor empties the slots too; the card disables
+  their entities and puts every zone entity's name back.
 - **Limits.** YAML zones plus slots can be at most 30. Without the Aqara FP2
   integration the sensor still stores the zone, but you enable and name its
   entities in Home Assistant yourself. `zone_slots: 0` turns the feature off;

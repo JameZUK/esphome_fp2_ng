@@ -231,7 +231,8 @@ def run_print(client: DebugClient, args) -> int:
         ready, _, _ = select.select([client], [], [], left)
         if not ready:
             break
-        msgs = client.read_messages()
+        # The rest of a frame may never come: wait no longer than --duration.
+        msgs = client.read_messages(None if end is None else max(0.0, end - time.monotonic()))
         if msgs is None:
             print("# the device closed the connection", file=sys.stderr)
             return 1
@@ -271,7 +272,10 @@ def run_bridge(client: DebugClient, listen: str) -> int:
                         local.close()
                         local = None
         if local and local in ready:
-            data = local.recv(4096)
+            try:
+                data = local.recv(4096)
+            except OSError:  # the local client reset its connection
+                data = b""
             if not data:
                 local.close()
                 local = None
@@ -281,7 +285,11 @@ def run_bridge(client: DebugClient, listen: str) -> int:
             for line in lines:
                 text = line.decode(errors="replace").strip()
                 if text:
-                    client.send_line(text)
+                    try:
+                        client.send_line(text)
+                    except OSError as err:
+                        print(f"# the connection to the device failed: {err}", file=sys.stderr)
+                        return 1
 
 
 def main(argv=None) -> int:
@@ -321,6 +329,9 @@ def main(argv=None) -> int:
         # Output piped into something that stopped reading (| head): exit quietly.
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         return 0
+    except OSError as err:  # unknown host, no route, connection reset
+        print(f"error: can't reach {args.host}:{args.port} ({err})", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
