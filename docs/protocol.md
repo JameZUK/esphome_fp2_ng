@@ -179,8 +179,8 @@ presence comes from 0x0167, 0x0171 and 0x0159 (CONFIRMED).
 | 0x0105 | MONITOR_MODE | UINT8 | E→R | Detection direction: 0 default, 1 left/right | Stock range 0–1. The component sends 0. |
 | 0x0106 | CLOSING_SETTING | UINT8 | E→R | Proximity: 0 far, 1 medium, 2 close | Stock range 0–2. Sets the 0x0103 6/7 distance. The component sends 1. |
 | 0x0111 | PRESENCE_DETECT_SENSITIVITY | UINT8 | E→R | Global sensitivity | Stock range 0–3; the component sends 1–3. In mode 3 with 0x0163 = 1, any value other than 3 gets status 1 (`0x22770`) and the sensitivity stays 3. |
-| 0x0122 | LEFT_RIGHT_REVERSE | UINT8 | E→R | Mirror X: 0 off, 1 always, 2 only when 0x0143 is SIDE_REV (4) or DOWN_TILT_REV (7) | CONFIRMED (FW1 `0x279e8`, FW3 `0x2dd50`). Stock range 0–2 (`0x400e2e50`). FW1 stores it at cfg+0x510 (`0x24d74`). The component sends 1 for `left_right_reverse: true`. |
-| 0x0170 | WALL_CORNER_POS | UINT8 | E→R | Mount: 1 wall, 2 left corner, 3 right corner | Stock range 0–3. Sets the valid area ([Coordinates](#coordinates)). |
+| 0x0122 | LEFT_RIGHT_REVERSE | UINT8 | E→R | Mirror X: 0 off, 1 always, 2 only when 0x0143 is SIDE_REV (4) or DOWN_TILT_REV (7) | CONFIRMED (FW1 `0x279e8`, FW3 `0x2dd50`). Stock range 0–2 (`0x400e2e50`). FW1 stores it at cfg+0x510 (`0x24d74`). The component sends 1 for `left_right_reverse: true`. Applies at runtime: written while running (2026-11-30, FW1, wall mount), the radar started a new track and the person's position flipped left to right on the card. |
+| 0x0170 | WALL_CORNER_POS | UINT8 | E→R | Mount: 1 wall, 2 left corner, 3 right corner | Stock range 0–3. Sets the valid area ([Coordinates](#coordinates)). A stock cloud setting (`cloud_wall_corner_mount_position`), so the stock firmware changes it at runtime. The component sends it at runtime too (2026-11-30); that the radar applies it then is not yet confirmed. |
 
 ### Grids and zones
 
