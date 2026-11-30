@@ -41,6 +41,24 @@ const OBJECT_TYPES = [
 ];
 const objectType = (t) => OBJECT_TYPES.find(([k]) => k === t) || OBJECT_TYPES[OBJECT_TYPES.length - 1];
 const OBJECTS_MAX = 16;
+// What a type's shortcut does: [act, icon, label].
+const OBJECT_SHORTCUTS = {
+  bed: ["obj-zone", "mdi:vector-square-plus", "Make a zone from it"], sofa: ["obj-zone", "mdi:vector-square-plus", "Make a zone from it"],
+  chair: ["obj-zone", "mdi:vector-square-plus", "Make a zone from it"], desk: ["obj-zone", "mdi:vector-square-plus", "Make a zone from it"],
+  table: ["obj-zone", "mdi:vector-square-plus", "Make a zone from it"], door: ["obj-exit", "mdi:door-open", "Mark it as an entrance"],
+  fan: ["obj-interference", "mdi:signal-off", "Mark it as interference"], curtain: ["obj-interference", "mdi:signal-off", "Mark it as interference"],
+  plant: ["obj-interference", "mdi:signal-off", "Mark it as interference"],
+};
+// The guided setup: one step per part of the editor, in order.
+const GUIDE = [
+  { key: "name", title: "Name", text: "What is this sensor called? The name is Home Assistant's, shown on every dashboard." },
+  { key: "mount", tab: "sensor", title: "Mounting", text: "How is the sensor mounted? Pick the mount, and mirror it if people move the wrong way across the map." },
+  { key: "room", tab: "edge", tool: "room", title: "Room", text: "Drag the room's outline with Room, or press Auto-detect and walk along the walls for about a minute." },
+  { key: "exit", tab: "exit", tool: "box", title: "Entrances", text: "Box the doorways people come in and out through." },
+  { key: "objects", tab: "objects", title: "Furniture", text: "Add the bed, sofa, desk and so on from the row above the map, so the map is easy to read (optional)." },
+  { key: "zones", tab: "zones", title: "Zones", text: "Add a zone for each area that needs its own presence, or pick a piece of furniture and use Make a zone from it." },
+  { key: "done", title: "Done", text: "Press Save and finish to store it all on the sensor." },
+];
 
 // Settings the Sensor tab can change (set_map_config "settings"): numbers
 // in cm with their ranges; the rest are picked from segments.
@@ -119,6 +137,7 @@ const ROLES = {
   heatmap: ["sensor", ["occupancy_heatmap"]],
   radar_update: ["update", ["radar_firmware"]],
   calibrate_edge: ["button", ["calibrate_room_boundaries"]],
+  delete_false_targets: ["button", ["delete_false_targets"]],
   calibrate_interference: ["button", ["calibrate_interference"]],
   clear_edge: ["button", ["clear_room_boundaries"]],
   clear_interference: ["button", ["clear_interference"]],
@@ -898,6 +917,18 @@ class AqaraFP2Card extends HTMLElement {
       hidden: true,
       onclick: () => this._setZoom(!this._zoomed()),
     }, icon("mdi:fit-to-page-outline"));
+    els.ghost = h("button", {
+      class: "icon-btn ghost",
+      "aria-label": "Clear ghost targets",
+      title: "Clear ghost targets: the sensor's Delete False Targets",
+      hidden: true,
+      onclick: () => {
+        const id = this._resolve().roles.delete_false_targets;
+        if (!id) return;
+        this._hass.callService("button", "press", { entity_id: id });
+        this._toast("Clearing ghost targets on the sensor");
+      },
+    }, icon("mdi:ghost-off-outline"));
     els.edit = h("button", {
       class: "icon-btn edit",
       "aria-label": "Edit map",
@@ -914,13 +945,16 @@ class AqaraFP2Card extends HTMLElement {
     els.wrap = h("div", { class: "map-wrap" }, els.svg, els.overlay);
     els.legend = h("div", { class: "legend" });
     els.editor = h("div", { class: "editor", hidden: true });
+    // Above the map while editing: the guide, the tabs and the drawing tools,
+    // so the controls used while drawing are next to the map.
+    els.editbar = h("div", { class: "editor editbar", hidden: true });
     els.panel = h("div", { class: "panel" });
 
     root.append(
       h("style", { text: STYLES }),
       h("ha-card", {},
-        h("div", { class: "header" }, h("div", { class: "titles" }, els.title, els.subtitle), h("div", { class: "actions" }, els.zoom, els.live, els.heat, els.edit)),
-        els.chips, els.banner, els.heatBar, els.wrap, els.legend, els.editor, els.panel),
+        h("div", { class: "header" }, h("div", { class: "titles" }, els.title, els.subtitle), h("div", { class: "actions" }, els.zoom, els.ghost, els.live, els.heat, els.edit)),
+        els.chips, els.banner, els.heatBar, els.editbar, els.wrap, els.legend, els.editor, els.panel),
     );
     this._els = els;
 
@@ -944,6 +978,31 @@ class AqaraFP2Card extends HTMLElement {
       this._renderTargets();
     });
     els.editor.addEventListener("click", (ev) => this._onEditorClick(ev));
+    els.editbar.addEventListener("click", (ev) => this._onEditorClick(ev));
+    // The selected object's toolbar on the map.
+    els.overlay.addEventListener("click", (ev) => {
+      if (ev.target.closest(".obj-tools")) this._onEditorClick(ev);
+    });
+    els.banner.addEventListener("click", (ev) => {
+      const b = ev.target.closest("button[data-act]");
+      if (!b) return;
+      if (b.dataset.act === "dismiss-guide") {
+        this._guideDismissed = true;
+        this._panelSig = null;
+        this._renderPanels();
+      } else if (b.dataset.act === "start-guide") {
+        this._startEdit();
+        if (this._edit) this._guideTo(0);
+      }
+    });
+    // One file picker for Import, kept across editor rebuilds.
+    els.importFile = h("input", { type: "file", accept: "application/json,.json", hidden: true });
+    root.append(els.importFile);
+    els.importFile.addEventListener("change", () => {
+      const f = els.importFile.files?.[0];
+      els.importFile.value = "";
+      if (f) f.text().then((t) => this._importMap(t), (err) => this._toast(`Couldn't read the file: ${err?.message || err}`));
+    });
     els.heatBar.addEventListener("click", (ev) => {
       const b = ev.target.closest("button[data-filter]");
       if (!b) return;
@@ -1120,6 +1179,16 @@ class AqaraFP2Card extends HTMLElement {
         if (o.label)
           objTags.push(h("div", { class: `obj-tag${dim("objects")}${sel ? " selected" : ""}`, style: { left: `${px}%`, top: `${py}%`, "max-width": `${wPct}%` } },
             h("span", { text: o.label })));
+        if (sel) {
+          // Above the object, or below it when it is at the top of the map.
+          const above = b.y > 1.2;
+          const [tx, ty] = this._toPct(b.x + b.w / 2, above ? b.y : b.y + b.h);
+          const sc = OBJECT_SHORTCUTS[o.type];
+          objTags.push(h("div", { class: `obj-tools${above ? " above" : " below"}`, style: { left: `${Math.min(88, Math.max(12, tx))}%`, top: `${ty}%` } },
+            h("button", { class: "icon-btn", dataset: { act: "obj-rotate" }, title: "Rotate a quarter turn (R)", "aria-label": "Rotate" }, icon("mdi:rotate-right")),
+            sc ? h("button", { class: "icon-btn", dataset: { act: sc[0] }, title: sc[2], "aria-label": sc[2] }, icon(sc[1])) : null,
+            h("button", { class: "icon-btn", dataset: { act: "obj-delete" }, title: "Delete (Delete key)", "aria-label": "Delete" }, icon("mdi:delete-outline"))));
+        }
       });
       parts.push(g);
     }
@@ -1141,6 +1210,21 @@ class AqaraFP2Card extends HTMLElement {
       sv("rect", { x: -0.7, y: -0.34, width: 1.4, height: 0.68, rx: 0.34 }),
       sv("text", { y: 0.14, "text-anchor": "middle", text: "FP2" })));
     if (editing) parts.push(sv("rect", { class: "hit", x: 0, y: 0, width: GRID, height: GRID }));
+    if (editing && active !== "objects" && active !== "sensor" && this._edit.cursor) {
+      const [cx, cy] = this._edit.cursor;
+      if (this._edit.kbdStart) {
+        const [sx0, sy0] = this._edit.kbdStart;
+        parts.push(sv("rect", { class: "kbd-box", x: Math.min(sx0, cx), y: Math.min(sy0, cy), width: Math.abs(cx - sx0) + 1, height: Math.abs(cy - sy0) + 1 }));
+      }
+      parts.push(sv("rect", { class: "kbd-cursor", x: cx + 0.04, y: cy + 0.04, width: 0.92, height: 0.92, rx: 0.08 }));
+    }
+    if (editing) {
+      svg.setAttribute("tabindex", "0");
+      svg.setAttribute("aria-description", "Arrow keys move the cursor; Space paints an empty cell or erases a painted one; on Objects, arrows move the selected object and Shift+arrows resize it");
+    } else {
+      svg.removeAttribute("tabindex");
+      svg.removeAttribute("aria-description");
+    }
     this._heatHoverEl = heat ? sv("rect", { class: "heat-hover", width: 0.5, height: 0.5, rx: 0.06, visibility: "hidden" }) : null;
     if (this._heatHoverEl) parts.push(this._heatHoverEl);
     svg.replaceChildren(...parts);
@@ -1314,6 +1398,7 @@ class AqaraFP2Card extends HTMLElement {
     this._els.live.setAttribute("aria-pressed", String(live));
     this._els.edit.classList.toggle("on", !!this._edit);
     this._els.edit.hidden = !this._mapConfig;
+    this._els.ghost.hidden = !this._state(r.roles.delete_false_targets) || !!this._edit || this._view === "heat";
     // Zoom: once there is a boundary (Excluded cells) to zoom to.
     const hasRoom = !!this._mapConfig && countCells(hexToCells(this._mapConfig.edge_grid, this._off)) > 0;
     this._els.zoom.hidden = !hasRoom || !!this._edit;
@@ -1367,6 +1452,12 @@ class AqaraFP2Card extends HTMLElement {
         banner.push(h("div", {}, "No occupancy heat map entity found. Add ", h("code", { text: "occupancy_heatmap" }), " to the device YAML (see docs/dashboard.md in the esphome_fp2_ng repo)."));
       else if (this._heat.error) banner.push(h("div", { text: `Couldn't load the history: ${this._heat.error}` }));
     } else if (report && !live && !this._config.auto_tracking) banner.push(h("div", {}, "Live tracking is off. Tap ", icon("mdi:crosshairs-gps"), " to see people on the map."));
+    // A sensor with nothing set up yet: offer the guided setup.
+    if (!this._edit && !this._view.startsWith("heat") && this._mapConfig && this._hasService("set_map_config") && !this._guideDismissed &&
+      !countCells(hexToCells(this._mapConfig.edge_grid, this._off)) && !(this._mapConfig.objects || []).length && !zones.some((z) => !z.unused && countCells(z.cells)))
+      banner.push(h("div", { class: "guide-offer" }, "New sensor? ",
+        h("button", { class: "btn small", dataset: { act: "start-guide" } }, icon("mdi:map-marker-path"), "Set it up"),
+        h("button", { class: "btn subtle small", dataset: { act: "dismiss-guide" } }, "Not now")));
     this._els.banner.hidden = !banner.length;
     this._els.banner.replaceChildren(...banner);
 
@@ -1880,7 +1971,6 @@ class AqaraFP2Card extends HTMLElement {
       confirmDiscard: false,
       yaml: null,
       tool: "brush", // brush | box | move
-      erase: false,
       undo: [],
       redo: [],
       baseMap: this._mapConfig, // the map this edit started from, for the check on Save
@@ -2141,18 +2231,134 @@ class AqaraFP2Card extends HTMLElement {
     }
   }
 
+  // ---------- guided setup ----------
+
+  _guideTo(step) {
+    const e = this._edit;
+    if (!e) return;
+    const g = GUIDE[step];
+    e.guide = { step, name: e.guide?.name };
+    if (g.tab && (g.tab !== "sensor" || e.mount || e.settings) && (g.tab !== "objects" || e.objects)) e.layer = g.tab;
+    if (g.tool) e.tool = g.tool;
+    e.rev++;
+    this._renderStatic();
+    this._renderEditor();
+  }
+
+  // The guide's bar at the top of the editor.
+  _guideBar(e, btn) {
+    const g = GUIDE[e.guide.step], last = e.guide.step === GUIDE.length - 1;
+    const r = this._resolve();
+    const kids = [h("div", {}, h("b", { text: `Setup, step ${e.guide.step + 1} of ${GUIDE.length}: ${g.title}. ` }), g.text)];
+    if (g.key === "name") {
+      const input = h("input", { type: "text", maxlength: 60, "aria-label": "Sensor name", placeholder: r.device?.name || "Aqara FP2" });
+      input.value = e.guide.name ?? (r.device?.name_by_user || r.device?.name || "");
+      input.addEventListener("input", () => (e.guide.name = input.value));
+      kids.push(h("div", { class: "row zone-name-row" }, h("span", { class: "row-label", text: "Name" }), input));
+    }
+    kids.push(h("div", { class: "row" },
+      e.guide.step ? btn({ dataset: { act: "guide-back" } }, icon("mdi:chevron-left"), "Back") : null,
+      last ? h("button", { class: "btn primary", dataset: { act: "guide-finish" } }, icon("mdi:check"), this._changes().count ? "Save and finish" : "Finish")
+        : h("button", { class: "btn primary", dataset: { act: "guide-next" } }, "Next", icon("mdi:chevron-right")),
+      h("span", { class: "spacer" }),
+      btn({ class: "btn subtle", dataset: { act: "guide-exit" } }, "Leave the setup")));
+    return h("div", { class: "note guide" }, ...kids);
+  }
+
+  // The name step renames the device in Home Assistant (needs an admin).
+  async _guideApplyName(e) {
+    const r = this._resolve();
+    const name = (e.guide?.name ?? "").trim();
+    if (!r.deviceId || !this._hass.callWS || !name || name === (r.device?.name_by_user || r.device?.name)) return;
+    try {
+      await this._hass.callWS({ type: "config/device_registry/update", device_id: r.deviceId, name_by_user: name });
+      this._toast(`Renamed to ${name}`);
+    } catch (err) {
+      this._toast(`Couldn't rename it: ${err?.message || err}`);
+    }
+  }
+
+  // ---------- export / import ----------
+
+  // The map saved on the sensor, as a file: grids in the radar's own
+  // columns, so another sensor can take it whatever its mount.
+  _exportMap() {
+    const m = this._mapConfig;
+    if (!m) return;
+    const r = this._resolve();
+    const data = {
+      format: "aqara-fp2-map", version: 1, exported: new Date().toISOString(), sensor: r.device?.name_by_user || r.device?.name || "",
+      mounting_position: m.mounting_position, left_right_reverse: !!m.left_right_reverse, settings: m.settings || null,
+      edge_grid: m.edge_grid, exit_grid: m.exit_grid, interference_grid: m.interference_grid,
+      zones: (m.zones || []).map((z, i) => ({ index: z.index ?? i, label: z.label_overridden ? z.label : "", sensitivity: z.sensitivity, color: z.color || 0, grid: z.grid, slot: z.slot || 0 })),
+      objects: m.objects || [],
+    };
+    const slug = (data.sensor || "fp2").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+    const a = h("a", { href: url, download: `fp2-map-${slug || "sensor"}.json` });
+    this.shadowRoot.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
+
+  // A file from Export, into the editor as changes; Save stores them.
+  _importMap(text) {
+    const e = this._edit;
+    if (!e) return;
+    let d;
+    try {
+      d = JSON.parse(text);
+    } catch (_) {
+      this._toast("That file isn't a map: not JSON");
+      return;
+    }
+    if (d?.format !== "aqara-fp2-map") {
+      this._toast("That file isn't an Aqara FP2 map export");
+      return;
+    }
+    this._record();
+    if (e.mount && d.mounting_position) this._setMount(mountName(d.mounting_position));
+    if (e.mount && typeof d.left_right_reverse === "boolean") e.lr = d.left_right_reverse;
+    const off = this._off;
+    for (const k of ["edge", "interference", "exit"]) if (typeof d[LAYERS[k].key] === "string") e.layers[k] = hexToCells(d[LAYERS[k].key], off);
+    let zones = 0, skipped = 0;
+    for (const z of d.zones || []) {
+      const ez = e.zones[z.index];
+      if (!ez || typeof z.grid !== "string") {
+        if (typeof z.grid === "string" && countCells(hexToCells(z.grid, off))) skipped++;
+        continue;
+      }
+      ez.cells = hexToCells(z.grid, off);
+      if ([1, 2, 3].includes(z.sensitivity)) ez.sensitivity = z.sensitivity;
+      // An empty name in the file means the zone's YAML name.
+      if (ez.canRename && typeof z.label === "string") ez.label = z.label || ez.yamlLabel || ez.label;
+      if (Number.isInteger(z.color) && z.color >= 0 && z.color <= 10) ez.color = z.color;
+      if (countCells(ez.cells)) zones++;
+    }
+    if (e.settings && d.settings) for (const k of Object.keys(e.settings)) if (k in d.settings && d.settings[k] != null) e.settings[k] = d.settings[k];
+    let objects = 0;
+    if (e.objects && Array.isArray(d.objects)) {
+      e.objects = d.objects.filter((o) => o && OBJECT_TYPES.some(([k]) => k === o.type)).slice(0, OBJECTS_MAX)
+        .map((o) => ({ type: o.type, x: o.x | 0, y: o.y | 0, w: Math.max(1, o.w | 0), h: Math.max(1, o.h | 0), rot: (o.rot | 0) % 4, label: String(o.label || "").slice(0, 15) }));
+      e.objSel = -1;
+      objects = e.objects.length;
+    }
+    e.rev++;
+    this._renderStatic();
+    this._renderEditor();
+    this._toast(`Imported ${zones} zone${zones === 1 ? "" : "s"} and ${objects} object${objects === 1 ? "" : "s"}${skipped ? ` (${skipped} zone${skipped === 1 ? "" : "s"} this sensor has no room for)` : ""}. Press Save to store it.`);
+  }
+
   // The Objects tab: add from the palette, pick one to rename, rotate,
   // delete, or turn into a zone, entrance or interference.
   _objectRows(e, btn) {
     const out = [];
-    const full = e.objects.length >= OBJECTS_MAX;
-    out.push(h("div", { class: "obj-palette", role: "group", "aria-label": "Add an object" },
-      ...OBJECT_TYPES.map(([k, l, ic]) => h("button", { class: "seg", dataset: { addObject: k }, disabled: full, title: full ? `At most ${OBJECTS_MAX} objects` : `Add a ${l.toLowerCase()}` }, icon(ic), l))));
     if (e.objects.length)
       out.push(h("div", { class: "zone-picker" },
         ...e.objects.map((o, i) => h("button", { class: `zone-pick${e.objSel === i ? " active" : ""}`, dataset: { obj: String(i) } },
           icon(objectType(o.type)[2]), h("span", { text: o.label || objectType(o.type)[1] })))));
-    out.push(h("div", { class: "hint small", text: `${e.objects.length} of ${OBJECTS_MAX} objects.` }));
+    out.push(h("div", { class: "hint small", text: `${e.objects.length} of ${OBJECTS_MAX} objects. Add one from the row above the map, then drag it into place.` }));
     const o = e.objects[e.objSel];
     if (!o) return out;
     const input = h("input", { type: "text", maxlength: 15, placeholder: objectType(o.type)[1], "aria-label": "Object name", spellcheck: "false" });
@@ -2176,13 +2382,7 @@ class AqaraFP2Card extends HTMLElement {
       if (chip) chip.textContent = o.label || objectType(o.type)[1];
     });
     out.push(h("div", { class: "row zone-name-row" }, h("span", { class: "row-label", text: "Name" }), input));
-    const shortcut = {
-      bed: ["obj-zone", "mdi:vector-square-plus", "Make a zone from it"], sofa: ["obj-zone", "mdi:vector-square-plus", "Make a zone from it"],
-      chair: ["obj-zone", "mdi:vector-square-plus", "Make a zone from it"], desk: ["obj-zone", "mdi:vector-square-plus", "Make a zone from it"],
-      table: ["obj-zone", "mdi:vector-square-plus", "Make a zone from it"], door: ["obj-exit", "mdi:door-open", "Mark it as an entrance"],
-      fan: ["obj-interference", "mdi:signal-off", "Mark it as interference"], curtain: ["obj-interference", "mdi:signal-off", "Mark it as interference"],
-      plant: ["obj-interference", "mdi:signal-off", "Mark it as interference"],
-    }[o.type];
+    const shortcut = OBJECT_SHORTCUTS[o.type];
     out.push(h("div", { class: "row" },
       btn({ dataset: { act: "obj-rotate" } }, icon("mdi:rotate-right"), "Rotate"),
       shortcut ? btn({ dataset: { act: shortcut[0] } }, icon(shortcut[1]), shortcut[2]) : null,
@@ -2308,28 +2508,32 @@ class AqaraFP2Card extends HTMLElement {
     const el = this._els.editor;
     if (!e) {
       el.hidden = true;
+      this._els.editbar.hidden = true;
       return;
     }
     el.hidden = false;
+    this._els.editbar.hidden = false;
+    const top = [];
     const zones = this._zoneModels(true);
     const canSave = this._hasService("set_map_config");
     const ch = this._changes();
     const btn = (props, ...kids) => h("button", { class: "btn", ...props }, ...kids);
     const children = [];
 
+    if (e.guide) top.push(this._guideBar(e, btn));
     const tabs = [["zones", "Zones", LAYERS.zones.icon], ["edge", "Excluded", LAYERS.edge.icon], ["interference", "Interference", LAYERS.interference.icon], ["exit", "Entrances", LAYERS.exit.icon]];
     if (e.objects) tabs.push(["objects", "Objects", LAYERS.objects.icon]);
     if (e.mount || e.settings) tabs.push(["sensor", "Sensor", "mdi:cog-outline"]);
-    children.push(h("div", { class: "segs", role: "tablist" },
+    top.push(h("div", { class: "segs", role: "tablist" },
       ...tabs.map(([k, label, ic]) => h("button", { class: `seg${e.layer === k ? " active" : ""}`, role: "tab", "aria-selected": String(e.layer === k), dataset: { tab: k } }, icon(ic), label))));
 
     const hints = {
       zones: zones.some((z) => !z.unused)
-        ? "Draw the selected zone on the map. Each zone is one area with its own entities: for another desk or area, use Add zone."
+        ? "Draw the selected zone on the map: start on a painted cell to erase. Each zone is one area with its own entities: for another desk or area, use Add zone."
         : "No zones yet. Use Add zone to draw one.",
-      edge: "Cells the radar ignores, such as space outside the room or behind a wall. Leave empty to track everywhere. Room: drag the room's outline, and everything outside it is excluded.",
-      interference: "Spots with moving objects (fans, curtains, plants) that cause false targets.",
-      exit: "Doorways. People leaving through these cells are cleared faster.",
+      edge: "Cells the radar ignores, such as space outside the room or behind a wall. Start on a painted cell to erase. Leave empty to track everywhere. Room: drag the room's outline, and everything outside it is excluded.",
+      interference: "Spots with moving objects (fans, curtains, plants) that cause false targets. Start on a painted cell to erase.",
+      exit: "Doorways. People leaving through these cells are cleared faster. Start on a painted cell to erase.",
       objects: "Furniture, doors and windows, so the map is easier to read. Drag an object to move it and its corner to resize it. They are saved on the sensor.",
       sensor: "How the sensor is mounted. Zones and areas stay where they are in the room; the map shows the part the radar covers for this mount.",
     };
@@ -2359,6 +2563,12 @@ class AqaraFP2Card extends HTMLElement {
       if (outside.length) children.push(h("div", { class: "warn", text: `Outside what this mount covers, so the radar ignores them: ${outside.join(", ")}.` }));
     }
     if (e.layer === "sensor" && e.settings) children.push(...this._settingsRows(e));
+    if (e.layer === "sensor")
+      children.push(h("div", { class: "subhead", text: "Copy the map" }),
+        h("div", { class: "row" },
+          btn({ dataset: { act: "export" }, title: "Download the map saved on the sensor as a file" }, icon("mdi:download"), "Export"),
+          btn({ dataset: { act: "import" }, title: "Load a map file into the editor; Save stores it on this sensor" }, icon("mdi:upload"), "Import")),
+        h("div", { class: "hint small", text: "Export saves the sensor's map (zones, areas, objects, mount and settings) as a file, for a backup or another sensor. Import loads one into the editor; nothing changes on the sensor until you Save." }));
     if (e.layer === "objects") children.push(...this._objectRows(e, btn));
 
     // Drawing tools, for every tab but Sensor. Shift while drawing does the opposite.
@@ -2366,15 +2576,20 @@ class AqaraFP2Card extends HTMLElement {
       ["move", "Move", "mdi:cursor-move", e.layer === "zones" ? "Drag the whole zone" : "Drag the whole layer"]];
     if (e.layer === "edge") tools.push(["room", "Room", "mdi:floor-plan", "Drag the room's outline: everything outside it is excluded"]);
     else if (e.tool === "room") e.tool = "brush";
-    if (e.layer !== "sensor" && e.layer !== "objects") children.push(h("div", { class: "row draw" },
-      h("div", { class: "segs small", role: "radiogroup", "aria-label": "Drawing tool" },
-        ...tools.map(([k, l, ic, t]) => h("button", { class: `seg${e.tool === k ? " active" : ""}`, role: "radio", "aria-checked": String(e.tool === k), title: t, dataset: { tool: k } }, icon(ic), l))),
-      e.tool === "move" || e.tool === "room" ? null : h("div", { class: "segs small", role: "radiogroup", "aria-label": "Paint or erase" },
-        ...[["paint", "Paint", "mdi:format-paint", false], ["erase", "Erase", "mdi:eraser-variant", true]].map(([k, l, ic, er]) =>
-          h("button", { class: `seg${e.erase === er ? " active" : ""}`, role: "radio", "aria-checked": String(e.erase === er), title: `${l} (hold Shift to ${er ? "paint" : "erase"})`, dataset: { paint: k } }, icon(ic), l))),
-      h("span", { class: "spacer" }),
-      btn({ class: "btn icon", dataset: { act: "undo" }, disabled: !e.undo.length || e.saving, "aria-label": "Undo", title: "Undo (Ctrl+Z)" }, icon("mdi:undo")),
-      btn({ class: "btn icon", dataset: { act: "redo" }, disabled: !e.redo.length || e.saving, "aria-label": "Redo", title: "Redo (Ctrl+Shift+Z)" }, icon("mdi:redo"))));
+    // The row above the map: the drawing tools (or, on Objects, the palette),
+    // then undo, redo and Save, so nothing needs a scroll while drawing.
+    const full = e.objects && e.objects.length >= OBJECTS_MAX;
+    const lead = e.layer === "objects"
+      ? h("div", { class: "segs small obj-palette", role: "group", "aria-label": "Add an object" },
+        ...OBJECT_TYPES.map(([k, l, ic]) => h("button", { class: "seg icon-only", dataset: { addObject: k }, disabled: full, title: full ? `At most ${OBJECTS_MAX} objects` : `Add a ${l.toLowerCase()}`, "aria-label": `Add a ${l.toLowerCase()}` }, icon(ic))))
+      : e.layer === "sensor" ? null
+      : h("div", { class: "segs small", role: "radiogroup", "aria-label": "Drawing tool" },
+        ...tools.map(([k, l, ic, t]) => h("button", { class: `seg${e.tool === k ? " active" : ""}`, role: "radio", "aria-checked": String(e.tool === k), title: t, dataset: { tool: k } }, icon(ic), l)));
+    top.push(h("div", { class: "row draw" }, lead,
+      h("div", { class: "row-end" },
+        btn({ class: "btn icon", dataset: { act: "undo" }, disabled: !e.undo.length || e.saving, "aria-label": "Undo", title: "Undo (Ctrl+Z)" }, icon("mdi:undo")),
+        btn({ class: "btn icon", dataset: { act: "redo" }, disabled: !e.redo.length || e.saving, "aria-label": "Redo", title: "Redo (Ctrl+Shift+Z)" }, icon("mdi:redo")),
+        h("button", { class: "btn primary small", dataset: { act: "save" }, disabled: !canSave || !ch.count || e.saving }, e.saving ? "Saving…" : ch.count ? `Save ${ch.count}` : "Save"))));
 
     if (e.layer === "zones") {
       const spare = e.zones.filter((z) => z.slot && !this._slotInUse(z)).length;
@@ -2485,6 +2700,7 @@ class AqaraFP2Card extends HTMLElement {
         h("button", { class: "btn danger", dataset: { act: "discard-yes" } }, "Discard"), btn({ dataset: { act: "discard-no" } }, "Keep editing"));
       children.push(h("div", { class: "row footer" }, ...footer));
       el.replaceChildren(...children);
+      this._els.editbar.replaceChildren(...top);
       return;
     }
     if (e.confirmReset) {
@@ -2492,6 +2708,7 @@ class AqaraFP2Card extends HTMLElement {
     } else {
       footer.push(h("button", { class: "btn subtle", dataset: { act: "reset" }, disabled: !canSave, title: e.mount ? "Forget the map and mount saved on the sensor and use the YAML ones" : "Forget the map saved on the sensor and use the grids from the YAML" }, "Reset to YAML"));
     }
+    if (!e.guide) footer.push(h("button", { class: "btn subtle", dataset: { act: "start-guide" }, title: "Step through the setup: name, mount, room, entrances, furniture, zones" }, "Guided setup"));
     footer.push(h("span", { class: "spacer" }));
     footer.push(btn({ dataset: { act: "cancel" } }, "Cancel"));
     const saveLabel = e.saving ? "Saving…" : ch.count ? `Save ${ch.count} change${ch.count > 1 ? "s" : ""}` : "Save";
@@ -2499,14 +2716,19 @@ class AqaraFP2Card extends HTMLElement {
     children.push(h("div", { class: "row footer" }, ...footer));
 
     el.replaceChildren(...children);
+    this._els.editbar.replaceChildren(...top);
   }
 
   _refreshSaveButton() {
-    const btn = this._els.editor.querySelector('[data-act="save"]');
-    if (!btn || !this._edit) return;
+    if (!this._edit) return;
     const ch = this._changes();
-    btn.disabled = !this._hasService("set_map_config") || !ch.count || this._edit.saving;
-    btn.textContent = ch.count ? `Save ${ch.count} change${ch.count > 1 ? "s" : ""}` : "Save";
+    const disabled = !this._hasService("set_map_config") || !ch.count || this._edit.saving;
+    for (const [root, long] of [[this._els.editor, true], [this._els.editbar, false]]) {
+      const btn = root.querySelector('[data-act="save"]');
+      if (!btn) continue;
+      btn.disabled = disabled;
+      btn.textContent = ch.count ? (long ? `Save ${ch.count} change${ch.count > 1 ? "s" : ""}` : `Save ${ch.count}`) : "Save";
+    }
   }
 
   _onEditorClick(ev) {
@@ -2560,8 +2782,6 @@ class AqaraFP2Card extends HTMLElement {
       }
     } else if (b.dataset.tool) {
       e.tool = b.dataset.tool;
-    } else if (b.dataset.paint) {
-      e.erase = b.dataset.paint === "erase";
     } else if (b.dataset.sens) {
       const ez = this._editZone();
       const v = Number(b.dataset.sens);
@@ -2576,6 +2796,33 @@ class AqaraFP2Card extends HTMLElement {
         case "undo":
         case "redo":
           this._undo(b.dataset.act === "redo");
+          return;
+        case "start-guide":
+          this._guideTo(0);
+          return;
+        case "guide-next":
+          if (GUIDE[e.guide.step].key === "name") this._guideApplyName(e);
+          this._guideTo(Math.min(GUIDE.length - 1, e.guide.step + 1));
+          return;
+        case "guide-back":
+          this._guideTo(Math.max(0, e.guide.step - 1));
+          return;
+        case "guide-exit":
+          e.guide = null;
+          break;
+        case "guide-finish":
+          e.guide = null;
+          if (this._changes().count) {
+            this._save(false);
+            return;
+          }
+          this._cancelEdit();
+          return;
+        case "export":
+          this._exportMap();
+          return;
+        case "import":
+          this._els.importFile.click();
           return;
         case "obj-rotate": {
           const o = e.objects?.[e.objSel];
@@ -2846,8 +3093,9 @@ class AqaraFP2Card extends HTMLElement {
       ev.preventDefault();
       const redo = e.redo.slice();
       this._record();
-      // Shift does the opposite of Paint/Erase.
-      this._paint = { tool: e.tool, value: e.erase === ev.shiftKey, start: c, base: cloneCells(cells), redo };
+      // The cell a stroke starts on decides, as before: on a painted cell it
+      // erases, on an empty one it paints. Shift does the opposite.
+      this._paint = { tool: e.tool, value: !cells[c[1]][c[0]] !== ev.shiftKey, start: c, base: cloneCells(cells), redo };
       if (svg.setPointerCapture) svg.setPointerCapture(ev.pointerId);
       step(ev);
     });
@@ -2883,6 +3131,77 @@ class AqaraFP2Card extends HTMLElement {
     };
     svg.addEventListener("pointerup", end);
     svg.addEventListener("pointercancel", end);
+
+    // Keyboard: arrows move a cursor cell, Space or Enter paints or erases
+    // there (Box: once at each corner), Shift+arrows paint as they go. On
+    // Objects: arrows move the selected object, Shift+arrows resize it,
+    // R rotates it, Delete removes it. Each key is one undo step.
+    // Focus changes don't re-render: a blur from clicking the object toolbar
+    // would replace its button between press and release. CSS hides the
+    // cursor while the map isn't focused.
+    svg.addEventListener("keydown", (ev) => {
+      const e = this._edit;
+      if (!e || e.saving || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+      const dirs = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+      const d = dirs[ev.key];
+      if (e.layer === "objects") {
+        const o = e.objects?.[e.objSel];
+        if (!o) return;
+        if (d) {
+          this._record();
+          const minX = this._off * 2, maxX = (this._off + GRID) * 2, maxY = GRID * 2;
+          if (ev.shiftKey) Object.assign(o, { w: Math.max(1, Math.min(maxX - o.x, o.w + d[0])), h: Math.max(1, Math.min(maxY - o.y, o.h + d[1])) });
+          else Object.assign(o, { x: Math.max(minX, Math.min(maxX - o.w, o.x + d[0])), y: Math.max(0, Math.min(maxY - o.h, o.y + d[1])) });
+        } else if (ev.key === "Delete" || ev.key === "Backspace") {
+          this._record();
+          e.objects.splice(e.objSel, 1);
+          e.objSel = -1;
+        } else if (ev.key === "r" || ev.key === "R") {
+          (this._els.editor.querySelector('[data-act="obj-rotate"]') || this._els.overlay.querySelector('[data-act="obj-rotate"]'))?.click();
+          ev.preventDefault();
+          return;
+        } else return;
+        ev.preventDefault();
+        changed();
+        return;
+      }
+      const cells = this._activeCells();
+      if (!cells) return;
+      e.cursor ||= [Math.floor(GRID / 2), Math.floor(GRID / 2)];
+      const here = () => cells[e.cursor[1]][e.cursor[0]];
+      if (d) {
+        if (e.tool === "move") {
+          this._record();
+          copyCellsInto(cells, shiftCells(cloneCells(cells), d[0], d[1]));
+        } else {
+          e.cursor = [Math.max(0, Math.min(GRID - 1, e.cursor[0] + d[0])), Math.max(0, Math.min(GRID - 1, e.cursor[1] + d[1]))];
+          if (ev.shiftKey && e.tool === "brush") {
+            this._record();
+            cells[e.cursor[1]][e.cursor[0]] = e.kbdValue ?? true;
+          }
+        }
+      } else if (ev.key === " " || ev.key === "Enter") {
+        if (e.tool === "box" || e.tool === "room") {
+          if (!e.kbdStart) {
+            e.kbdStart = e.cursor.slice();
+            e.kbdValue = !here();
+          } else {
+            this._record();
+            const next = e.tool === "room" ? rectCells(emptyCells().map((r) => r.fill(true)), e.kbdStart, e.cursor, false) : rectCells(cells, e.kbdStart, e.cursor, e.kbdValue);
+            copyCellsInto(cells, next);
+            e.kbdStart = null;
+          }
+        } else if (e.tool === "brush") {
+          this._record();
+          e.kbdValue = !here();
+          cells[e.cursor[1]][e.cursor[0]] = e.kbdValue;
+        }
+      } else if (ev.key === "Escape" && e.kbdStart) {
+        e.kbdStart = null;
+      } else return;
+      ev.preventDefault();
+      changed();
+    });
   }
 
   // What the saved edit means for each zone's Home Assistant entities: a spare
@@ -3148,6 +3467,13 @@ const STYLES = `
   .zone-pick.add small { color: inherit; opacity: 0.75; }
   .row.draw { column-gap: 14px; row-gap: 6px; }
   .subhead { font-weight: 500; font-size: 0.9rem; margin-top: 4px; }
+  .note.guide { border-color: var(--primary-color); }
+  .btn.small { padding: 4px 10px; font-size: 0.85rem; }
+  .guide-offer { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .kbd-cursor { fill: none; stroke: var(--primary-color); stroke-width: 0.08; }
+  .kbd-box { fill: color-mix(in srgb, var(--primary-color) 18%, transparent); stroke: var(--primary-color); stroke-width: 0.04; stroke-dasharray: 0.12 0.08; }
+  svg.map:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+  svg.map:not(:focus) .kbd-cursor, svg.map:not(:focus) .kbd-box { display: none; }
   .obj { --oc: color-mix(in srgb, var(--primary-text-color, #ddd) 62%, transparent);
     --of: color-mix(in srgb, var(--primary-text-color, #ddd) 7%, transparent);
     --os: color-mix(in srgb, var(--primary-text-color, #ddd) 20%, transparent); }
@@ -3172,8 +3498,16 @@ const STYLES = `
   .obj-tag ha-icon { flex: none; --mdc-icon-size: clamp(12px, 3.6cqw, 18px); }
   .obj-tag.selected { color: var(--primary-color); }
   .obj-palette { display: flex; flex-wrap: wrap; gap: 4px; }
+  .editbar { margin-bottom: 6px; }
+  .row-end { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+  .obj-tools { position: absolute; display: flex; gap: 4px; padding: 3px; border-radius: 10px; z-index: 3; pointer-events: auto;
+    background: var(--card-background-color, #222); box-shadow: 0 1px 6px rgba(0,0,0,0.35); border: 1px solid var(--divider-color); }
+  .obj-tools.above { transform: translate(-50%, calc(-100% - 6px)); }
+  .obj-tools.below { transform: translate(-50%, 6px); }
+  .obj-tools .icon-btn { width: 34px; height: 34px; }
   .zone-pick ha-icon { --mdc-icon-size: 18px; }
   .obj-palette .seg { padding: 4px 8px; font-size: 0.85rem; }
+  .obj-palette .seg.icon-only { padding: 5px 7px; }
   .swatches { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .swatch-pick { width: 24px; height: 24px; border-radius: 50%; border: 2px solid transparent; background: var(--sc); cursor: pointer; padding: 0; }
   .swatch-pick.auto { width: auto; height: 24px; border-radius: 12px; padding: 0 8px; background: none; border: 1px solid var(--divider-color); color: var(--primary-text-color); font: inherit; font-size: 0.8rem; }

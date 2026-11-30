@@ -32,6 +32,16 @@ Compared with upstream it:
 
 **Added**
 
+- **Guided setup in the card** ([dashboard.md](dashboard.md#guided-setup)):
+  seven steps for a new sensor: its name in Home Assistant, the mount, the
+  room, entrances, furniture, zones, then Save. Offered on a sensor with
+  nothing drawn, and from the editor.
+- **Export and import the map** ([dashboard.md](dashboard.md#export-and-import)):
+  the Sensor tab saves the sensor's map (zones, areas, objects, mount and
+  settings) as a file, for a backup or another sensor, and loads one into
+  the editor.
+- **Clear ghost targets:** a header button on the live map presses the
+  sensor's **Delete False Targets**.
 - **Objects on the card's map** ([dashboard.md](dashboard.md#objects-tab)):
   - Furniture, doors and windows (13 types, up to 16), saved on the sensor.
   - In the editor's Objects tab: add, drag, resize, rotate, name and
@@ -75,10 +85,17 @@ Compared with upstream it:
 - **Map editor tools** ([dashboard.md](dashboard.md#map-editor)):
   - **Brush**, **Box** (fill the rectangle you drag) and **Move** (drag the
     whole zone or layer).
-  - An explicit **Paint** / **Erase** switch: Shift does the opposite.
-    Before this, a stroke that started on a painted cell erased, which was
-    easy to do by mistake.
+  - A stroke that starts on a painted cell erases, as before; Shift does
+    the opposite.
   - **Undo** / **Redo**, also as Ctrl+Z and Ctrl+Shift+Z.
+  - The tabs, tools, undo, redo and **Save** are above the map, so they
+    don't scroll away while drawing. On the Objects tab the palette is there
+    too, and the selected object has **Rotate**, its shortcut and **Delete**
+    on the map beside it.
+  - **Keyboard:** with the map focused, arrows move a cursor and Space
+    paints or erases there (Box: at each corner); on Objects, arrows move
+    the selected object, Shift+arrows resize it, R rotates and Delete
+    removes it.
   - **Add zone** shows how many spare zones are left.
 - **The editor keeps your work:**
   - **Cancel** asks before it discards changes.

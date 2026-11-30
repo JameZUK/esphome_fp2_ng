@@ -93,8 +93,10 @@ zones can have any names. The map actions are named after the node name,
 
 - **Header:** the title, a warning line when the radar is booting or not
   responding, the **zoom** button (once there is an Excluded area: it crops
-  the map to the room), the **live tracking** button, the **heat map** button
-  and the **pencil** (map editor).
+  the map to the room), **Clear ghost targets** (it presses the sensor's
+  **Delete False Targets**, for people shown where nobody is), the **live
+  tracking** button, the **heat map** button and the **pencil** (map
+  editor).
 - **Objects:** furniture, doors and windows added in the map editor, with
   their icon and name ([Objects tab](#objects-tab)). **Objects** in the
   legend hides them.
@@ -164,13 +166,15 @@ the recorder keeps (its `keep_days`), and says where the history starts.
 
 ## Map editor
 
-![Map editor, renaming the Desk zone](../images/card-editor.png)
+![Map editor, renaming the Desk zone: the tabs, tools and Save above the map](../images/card-editor.png)
 
 1. Tap the pencil. Live tracking turns on so you can see where people are:
    zones with someone in them stay highlighted, and each zone's button says
    who is there ("Bed · 1 person").
 2. Pick a tab: **Zones**, **Excluded**, **Interference**, **Entrances**,
-   **Objects** or **Sensor** (see below).
+   **Objects** or **Sensor** (see below). The tabs, the drawing tools,
+   **Undo**, **Redo** and **Save** are above the map; what the tab sets is
+   below it.
 3. On **Zones**, pick the zone, its **Name**, its **Sensitivity** (Low,
    Medium, High) and its **Colour** (Auto, or one of ten). The name and the
    colour are saved on the sensor and shown on every dashboard. Clear the name
@@ -180,8 +184,8 @@ the recorder keeps (its `keep_days`), and says where the history starts.
      **Move** drags the whole zone or layer (it stops at the grid's edge).
    - **Room** (on **Excluded**): drag the room's outline, and everything
      outside it is excluded.
-   - **Paint** or **Erase** sets what Brush and Box do. Hold Shift to do the
-     opposite.
+   - A stroke that starts on an empty cell paints; one that starts on a
+     painted cell erases. Hold Shift to do the opposite.
    - **Undo** and **Redo** (Ctrl+Z, Ctrl+Shift+Z) step back and forward
      through the edit.
 
@@ -190,6 +194,11 @@ the recorder keeps (its `keep_days`), and says where the history starts.
 5. Press **Save** (it shows the number of changes), or **Cancel**, which asks
    before it discards changes.
 
+- **Keyboard:** click the map or Tab to it. Arrows move a cursor, and Space
+  or Enter paints an empty cell or erases a painted one. Shift+arrows carry
+  on painting (Brush). With **Box** or **Room**, press Space at one corner
+  and again at the other; Escape cancels. With **Move**, arrows move the
+  whole zone or layer. Each key is one undo step.
 - **Changed elsewhere:** if what you are saving changed on the sensor since
   you opened the editor (Auto-detect, another dashboard, a new install),
   **Save** says what changed. **Save anyway** replaces it with yours; **Use
@@ -234,16 +243,21 @@ most 30 zones.
 
 ### Objects tab
 
-![The Objects tab: the palette, the objects on the map, and the selected sofa with its resize handle](../images/card-editor-objects.png)
+![The Objects tab: the palette above the map, the objects on it, and the selected sofa with its resize handle and its Rotate, Make a zone and Delete buttons](../images/card-editor-objects.png)
 
 **Objects** adds furniture, doors and windows to the map, so it is easier to
 read: bed, sofa, chair, desk, table, TV, wardrobe, door, window, fan, curtain,
 plant or other, up to 16.
 
-- **Add** one from the palette: it appears in the middle of the map.
+- **Add** one from the palette above the map: it appears in the middle of
+  the map.
 - **Drag** an object to move it, and the handle at its corner to resize it.
   They move in 25 cm steps.
-- **Name**, **Rotate** (a quarter turn) and **Delete** the selected one.
+- **Rotate** (a quarter turn), its shortcut and **Delete** are on the map,
+  beside the selected object. Its **Name** and the same buttons are below
+  the map.
+- **Keyboard:** with the map focused, arrows move the selected object,
+  Shift+arrows resize it, R rotates it and Delete removes it.
 - **Shortcuts:**
   - A bed, sofa, chair, desk or table: **Make a zone from it** adds a zone
     covering it, named after it.
@@ -257,7 +271,7 @@ plant or other, up to 16.
 
 ### Sensor tab
 
-![The Sensor tab: Left corner picked, with the cells it doesn't cover listed, then the detection and Sleep Monitoring settings](../images/card-editor-sensor.png)
+![The Sensor tab: Left corner picked, with the cells it doesn't cover listed, the detection and Sleep Monitoring settings, and Export and Import](../images/card-editor-sensor.png)
 
 **Sensor** sets how the sensor is mounted (**Wall**, **Left corner**, **Right
 corner**) and **Mirror left and right**, for when people move the wrong way
@@ -283,6 +297,43 @@ across the map. Below them:
 - **Older firmware:** the tab needs firmware that can take these from Home
   Assistant (`mount_settable`, `settings_settable` in the map); with older
   firmware it isn't shown.
+
+### Export and import
+
+On the **Sensor** tab, under **Copy the map**:
+
+- **Export** downloads the map saved on the sensor as a file
+  (`fp2-map-<name>.json`): zones with their names, sensitivity and colours,
+  the excluded, interference and entrance areas, objects, the mount and the
+  settings. Unsaved edits aren't in it.
+- **Import** loads such a file into the editor, as one change you can undo.
+  Nothing changes on the sensor until you **Save**.
+  - Grids are kept in the radar's own columns, so they land in the same
+    place in the room whatever the new sensor's mount.
+  - A zone goes to the zone with the same number. Zones the sensor has no
+    room for are skipped, and the message says how many.
+  - The mount and settings are applied only if the sensor's firmware takes
+    them from Home Assistant.
+
+### Guided setup
+
+![Guided setup, step 1: naming the sensor](../images/card-guide.png)
+
+**Guided setup** steps through setting up a sensor, one tab at a time, with
+a bar above the map:
+
+1. **Name:** the device's name in Home Assistant (needs an admin user).
+2. **Mounting:** the Sensor tab.
+3. **Room:** the Excluded tab with the Room tool, or Auto-detect.
+4. **Entrances:** doorways, with the Box tool.
+5. **Furniture:** the Objects tab.
+6. **Zones:** draw them, or make them from the furniture.
+7. **Done:** **Save and finish**.
+
+**Back** and **Next** move between steps; **Leave the setup** keeps the edit
+open. On a sensor with nothing drawn (no excluded area, objects or zones),
+the card offers it in a banner; **Guided setup** at the bottom of the editor
+starts it any time.
 
 Saved grids replace the YAML ones until that YAML grid changes
 ([details](configuration.md#editing-grids-from-the-card)). How many zones

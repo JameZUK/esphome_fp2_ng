@@ -216,6 +216,7 @@
         "sensor.fp2_bedroom_sleep_state": "Sleep State", "binary_sensor.fp2_bedroom_sleep_presence": "Sleep Presence",
         "binary_sensor.fp2_bedroom_fall_detected": "Fall Detected",
         "button.fp2_bedroom_calibrate_room_boundaries": "Calibrate Room Boundaries", "button.fp2_bedroom_calibrate_interference": "Calibrate Interference",
+        "button.fp2_bedroom_delete_false_targets": "Delete False Targets",
         "binary_sensor.fp2_bedroom_bed_presence": "Bed Presence", "binary_sensor.fp2_bedroom_bed_motion": "Bed Motion",
         "sensor.fp2_bedroom_bed_people_count": "Bed People Count", "sensor.fp2_bedroom_bed_posture": "Bed Posture",
         "binary_sensor.fp2_bedroom_desk_presence": "Desk Presence",
@@ -264,6 +265,7 @@
       set("binary_sensor.fp2_bedroom_sleep_presence", "on");
       set("binary_sensor.fp2_bedroom_fall_detected", "off");
       set("button.fp2_bedroom_calibrate_room_boundaries", "unknown");
+      set("button.fp2_bedroom_delete_false_targets", "unknown");
       set("button.fp2_bedroom_calibrate_interference", "unknown");
       set("binary_sensor.fp2_bedroom_bed_presence", "off");
       set("binary_sensor.fp2_bedroom_bed_motion", "off");
@@ -358,13 +360,17 @@
         return {
           states: { ...states },
           entities: Object.fromEntries(Object.keys(ents).map((id) => [id, { entity_id: id, device_id: DEV, platform: "esphome" }])),
-          devices: { [DEV]: { id: DEV, name: "FP2 Bedroom", name_by_user: null } },
+          devices: { [DEV]: { id: DEV, name: "FP2 Bedroom", name_by_user: window.__devName || null } },
           services: services(),
           themes: { darkMode: document.body.classList.contains("dark") },
           config: { time_zone: "Europe/London" },
           callWS: async (msg) => {
             log(`callWS ${msg.type} ${msg.start_time || msg.start || "(all)"} → ${msg.end_time || msg.end}${msg.hours ? " hours " + msg.hours : ""}${msg.weekdays ? " days " + msg.weekdays : ""}${msg.cells ? ` cells ${msg.cells.length}` : ""}`);
             await new Promise((r) => setTimeout(r, 300));
+            if (msg.type === "config/device_registry/update") {
+              window.__devName = msg.name_by_user;
+              return { id: msg.device_id, name_by_user: msg.name_by_user };
+            }
             if (msg.type === "aqara_fp2/map_actions") {
               // Mirrors the integration: the node name from the device's ESPHome entry.
               if (standalone) throw { code: "unknown_command", message: "Unknown command." };
