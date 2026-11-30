@@ -234,7 +234,7 @@ most 30 zones.
 
 ### Objects tab
 
-![The Objects tab: the palette, the objects on the map, and the selected desk with its resize handle](../images/card-editor-objects.png)
+![The Objects tab: the palette, the objects on the map, and the selected sofa with its resize handle](../images/card-editor-objects.png)
 
 **Objects** adds furniture, doors and windows to the map, so it is easier to
 read: bed, sofa, chair, desk, table, TV, wardrobe, door, window, fan, curtain,
@@ -253,7 +253,7 @@ plant or other, up to 16.
   They have no YAML version, so **Reset to YAML** keeps them. They stay where
   they are in the room if the mount changes.
 
-![The live map with a bed, desk, chair, wardrobe, door, plant and TV](../images/card-objects.png)
+![The live map with objects drawn as a floor plan: bed, desk, chair, wardrobe, door, window, curtain, plant, sofa, table and fan](../images/card-objects.png)
 
 ### Sensor tab
 

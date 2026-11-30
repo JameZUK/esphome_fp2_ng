@@ -163,6 +163,74 @@ function sv(tag, attrs, ...children) {
 
 const icon = (name) => h("ha-icon", { icon: name });
 
+// A floor-plan drawing of an object, in its own unrotated box (w x h cells,
+// the front towards +y: a bed's headboard, a sofa's back and a door's hinge
+// wall are at y = 0). The caller rotates it into place.
+function objectDrawing(type, w, h) {
+  const r = (x, y, rw, rh, cls, rx = 0.06) => sv("rect", { class: cls, x, y, width: Math.max(rw, 0.01), height: Math.max(rh, 0.01), rx });
+  const p = (d, cls) => sv("path", { class: cls, d });
+  const m = Math.min(w, h);
+  switch (type) {
+    case "bed": {
+      const head = Math.min(0.22, h * 0.15), pw = (w - 0.3) / 2;
+      const out = [r(0, 0, w, h, "o-body", 0.08), r(0, 0, w, head, "o-solid", 0.05)];
+      if (w >= 1.2) out.push(r(0.1, head + 0.08, pw, Math.min(0.35, h * 0.2), "o-soft"), r(0.2 + pw, head + 0.08, pw, Math.min(0.35, h * 0.2), "o-soft"));
+      else out.push(r(0.1, head + 0.08, w - 0.2, Math.min(0.35, h * 0.2), "o-soft"));
+      out.push(p(`M0.06 ${h * 0.55}H${w - 0.06}`, "o-line"));
+      return out;
+    }
+    case "sofa": {
+      const back = Math.min(0.25, h * 0.3), arm = Math.min(0.22, w * 0.15);
+      const out = [r(0, 0, w, h, "o-body", 0.1), r(0, 0, w, back, "o-solid", 0.08), r(0, 0, arm, h, "o-solid", 0.08), r(w - arm, 0, arm, h, "o-solid", 0.08)];
+      const seats = Math.max(1, Math.round((w - 2 * arm) / 0.8));
+      for (let i = 1; i < seats; i++) out.push(p(`M${arm + (i * (w - 2 * arm)) / seats} ${back}V${h - 0.06}`, "o-line"));
+      return out;
+    }
+    case "chair":
+      return [r(0.05, 0.05, w - 0.1, h - 0.1, "o-body", 0.1), r(0.05, 0.05, w - 0.1, Math.min(0.14, h * 0.25), "o-solid", 0.06)];
+    case "desk":
+      return [r(0, 0, w, h, "o-body", 0.04), r(w * 0.3, 0.06, w * 0.4, Math.min(0.08, h * 0.15), "o-solid", 0.02), p(`M${w * 0.42} ${h * 0.62}h${w * 0.16}`, "o-line")];
+    case "table":
+      return w / h > 0.8 && w / h < 1.25
+        ? [sv("ellipse", { class: "o-body", cx: w / 2, cy: h / 2, rx: w / 2, ry: h / 2 }), sv("ellipse", { class: "o-line", cx: w / 2, cy: h / 2, rx: w * 0.32, ry: h * 0.32 })]
+        : [r(0, 0, w, h, "o-body", 0.08), r(0.12, 0.12, w - 0.24, h - 0.24, "o-line", 0.05)];
+    case "tv":
+      return [r(0, 0, w, h, "o-solid", 0.03), p(`M${w * 0.35} ${h}h${w * 0.3}`, "o-line")];
+    case "wardrobe":
+      return [r(0, 0, w, h, "o-body", 0.03), p(`M${w / 2} 0.04V${h - 0.04}`, "o-line"),
+        p(`M${w / 2 - 0.08} ${h * 0.45}v${h * 0.1}M${w / 2 + 0.08} ${h * 0.45}v${h * 0.1}`, "o-line")];
+    case "door": {
+      // The leaf open at 90 degrees from the hinge (x = 0), and its swing.
+      return [r(0, 0, w, Math.min(h, 0.12), "o-gap", 0), p(`M0 0V${w}`, "o-leaf"), p(`M0 ${w}A${w} ${w} 0 0 0 ${w} 0`, "o-swing")];
+    }
+    case "window":
+      return [r(0, 0, w, h, "o-glass", 0), p(`M0 ${h / 2}H${w}M${w / 2} 0V${h}`, "o-line")];
+    case "fan": {
+      const c = m / 2, b = m * 0.42;
+      const blades = [0, 120, 240].map((a) => {
+        const t = (a * Math.PI) / 180;
+        return sv("ellipse", { class: "o-soft", cx: w / 2 + Math.cos(t) * b * 0.5, cy: h / 2 + Math.sin(t) * b * 0.5, rx: b * 0.5, ry: b * 0.18,
+          transform: `rotate(${a} ${w / 2 + Math.cos(t) * b * 0.5} ${h / 2 + Math.sin(t) * b * 0.5})` });
+      });
+      return [sv("circle", { class: "o-body", cx: w / 2, cy: h / 2, r: c }), ...blades, sv("circle", { class: "o-solid", cx: w / 2, cy: h / 2, r: m * 0.1 })];
+    }
+    case "curtain": {
+      const n = Math.max(2, Math.round(w / 0.3)), step = w / n, amp = Math.min(h, 0.2) * 0.6;
+      let d = `M0 ${h / 2}`;
+      for (let i = 0; i < n; i++) d += `q${step / 4} ${i % 2 ? amp : -amp} ${step / 2} 0t${step / 2} 0`;
+      return [p(`M0 0.02H${w}`, "o-line"), p(d, "o-wave")];
+    }
+    case "plant": {
+      const c = m / 2;
+      const leaves = [0, 72, 144, 216, 288].map((a) =>
+        sv("ellipse", { class: "o-leafy", cx: w / 2, cy: h / 2 - c * 0.45, rx: c * 0.22, ry: c * 0.45, transform: `rotate(${a} ${w / 2} ${h / 2})` }));
+      return [sv("circle", { class: "o-body", cx: w / 2, cy: h / 2, r: c }), ...leaves];
+    }
+    default:
+      return [r(0, 0, w, h, "o-body", 0.08)];
+  }
+}
+
 // Home Assistant's slugify(): strip accents and apostrophes, lowercase,
 // everything else to "_".
 const slugify = (v) =>
@@ -1037,15 +1105,21 @@ class AqaraFP2Card extends HTMLElement {
       objects.forEach((o, i) => {
         const b = this._objBox(o);
         const sel = editing && active === "objects" && this._edit.objSel === i;
-        g.append(sv("rect", { class: `obj${sel ? " selected" : ""}`, x: b.x, y: b.y, width: b.w, height: b.h, rx: 0.08 }));
-        if (sel) g.append(sv("rect", { class: "obj-handle", x: b.x + b.w - 0.22, y: b.y + b.h - 0.22, width: 0.32, height: 0.32, rx: 0.06 }));
+        // Drawn unrotated (quarter turns swap width and height), then turned
+        // into place about the box's centre.
+        const rot = (o.rot || 0) % 4, lw = rot % 2 ? b.h : b.w, lh = rot % 2 ? b.w : b.h;
+        g.append(sv("g", { class: `obj o-${o.type}${sel ? " selected" : ""}`,
+          transform: `translate(${b.x + b.w / 2} ${b.y + b.h / 2}) rotate(${rot * 90}) translate(${-lw / 2} ${-lh / 2})` },
+          ...objectDrawing(o.type, lw, lh)));
+        if (sel) g.append(sv("rect", { class: "obj-sel", x: b.x - 0.04, y: b.y - 0.04, width: b.w + 0.08, height: b.h + 0.08, rx: 0.08 }),
+          sv("rect", { class: "obj-handle", x: b.x + b.w - 0.22, y: b.y + b.h - 0.22, width: 0.32, height: 0.32, rx: 0.06 }));
         // Icon and name in the top-left corner, clipped to the object's width,
         // so they stay clear of the zone tags (at the zones' centres).
         const [px, py] = this._toPct(b.x + 0.06, b.y + 0.05);
         const wPct = (Math.max(b.w - 0.12, 0.4) / this._vb.w) * 100;
-        objTags.push(h("div", { class: `obj-tag${dim("objects")}${sel ? " selected" : ""}`, style: { left: `${px}%`, top: `${py}%`, "max-width": `${wPct}%` } },
-          h("ha-icon", { icon: objectType(o.type)[2], style: { transform: `rotate(${(o.rot || 0) * 90}deg)` } }),
-          o.label ? h("span", { text: o.label }) : null));
+        if (o.label)
+          objTags.push(h("div", { class: `obj-tag${dim("objects")}${sel ? " selected" : ""}`, style: { left: `${px}%`, top: `${py}%`, "max-width": `${wPct}%` } },
+            h("span", { text: o.label })));
       });
       parts.push(g);
     }
@@ -3074,11 +3148,25 @@ const STYLES = `
   .zone-pick.add small { color: inherit; opacity: 0.75; }
   .row.draw { column-gap: 14px; row-gap: 6px; }
   .subhead { font-weight: 500; font-size: 0.9rem; margin-top: 4px; }
-  .obj { fill: rgba(150,150,160,0.16); stroke: rgba(170,170,180,0.75); stroke-width: 0.04; }
-  .heat-outline .obj { fill: none; }
-  .obj.selected { stroke: var(--primary-color); stroke-width: 0.07; }
+  .obj { --oc: color-mix(in srgb, var(--primary-text-color, #ddd) 62%, transparent);
+    --of: color-mix(in srgb, var(--primary-text-color, #ddd) 7%, transparent);
+    --os: color-mix(in srgb, var(--primary-text-color, #ddd) 20%, transparent); }
+  .obj .o-body { fill: var(--of); stroke: var(--oc); stroke-width: 0.035; }
+  .obj .o-solid { fill: var(--os); stroke: var(--oc); stroke-width: 0.03; }
+  .obj .o-soft { fill: color-mix(in srgb, var(--primary-text-color, #ddd) 13%, transparent); stroke: var(--oc); stroke-width: 0.025; }
+  .obj .o-swing { fill: color-mix(in srgb, var(--primary-text-color, #ddd) 4%, transparent); }
+  .obj .o-line { fill: none; stroke: var(--oc); stroke-width: 0.025; }
+  .obj .o-gap { fill: var(--card-background-color, #1c1c1c); stroke: none; }
+  .obj .o-leaf { fill: none; stroke: var(--oc); stroke-width: 0.05; stroke-linecap: round; }
+  .obj .o-swing { stroke: var(--oc); stroke-width: 0.02; stroke-dasharray: 0.06 0.05; }
+  .obj .o-glass { fill: rgba(120,180,230,0.22); stroke: rgba(140,190,235,0.9); stroke-width: 0.03; }
+  .obj .o-wave { fill: none; stroke: var(--oc); stroke-width: 0.035; stroke-linecap: round; }
+  .obj .o-leafy { fill: rgba(102,187,106,0.45); stroke: rgba(129,199,132,0.9); stroke-width: 0.02; }
+  .heat-outline .obj .o-body, .heat-outline .obj .o-solid, .heat-outline .obj .o-soft, .heat-outline .obj .o-swing { fill: none; }
+  .obj.selected { --oc: var(--primary-color); }
+  .obj-sel { fill: none; stroke: var(--primary-color); stroke-width: 0.03; stroke-dasharray: 0.08 0.06; }
   .obj-handle { fill: var(--primary-color); stroke: var(--card-background-color, #fff); stroke-width: 0.04; }
-  .obj-tag { position: absolute; display: flex; align-items: center; gap: 2px; overflow: hidden;
+  .obj-tag { position: absolute; display: flex; align-items: center; gap: 2px; overflow: hidden; text-shadow: 0 0 3px var(--card-background-color, #000);
     color: var(--fp2-text2, var(--secondary-text-color)); font-size: clamp(9px, 2.4cqw, 11px); line-height: 1.1; pointer-events: none; white-space: nowrap; }
   .obj-tag span { overflow: hidden; text-overflow: ellipsis; }
   .obj-tag ha-icon { flex: none; --mdc-icon-size: clamp(12px, 3.6cqw, 18px); }
