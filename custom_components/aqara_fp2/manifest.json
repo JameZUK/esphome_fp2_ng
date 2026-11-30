@@ -20,5 +20,5 @@
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/JameZUK/esphome_fp2_ng/issues",
   "requirements": [],
-  "version": "2.3.0"
+  "version": "2.4.0"
 }

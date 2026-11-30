@@ -76,7 +76,7 @@ any with `entities: {<role>: <entity_id>}`.
 Zone entities are matched by the friendly names `get_map_config` reports, so
 zones can have any names. The map actions are named after the node name,
 `esphome.<node name>_get_map_config`.
-- **With the Aqara FP2 integration** (since the release after v2.3.0), the
+- **With the Aqara FP2 integration** (since v2.4.0), the
   card asks it for the device's node name, which it reads from the device's
   ESPHome entry. Renaming the device or its entities doesn't matter.
 - **Without it**, the card guesses the node name from the device name and the
