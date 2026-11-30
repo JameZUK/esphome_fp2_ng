@@ -506,7 +506,7 @@ aqara_fp2:
   The protocol, for writing your own client, is in
   [development.md](development.md#debug-port-protocol).
 
-`telnet_port` and the unreleased `radar_stream_port` and `accel_stream_port`
-are replaced by `debug_port`; a config that still has them fails to validate
-with a pointer here.
+`telnet_port` (until v2.2.0) is replaced by `debug_port`, as are
+`radar_stream_port` and `accel_stream_port`, which were never released. A
+config that still has any of them fails to validate with a pointer here.
 

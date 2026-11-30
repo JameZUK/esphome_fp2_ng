@@ -23,7 +23,7 @@
  * The DOM is built with createElement/textContent only (no HTML strings).
  */
 
-const CARD_VERSION = "2.2.0";
+const CARD_VERSION = "2.3.0";
 const GRID = 14; // user grid: 14 x 14 cells of 0.5 m
 const TRAIL_MS = 12000;
 const TRAIL_POINTS = 40;

@@ -28,7 +28,9 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
-## Unreleased
+## 2026-11-30
+
+Release v2.3.0.
 
 New opt-in radar and accelerometer entities, full 20 × 16 grids and a light
 sensor that ignores the LEDs, from
@@ -75,6 +77,18 @@ default that changed is `pause_lux_on_led`.
     `RESET RADAR` and `REBOOT ESP`.
   - `scripts/fp2_debug.py` is the client. Its `--bridge` mode lets tools
     written for the telnet bridge keep working.
+- **Radar traffic tools** in `scripts/`
+  ([scripts/README.md](../scripts/README.md#radar-traffic-tools)), on the
+  debug port's `raw` channel. They reassemble the radar's frames across reads
+  and check each CRC.
+  - `overnight_logger.py` logs every frame with its SubID name and
+    reconnects when the connection drops; it only reads.
+  - `probe_subids.py` writes SubIDs one by one and reports the ACKs and side
+    effects. It skips SubIDs the docs already name, and never writes the ones
+    that restart, update or wipe the radar.
+  - `validate_sleep_subids.py` checks the Sleep Monitoring settings against
+    what the radar does.
+  - The two that write list their writes and ask first.
 - **20 × 16 grids** ([#27](https://github.com/JameZUK/esphome_fp2_ng/pull/27);
   [configuration.md](configuration.md#mounting)): YAML grids can be 14 × 14
   or the radar's full 20 × 16, which reaches the outer columns and 7–10 m on a
@@ -96,16 +110,6 @@ default that changed is `pause_lux_on_led`.
   `scripts/fp2_debug.py --bridge 127.0.0.1:6666` serves the same text lines
   locally and talks to the device encrypted.
 
-**Fixed**
-
-- **Accelerometer I2C errors.** The da218B's I2C watchdog was set to 1 ms
-  (stock's register 0x0F = 0x40), short enough to fire during a 6-byte read.
-  The chip then NACKed (`I2C bus is still busy` in the log, retried since
-  v2.1.1) or stopped mid-read, so the last bytes read as 0xFF. The component
-  now sets the watchdog to 50 ms. On the test unit, retries went from about 2
-  a minute to none in 11 minutes, and 0xFF reads from about 1 in 2,000 to none
-  in 18,000 samples. `i2c_errors` should now stay near 0.
-
 - **`example_config.yaml`** adds the optional entities it lacked: I2C
   Errors, Occupancy Heatmap, Reset Absence, the mounting and grid text
   sensors, a zone grid sensor, and ESPHome's Wi-Fi, uptime and version
@@ -113,9 +117,9 @@ default that changed is `pause_lux_on_led`.
   for uploading by name. The radar update and repair entities stay opt-in
   ([radar-ota.md](radar-ota.md)).
 - **`examples/fp2-migrated.yaml`** gets the same entities, without the zone
-  grid sensor (it has no zones), and the five sleep entities. A unit adopted
-  with the v2.2.0 bootstrap uses the v2.2.0 copy of this file; it gets the
-  new entities once its `packages:` line points at a later release.
+  grid sensor (it has no zones), and the five sleep entities. It now takes
+  the v2.3.0 component. A unit adopted with the v2.2.0 bootstrap uses the
+  v2.2.0 copy of this file until its `packages:` line points at `@v2.3.0`.
 - **`examples/fp2-dashboard.yaml`** is rewritten as one sections view with
   every entity of `example_config.yaml`, and new **Last 24 hours**,
   **Radar and firmware**, **Network** and **Device** sections. Sleep and Fall
@@ -127,6 +131,19 @@ default that changed is `pause_lux_on_led`.
   ([#30](https://github.com/JameZUK/esphome_fp2_ng/pull/30)).
 - The 0x0155 debug log gives dwell in seconds, and labels zone 0 as the
   whole room. It used to call the value frames.
+- **`fp2-migrate` 2.3.0** takes v2.3.0's payloads, whose bootstrap adopts
+  the unit with the v2.3.0 `examples/fp2-migrated.yaml`. The tool itself is
+  unchanged.
+
+**Fixed**
+
+- **Accelerometer I2C errors.** The da218B's I2C watchdog was set to 1 ms
+  (stock's register 0x0F = 0x40), short enough to fire during a 6-byte read.
+  The chip then NACKed (`I2C bus is still busy` in the log, retried since
+  v2.1.1) or stopped mid-read, so the last bytes read as 0xFF. The component
+  now sets the watchdog to 50 ms. On the test unit, retries went from about 2
+  a minute to none in 11 minutes, and 0xFF reads from about 1 in 2,000 to none
+  in 18,000 samples. `i2c_errors` should now stay near 0.
 
 **Docs**
 
