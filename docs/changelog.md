@@ -60,6 +60,13 @@ Compared with upstream it:
 
 **Fixed**
 
+- **A unit migrated over the air reported no Ambient Light**, and one of its
+  LEDs glowed faintly. The stock firmware dims its LEDs with PWM, and the
+  migration reaches ESPHome through software restarts, which keep that PWM
+  running. The light sensor pauses while an LED is lit, so it never read.
+  The component now switches off an LED still lit at boot, before any light
+  is set up; an LED configured in ESPHome works as before. Unplugging the
+  unit once also clears it. Seen on a unit migrated with `fp2-migrate` 2.3.0.
 - **Init waits until the radar is running.** After a radar reset the
   component sent its settings on the first heartbeat, which the radar sends
   from its boot code about 0.3 s in, and again on the first temperature report.

@@ -8,6 +8,7 @@
 #include <cmath>
 #include <nvs_flash.h>
 #include <nvs.h>
+#include <driver/gpio.h>
 #include <soc/gpio_sig_map.h>
 #include <soc/gpio_struct.h>
 #include <soc/ledc_struct.h>
@@ -279,6 +280,22 @@ bool AqaraFP2Accel::is_any_led_on_() const {
   return false;
 }
 
+// A unit migrated over the air (docs/ota-migration.md) reaches ESPHome
+// through software restarts from the stock firmware, which dims its LEDs with
+// LEDC PWM. A software restart resets neither the GPIO matrix nor LEDC, so an
+// LED the stock firmware left on stays faintly lit, and the lux gate pauses
+// for it for good. setup() runs at BUS priority, before any light or output
+// component, so switch off any LED pin that is lit at boot; a component that
+// uses the pin sets it up again afterwards. After a power-up none is lit.
+void AqaraFP2Accel::release_stale_leds_() {
+  for (uint8_t pin : FP2_LED_PINS) {
+    if (is_active_low_led_pin_on(pin)) {
+      gpio_reset_pin(static_cast<gpio_num_t>(pin));
+      ESP_LOGI(TAG, "LED on GPIO%u was still lit from the previous firmware; switched off", (unsigned) pin);
+    }
+  }
+}
+
 bool AqaraFP2Accel::update_lux_led_gate_() {
   if (!pause_lux_on_led_) {
     return false;
@@ -367,6 +384,8 @@ void AqaraFP2Accel::load_factory_calibration_() {
 
 void AqaraFP2Accel::setup() {
   ESP_LOGCONFIG(TAG, "Setting up Aqara FP2 Accelerometer...");
+
+  release_stale_leds_();
 
   // Initialize I2C bus
   if (!i2c_init_bus()) {
