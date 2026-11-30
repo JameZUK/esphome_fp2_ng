@@ -61,6 +61,18 @@ Compared with upstream it:
     is open, it asks again within a minute.
   - The card on its own, without the integration, still guesses;
     `service_prefix` remains the fix there.
+- **An Aqara account with a device it no longer has keeps working.** A
+  device the account no longer has, such as an FP2 moved to ESPHome, answers
+  Aqara error 706. That stopped the firmware check for every device, and the
+  entry stayed in retry.
+  - Such a device is now skipped and listed under the sensor's `gone`
+    attribute, and a repair names it. The other FP2s are still checked.
+  - Its **Configure** form shows the device labelled and unticked, so saving
+    removes it and clears the repair.
+- **The Aqara account's Configure form saves.** It has failed since the
+  integration was restructured in v2.1.0: the form's step had no handler. It
+  also opened only once the entry had loaded; now it says so instead of
+  failing.
 - **Heat-map history setup no longer offers a sensor whose history is
   already kept** once that sensor has been renamed. It matches the entity
   registry's IDs instead of the entity ID saved at setup. A renamed sensor

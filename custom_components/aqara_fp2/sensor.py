@@ -100,4 +100,5 @@ class LatestRadarFirmwareSensor(CoordinatorEntity[Fp2FirmwareCoordinator], Senso
             "last_check": data.get("checked"),
             "last_error": self.coordinator.last_error,
             "devices": data.get("devices", {}),
+            "gone": data.get("gone", {}),
         }

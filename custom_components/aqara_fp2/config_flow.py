@@ -268,7 +268,10 @@ class AccountOptionsFlow(OptionsFlow):
                     CONF_REPORT_DIDS: [d for d in user_input.get(CONF_REPORT_DIDS, []) if d in user_input[CONF_DIDS]],
                 }
             )
-        coordinator = self.config_entry.runtime_data
+        # Set only once the entry has loaded; until then there's no session.
+        coordinator = getattr(self.config_entry, "runtime_data", None)
+        if coordinator is None:
+            return self.async_abort(reason="not_loaded")
         try:
             choices = await _fp2_choices(coordinator.api)
         except AqaraApiError:
@@ -277,10 +280,18 @@ class AccountOptionsFlow(OptionsFlow):
         current = options.get(CONF_DIDS, [])
         for did in current:
             choices.setdefault(did, did)
+        # Devices the account no longer has: labelled, and unticked so saving drops them.
+        for did in coordinator.gone:
+            choices[did] = f"{did} (no longer in this Aqara account)"
         schema = vol.Schema(
             {
-                vol.Required(CONF_DIDS, default=current): cv.multi_select(choices),
+                vol.Required(CONF_DIDS, default=[d for d in current if d not in coordinator.gone]): cv.multi_select(choices),
                 vol.Optional(CONF_REPORT_DIDS, default=options.get(CONF_REPORT_DIDS, [])): cv.multi_select(choices),
             }
         )
         return self.async_show_form(step_id="account", data_schema=schema)
+
+    async def async_step_account(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """The form is shown as step "account" (its labels are under
+        options.step.account), so its answer arrives here."""
+        return await self.async_step_init(user_input)

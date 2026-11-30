@@ -18,10 +18,11 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.network import NoURLAvailableError, get_url
 from homeassistant.helpers.storage import Store
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .api import AqaraApiError, AqaraAppApi, AqaraAuthError
+from .api import AqaraApiError, AqaraAppApi, AqaraAuthError, AqaraDeviceGoneError
 from .const import (
     CONF_DIDS,
     CONF_PASSWORD_MD5,
@@ -99,6 +100,7 @@ class Fp2FirmwareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.last_error: str | None = None
         self._failed_urls: set[str] = set()  # downloads that failed their checks, until restart
         self._report_failed: dict[str, str] = {}  # did -> why reporting didn't work
+        self.gone: dict[str, str] = {}  # devices the account no longer has: did -> error
 
     async def async_load(self) -> None:
         """Load the kept image's details and rewrite its manifest (the HA URL may have changed)."""
@@ -161,9 +163,18 @@ class Fp2FirmwareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         options = self.config_entry.options
         report_dids = set(options.get(CONF_REPORT_DIDS, []))
         devices: dict[str, Any] = {}
+        gone: dict[str, str] = {}
         try:
             for did in options.get(CONF_DIDS, []):
-                device = await self._query(did)
+                try:
+                    device = await self._query(did)
+                except AqaraDeviceGoneError as err:
+                    # One device the account no longer has mustn't stop the
+                    # others being checked.
+                    if did not in self.gone:
+                        _LOGGER.warning("Skipping %s, which this Aqara account no longer has: %s", did, err)
+                    gone[did] = str(err)
+                    continue
                 if did in report_dids and await self._report_behind(did, device):
                     device = await self._query(did)
                     device["reported"] = True
@@ -173,11 +184,30 @@ class Fp2FirmwareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         except AqaraApiError as err:
             raise UpdateFailed(f"Aqara cloud: {err}") from err
 
+        self.gone = gone
+        self._update_gone_issue()
         self.last_error = None
         transient = await self._keep_newest_radar(devices)
         # A download that failed on the network is tried again soon.
         self.update_interval = RETRY_INTERVAL if transient else SCAN_INTERVAL
-        return {"devices": devices, "checked": dt_util.utcnow().isoformat()}
+        return {"devices": devices, "gone": gone, "checked": dt_util.utcnow().isoformat()}
+
+    def _update_gone_issue(self) -> None:
+        """A repair naming the devices the account no longer has, removed once
+        none are left (taken out under Configure, or back in the account)."""
+        issue_id = f"devices_gone_{self.config_entry.entry_id}"
+        if not self.gone:
+            ir.async_delete_issue(self.hass, DOMAIN, issue_id)
+            return
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            issue_id,
+            is_fixable=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key="devices_gone",
+            translation_placeholders={"devices": ", ".join(sorted(self.gone)), "title": self.config_entry.title},
+        )
 
     async def _report_behind(self, did: str, device: dict[str, Any]) -> bool:
         """If an offline FP2 is offered only the ESP32 app, report it as already

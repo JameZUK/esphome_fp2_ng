@@ -252,3 +252,62 @@ async def test_network_error_retries_soon(hass: HomeAssistant, aioclient_mock, r
     await hass.async_block_till_done()
     assert sensor_state(hass).state == "100"
     assert coordinator.update_interval == SCAN_INTERVAL
+
+
+GONE = {"code": 706, "message": "This device is deleted or you do not have permission to perform this operation."}
+
+
+async def test_device_gone_from_account(hass: HomeAssistant, aioclient_mock, radar_image: bytes, tmp_path: Path) -> None:
+    """A device the Aqara account no longer has (an FP2 migrated to ESPHome,
+    or deleted) answers 706. The rest are still checked, the gone one is named
+    in a repair, and the options form offers it unticked."""
+    from homeassistant.config_entries import ConfigEntryState
+    from homeassistant.helpers import issue_registry as ir
+    from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMockResponse
+
+    async def firmware(method, url, data):
+        did = url.query.get("did") or json.loads(data or "{}").get("did")
+        return AiohttpClientMockResponse(method, url, json=GONE if did == "lumi1.gone" else firmware_reply(radar_image))
+
+    aioclient_mock.get(HOST + FIRMWARE_PATH, side_effect=firmware)
+    aioclient_mock.get(CDN, content=radar_image)
+    entry = make_entry()
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=entry.unique_id, title=entry.title, data=entry.data,
+                            options={CONF_DIDS: ["lumi1.gone", "lumi1.bbbb"]})
+    await setup(hass, entry, tmp_path)
+    assert entry.state is ConfigEntryState.LOADED
+    state = sensor_state(hass)
+    assert state.state == "100"
+    assert list(state.attributes["devices"]) == ["lumi1.bbbb"]
+    assert list(state.attributes["gone"]) == ["lumi1.gone"]
+    issue = ir.async_get(hass).async_get_issue(DOMAIN, f"devices_gone_{entry.entry_id}")
+    assert issue and issue.translation_placeholders["devices"] == "lumi1.gone"
+
+    # The options form labels the gone device and leaves it unticked.
+    aioclient_mock.get(HOST + "/app/v1.0/lumi/dev/query/detail", json={"code": 0, "result": []})
+    with patch("custom_components.aqara_fp2.config_flow._fp2_choices", return_value={"lumi1.bbbb": "Old (1.3.3)"}):
+        result = await hass.config_entries.options.async_init(entry.entry_id)
+    schema = result["data_schema"].schema
+    dids_key = next(k for k in schema if k == CONF_DIDS)
+    assert dids_key.default() == ["lumi1.bbbb"]
+    assert "no longer in this Aqara account" in schema[dids_key].options["lumi1.gone"]
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {CONF_DIDS: ["lumi1.bbbb"]})
+    await hass.async_block_till_done()
+    assert entry.options[CONF_DIDS] == ["lumi1.bbbb"]
+    assert ir.async_get(hass).async_get_issue(DOMAIN, f"devices_gone_{entry.entry_id}") is None
+
+
+async def test_options_while_not_loaded(hass: HomeAssistant, aioclient_mock, tmp_path: Path) -> None:
+    """Configure on an entry that couldn't load says so instead of failing."""
+    from homeassistant.config_entries import ConfigEntryState
+
+    aioclient_mock.get(HOST + FIRMWARE_PATH, json={"code": 500, "message": "server error"})
+    entry = make_entry()
+    hass.config.config_dir = str(tmp_path)
+    await async_process_ha_core_config(hass, {"internal_url": "http://192.168.4.2:8123"})
+    entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] == "abort" and result["reason"] == "not_loaded"
