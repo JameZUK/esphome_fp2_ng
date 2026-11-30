@@ -123,7 +123,7 @@ zones can have any names. The map actions are named after the node name,
 
 ## Heat map
 
-![Heat map over the last 7 days: time per cell, the time-per-zone table, busiest spots and the day-by-hour chart](../images/card-heatmap.png)
+![Heat map over the last 7 days, with the people in the room now: time per cell, the time-per-zone table, busiest spots and the day-by-hour chart](../images/card-heatmap.png)
 
 The **heat map** button (next to the pencil) switches the map to where people
 spent time. It needs the sensor's `occupancy_heatmap` entity
@@ -187,7 +187,7 @@ the recorder keeps (its `keep_days`), and says where the history starts.
   change or a reload. Open the editor again and **Restore them**. They are
   kept for the browser tab, and only while the sensor's map is unchanged.
 
-![Add zone: a new Sofa zone, named and painted, with Save showing the change](../images/card-editor-add-zone.png)
+![Add zone: a new Sofa zone, named and drawn with the Box tool, with Save showing the change](../images/card-editor-add-zone.png)
 
 **Add zone** (on **Zones**) adds a zone, for example a second desk: name it,
 paint its area and press **Save**. The button shows how many spare zones are
@@ -218,7 +218,7 @@ most 30 zones.
   elsewhere appear without a reload.
 - **Reset to YAML** (confirmed) forgets every grid saved on the sensor.
 
-![The Excluded tab: a strip by the window painted out, with Auto-detect](../images/card-editor-excluded.png)
+![The Excluded tab: a strip by the window boxed out, with Auto-detect](../images/card-editor-excluded.png)
 
 Saved grids replace the YAML ones until that YAML grid changes
 ([details](configuration.md#editing-grids-from-the-card)). How many zones
