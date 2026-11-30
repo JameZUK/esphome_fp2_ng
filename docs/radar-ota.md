@@ -143,6 +143,39 @@ come from the entity's progress in Home Assistant's history:
 That is about 90 s from Install to the new build. The radar reached Ready 45 s
 later, after the component's usual second init, and the ESP32 didn't reboot.
 
+#### An update in the log
+
+The update of a unit migrated over the air, from build 99 to 100, on
+2026-11-30 (ESPHome's log, lines picked; the Home Assistant address is
+replaced). The image came from the Aqara FP2 integration's manifest.
+
+```text
+[13:49:54.532][D][aqara_fp2:3986]: Radar firmware check: fetching http://homeassistant.local:8123/aqara_fp2/firmware/radar_manifest.json
+[13:49:54.605][I][aqara_fp2:4027]: Radar firmware manifest: latest build 100 (2424849 bytes); the radar runs build 99
+[13:49:54.606][S][update]: 'Radar Firmware' >>
+[13:49:54.606][S][update]:   Current Version: 99
+[13:49:54.606][S][update]:   Latest Version: 100
+    (Install pressed in Home Assistant at 13:50:02)
+[13:50:15.791][I][aqara_fp2:3702][fp2_fw_stage]: OTA: erased 2162688/4194304 bytes
+[13:50:21.585][I][aqara_fp2:3702][fp2_fw_stage]: OTA: erased 3211264/4194304 bytes
+[13:50:42.190][I][aqara_fp2:3776][fp2_fw_stage]: OTA: MD5 OK (002013d205f0826f434e6bca7f445ed8)
+[13:50:43.227][I][aqara_fp2:3615][fp2_fw_stage]: OTA: staged image OK: 2424849 bytes, CRC32 392D9D26
+[13:50:43.260][I][aqara_fp2:3787][fp2_fw_stage]: OTA: firmware downloaded and verified (2424849 bytes)
+[13:50:44.255][I][aqara_fp2:4142]: Radar firmware update: image downloaded and verified, starting the transfer
+[13:50:44.265][W][aqara_fp2:3820]: === Radar OTA: validating staged firmware ===
+[13:51:01.889][I][aqara_fp2:4379][fp2_ota_xfer]: [xfer] 15% (364544/2425856 bytes, 5s elapsed, 72908 B/s)
+[13:51:36.000][I][aqara_fp2:1176]: Init complete: 21 commands queued (uptime=161645 ms)
+[13:51:36.041][I][aqara_fp2:1464]: [READBACK] SubID=0x0102 dtype=0x00 value=[ 64 ]
+[13:51:36.055][S][text_sensor]: 'Radar State' >> 'Init sent'
+[13:52:18.488][I][aqara_fp2:846]: Init firing: uptime=204124 reinit=1 heartbeat=203604
+[13:52:18.586][S][text_sensor]: 'Radar State' >> 'Ready'
+```
+
+- **0x0102 = 0x64:** the radar reports build 100 after its restart.
+- **Radar State:** "Init sent" after the first settings burst. It only
+  shows "Ready" after the component's second burst, 45 s later.
+- **Uptime:** 161 s at the new build, so the ESP32 kept running throughout.
+
 ### Firmware from your Aqara account
 
 The **Aqara FP2** integration's **Aqara account** entry
@@ -169,6 +202,11 @@ The **Aqara FP2** integration's **Aqara account** entry
 > migrated over the air ([ota-migration.md](ota-migration.md)) that were
 > never added to the Aqara app: on 2026-11-30 one such unit took Aqara's
 > build 100 this way.
+>
+> **Which build:** the newest one the integration has fetched for the FP2s
+> on your account. It checks every 6 hours, but a newer build reaches your
+> other sensors only after Aqara offers it to one of those FP2s (the first
+> bullet below says when). Once fetched, it stays offered.
 >
 > With no FP2 on your account, the update entity's default manifest offers
 > build 99, the stock image in this repository.

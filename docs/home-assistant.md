@@ -102,6 +102,12 @@ and the terms caveat are in
 [radar-ota.md](radar-ota.md#firmware-from-your-aqara-account). The kept image
 and its manifest are served on your LAN at `/aqara_fp2/firmware/`.
 
+It needs at least one FP2 on your Aqara account: the cloud only offers
+firmware for devices on the account, and the entry won't set up without one.
+The image it keeps is then offered to **every** FP2 whose update entity points
+at the manifest, including units migrated over the air that were never added
+to the Aqara app.
+
 ## Coming from the older integrations
 
 - **Aqara FP2 Firmware (`aqara_fp2_firmware`)** was this integration's first
