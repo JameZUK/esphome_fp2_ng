@@ -42,6 +42,10 @@ class DebugPortError(Exception):
     pass
 
 
+class DebugPortTimeout(DebugPortError):
+    pass
+
+
 def decode_key(text: str) -> bytes:
     try:
         key = binascii.a2b_base64(text.strip())
@@ -119,9 +123,14 @@ class DebugClient:
             if deadline is not None:
                 left = deadline - time.monotonic()
                 if left <= 0:
-                    raise DebugPortError("timed out waiting for the device")
+                    raise DebugPortTimeout("timed out waiting for the device")
                 self.sock.settimeout(left)
-            data = self.sock.recv(4096)
+            else:
+                self.sock.settimeout(None)
+            try:
+                data = self.sock.recv(4096)
+            except socket.timeout as err:
+                raise DebugPortTimeout("timed out waiting for the device") from err
             if not data:
                 return None
             self._rx += data
@@ -139,8 +148,12 @@ class DebugClient:
 
     def read_messages(self, timeout: float | None = None) -> list[dict] | None:
         """Waits for a frame and returns the JSON lines in it and in any frames
-        already received behind it; None when the device closed."""
-        body = self._recv_frame(timeout)
+        already received behind it; [] when `timeout` passes first; None when
+        the device closed."""
+        try:
+            body = self._recv_frame(timeout)
+        except DebugPortTimeout:
+            return []
         if body is None:
             return None
         self._text += self.noise.decrypt(body)

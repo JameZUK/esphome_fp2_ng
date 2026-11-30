@@ -117,6 +117,15 @@ class ClientTest(unittest.TestCase):
         dev.join(5)
         self.assertIn("STATUS", dev.received)
 
+    def test_read_timeout_returns_empty(self):
+        dev = MockDevice()
+        dev.start()
+        client = fp2_debug.DebugClient("127.0.0.1", dev.port, KEY, timeout=5)
+        self.collect(client, 3)
+        self.assertEqual(client.read_messages(timeout=0.2), [])
+        client.close()
+        dev.join(5)
+
     def test_frames_batched_and_split(self):
         dev = MockDevice(split_frames=True)
         dev.start()

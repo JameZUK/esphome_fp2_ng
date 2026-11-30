@@ -102,9 +102,9 @@ python3 -m unittest discover -s scripts -p 'test_*.py'
   extraction of synthetic dumps, and the CLI.
 - **`test_sanitize_flash_backup.py`** (14 tests): wiped and kept regions,
   layout rejection, and the CLI.
-- **`test_fp2_debug.py`** (6 tests): the debug-port client against a mock
+- **`test_fp2_debug.py`** (7 tests): the debug-port client against a mock
   device with the same handshake and framing: messages, frames batched and
-  split, a wrong key, channel changes, the old telnet text format and key
+  split, a read timeout, a wrong key, channel changes, the old telnet text format and key
   parsing. Skipped without `noiseprotocol`.
 
 Each file has one test that runs against a real private full-flash backup
