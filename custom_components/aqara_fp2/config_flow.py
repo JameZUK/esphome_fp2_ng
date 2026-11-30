@@ -48,6 +48,8 @@ KEEP_DAYS_SELECTOR = NumberSelector(
     NumberSelectorConfig(min=0, max=3650, step=1, mode=NumberSelectorMode.BOX, unit_of_measurement="days")
 )
 HEATMAP_SUFFIX = "_occupancy_heatmap"
+# The end of the sensor's ESPHome unique ID, which renaming the entity keeps.
+HEATMAP_UNIQUE_SUFFIX = "-occupancy_heatmap"
 
 
 async def _fp2_choices(api: AqaraAppApi) -> dict[str, str]:
@@ -60,12 +62,15 @@ async def _fp2_choices(api: AqaraAppApi) -> dict[str, str]:
 
 
 def heatmap_entities(hass) -> dict[str, str]:
-    """entity_id -> device name for every FP2 occupancy heat-map sensor."""
+    """entity_id -> device name for every FP2 occupancy heat-map sensor, found by
+    its entity ID or, after a rename, by its ESPHome unique ID."""
     ent_reg = er.async_get(hass)
     dev_reg = dr.async_get(hass)
     out = {}
     for ent in ent_reg.entities.values():
-        if ent.domain != "sensor" or ent.platform != "esphome" or not ent.entity_id.endswith(HEATMAP_SUFFIX):
+        if ent.domain != "sensor" or ent.platform != "esphome":
+            continue
+        if not (ent.entity_id.endswith(HEATMAP_SUFFIX) or (ent.unique_id or "").endswith(HEATMAP_UNIQUE_SUFFIX)):
             continue
         device = dev_reg.async_get(ent.device_id) if ent.device_id else None
         out[ent.entity_id] = (device.name_by_user or device.name) if device else ent.entity_id
@@ -89,8 +94,7 @@ class AqaraFp2ConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def async_step_heatmap(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         choices = heatmap_entities(self.hass)
-        configured = {e.data.get(CONF_ENTITY_ID) for e in self._async_current_entries() if e.data.get(CONF_KIND) == KIND_HEATMAP}
-        choices = {k: v for k, v in choices.items() if k not in configured}
+        choices = {k: v for k, v in choices.items() if not self._history_kept(k)}
         if not choices:
             return self.async_abort(reason="no_heatmap")
         if user_input is not None:
@@ -112,6 +116,16 @@ class AqaraFp2ConfigFlow(ConfigFlow, domain=DOMAIN):
             }
         )
         return self.async_show_form(step_id="heatmap", data_schema=schema)
+
+    def _history_kept(self, entity_id: str) -> bool:
+        """True if a heat-map entry exists for this sensor. Matched by the
+        registry's unique ID and ID, which survive renames; the entity ID saved
+        at setup is only a fallback for a sensor no longer in the registry."""
+        entries = [e for e in self._async_current_entries() if e.data.get(CONF_KIND) == KIND_HEATMAP]
+        reg = er.async_get(self.hass).async_get(entity_id)
+        if reg is None:
+            return any(e.data.get(CONF_ENTITY_ID) == entity_id for e in entries)
+        return any(e.unique_id == f"heatmap_{reg.unique_id}" or e.data.get(CONF_ENTITY_UUID) == reg.id for e in entries)
 
     # ----- Aqara account -----
 

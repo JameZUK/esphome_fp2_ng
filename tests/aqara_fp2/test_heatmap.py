@@ -259,6 +259,36 @@ async def test_heatmap_flow(hass: HomeAssistant, fp2_entity) -> None:
     assert result["type"] is FlowResultType.ABORT and result["reason"] == "no_heatmap"
 
 
+async def test_heatmap_flow_after_rename(hass: HomeAssistant, fp2_entity, freezer) -> None:
+    """A sensor whose history is kept isn't offered again once renamed, and a
+    renamed sensor without history is still found by its ESPHome unique ID."""
+    freezer.move_to("2026-11-10 12:00:00+00:00")
+    await setup_entry(hass, heat_entry(fp2_entity))
+    ent_reg = er.async_get(hass)
+    ent_reg.async_update_entity(HEAT, new_entity_id="sensor.basement_office_occupancy_heatmap")
+    await hass.async_block_till_done()
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"next_step_id": "heatmap"})
+    assert result["type"] is FlowResultType.ABORT and result["reason"] == "no_heatmap"
+
+    # A second FP2 whose sensor was renamed to an ID without the usual ending.
+    esp = MockConfigEntry(domain="esphome")
+    esp.add_to_hass(hass)
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=esp.entry_id, connections={(dr.CONNECTION_NETWORK_MAC, "11:22:33:44:55:66")}, name="FP2 Hall"
+    )
+    other = ent_reg.async_get_or_create(
+        "sensor", "esphome", "112233445566-occupancy_heatmap",
+        suggested_object_id="fp2_hall_occupancy_heatmap", device_id=device.id, config_entry=esp,
+    )
+    ent_reg.async_update_entity(other.entity_id, new_entity_id="sensor.hall_heat")
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"next_step_id": "heatmap"})
+    assert result["type"] is FlowResultType.FORM
+    options = result["data_schema"].schema[CONF_ENTITY_ID].config["options"]
+    assert [o["value"] for o in options] == ["sensor.hall_heat"]
+
+
 async def test_heatmap_flow_without_sensor(hass: HomeAssistant) -> None:
     result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
     result = await hass.config_entries.flow.async_configure(result["flow_id"], {"next_step_id": "heatmap"})
