@@ -162,7 +162,8 @@ the recorder keeps (its `keep_days`), and says where the history starts.
 1. Tap the pencil. Live tracking turns on so you can see where people are:
    zones with someone in them stay highlighted, and each zone's button says
    who is there ("Bed · 1 person").
-2. Pick a tab: **Zones**, **Excluded**, **Interference** or **Entrances**.
+2. Pick a tab: **Zones**, **Excluded**, **Interference**, **Entrances** or
+   **Sensor** (see below).
 3. On **Zones**, pick the zone, its **Name** and its **Sensitivity** (Low,
    Medium, High). The name is saved on the sensor and shown on every
    dashboard. Clear it to go back to the YAML name; entity names don't change.
@@ -216,9 +217,27 @@ most 30 zones.
   result is saved on the sensor, and the card picks it up within about a
   minute and a half. It also re-reads the map every 2 minutes, so changes made
   elsewhere appear without a reload.
-- **Reset to YAML** (confirmed) forgets every grid saved on the sensor.
+- **Reset to YAML** (confirmed) forgets every grid saved on the sensor, and
+  the mount.
 
 ![The Excluded tab: a strip by the window boxed out, with Auto-detect](../images/card-editor-excluded.png)
+
+### Sensor tab
+
+![The Sensor tab: Left corner picked, with the cells it doesn't cover listed](../images/card-editor-sensor.png)
+
+**Sensor** sets how the sensor is mounted (**Wall**, **Left corner**, **Right
+corner**) and **Mirror left and right**, for when people move the wrong way
+across the map.
+
+- **Saving:** a change counts as one change. It is sent to the sensor and
+  saved there, and replaces the YAML `mounting_position` and
+  `left_right_reverse` until those change.
+- **Zones and areas stay where they are in the room.** The map shows the part
+  the radar covers for the new mount; cells outside it are listed, because the
+  radar ignores them.
+- **Older firmware:** the tab needs firmware that can take the mount from Home
+  Assistant (`mount_settable` in the map); with older firmware it isn't shown.
 
 Saved grids replace the YAML ones until that YAML grid changes
 ([details](configuration.md#editing-grids-from-the-card)). How many zones

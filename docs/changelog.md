@@ -32,6 +32,10 @@ Compared with upstream it:
 
 **Added**
 
+- **Sensor tab in the card's map editor** ([dashboard.md](dashboard.md#sensor-tab)): set the
+  mount (wall, left or right corner) and the left/right mirror. Zones keep
+  their place in the room, cells the new mount doesn't cover are listed, and
+  the change is undoable and saved with the rest of the edit.
 - **Mount and mirror from Home Assistant** ([dashboard.md](dashboard.md#set_map_config-request)):
   - `set_map_config` takes `mounting_position` (`wall`, `left_corner`,
     `right_corner`) and `left_right_reverse`. They are sent to the radar at

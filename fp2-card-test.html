@@ -122,7 +122,10 @@
         overrides: { edge: false, exit: false, interference: false },
         zoneOverride: [false, false, false, false],
         labels: [null, null, null, null],
+        mount: "wall", lr: false, // as set from the card; the YAML has wall, no mirror
       };
+      const MOUNT_NAMES = { wall: "wall", left_corner: "left_upper_corner", right_corner: "right_upper_corner", left_upper_corner: "left_upper_corner", right_upper_corner: "right_upper_corner" };
+      const MOUNT_OFF = { wall: 1, left_upper_corner: 0, right_upper_corner: 2 };
       const zoneEntityNames = [
         { presence: "Bed Presence", motion: "Bed Motion", people: "Bed People Count", posture: "Bed Posture" },
         { presence: "Desk Presence" },
@@ -133,7 +136,9 @@
       fw.overrides.edge = fw.overrides.exit = fw.overrides.interference = true;
 
       const mapJson = () => ({
-        version: 2, mounting_position: "wall", grid_col_offset: OFF, left_right_reverse: false, posture_reports: true, heatmap: true,
+        version: 2, mounting_position: MOUNT_NAMES[fw.mount], grid_col_offset: MOUNT_OFF[MOUNT_NAMES[fw.mount]], left_right_reverse: fw.lr,
+        mount_settable: true, mount_overridden: fw.mount !== "wall" || fw.lr, yaml_mounting_position: "wall", yaml_left_right_reverse: false,
+        posture_reports: true, heatmap: true,
         edge_grid: fw.live.edge_grid, exit_grid: fw.live.exit_grid, interference_grid: fw.live.interference_grid,
         overrides: { ...fw.overrides },
         zones: fw.yamlLabels.map((yl, i) => ({
@@ -152,9 +157,14 @@
           fw.overrides = { edge: false, exit: false, interference: false };
           fw.zoneOverride = fw.yamlLabels.map(() => false);
           fw.labels = fw.yamlLabels.map(() => null);
+          fw.mount = "wall"; fw.lr = false;
           return { success: true, map: mapJson() };
         }
         const hexOk = (v) => typeof v === "string" && /^[0-9a-fA-F]{56}$/.test(v);
+        if ("mounting_position" in cfg && !MOUNT_NAMES[cfg.mounting_position]) return { success: false, error: "mounting_position must be wall, left_corner or right_corner" };
+        if ("left_right_reverse" in cfg && typeof cfg.left_right_reverse !== "boolean") return { success: false, error: "left_right_reverse must be true or false" };
+        if ("mounting_position" in cfg) fw.mount = cfg.mounting_position.replace("_upper", "");
+        if ("left_right_reverse" in cfg) fw.lr = cfg.left_right_reverse;
         for (const k of ["edge_grid", "exit_grid", "interference_grid"]) if (k in cfg && !hexOk(cfg[k])) return { success: false, error: "grids must be 56-character hex strings" };
         for (const z of cfg.zones || []) {
           if (!(z.index >= 0 && z.index < fw.yamlLabels.length)) return { success: false, error: "zone index out of range" };
