@@ -8,7 +8,8 @@ Two kinds of config entry:
   sensors and publishes it for the radar_firmware_update entity
   (docs/radar-ota.md#firmware-from-your-aqara-account).
 
-It also serves the Lovelace card and registers it with the frontend.
+It also serves the Lovelace card, registers it with the frontend, and tells
+the card which ESPHome actions belong to a device (map_actions.py).
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ from homeassistant.helpers import config_validation as cv, issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 
-from . import heatmap
+from . import heatmap, map_actions
 from .api import AqaraApiError, AqaraAppApi
 from .const import (
     CARD_FILE,
@@ -76,10 +77,11 @@ def account_title(region: str) -> str:
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Register the card, the import action and the heat-map API; import old entries."""
+    """Register the card, the import action and the card's APIs; import old entries."""
     await _register_card(hass)
     hass.async_create_task(_watch_card_resources(hass))
     heatmap.async_register_websocket(hass)
+    map_actions.async_register_websocket(hass)
 
     async def import_radar_image(call: ServiceCall) -> ServiceResponse:
         entries = [

@@ -289,6 +289,7 @@ class AqaraFP2Card extends HTMLElement {
     this._selectedTarget = null;
     this._lastUpdate = 0;
     this._pending = null;
+    this._actionLookups = new Map(); // device id -> { pending } or { answered, prefix, at }
     this._view = "live";
     this._heat = { range: "24h", filter: "all", tod: "all", days: "all", zone: "room", loading: false, error: null, data: null, key: null,
       fetchedAt: 0, lastSeen: null, hover: null, source: null, rows: null, rowsKey: null };
@@ -411,13 +412,22 @@ class AqaraFP2Card extends HTMLElement {
       device,
       roles,
       zones,
-      servicePrefix: this._servicePrefix(device, roles.targets, legacyBase),
+      servicePrefix: this._servicePrefix(deviceId, device, roles.targets, legacyBase),
     };
     return this._resolved;
   }
 
-  _servicePrefix(device, targetsId, legacyBase) {
+  // The device's map actions are esphome.<node name>_get_map_config. The
+  // Aqara FP2 integration reads the node name from the ESPHome config entry
+  // (_lookupActions), and its answer is final: a guess could pick another
+  // FP2's actions, and the editor would save to that unit. Without the
+  // integration, the prefix is guessed from the device and entity names,
+  // which a renamed device may no longer match.
+  _servicePrefix(deviceId, device, targetsId, legacyBase) {
     if (this._config.service_prefix) return this._config.service_prefix;
+    const looked = deviceId ? this._actionLookups.get(deviceId) : null;
+    if (looked?.pending) return null;
+    if (looked?.answered) return looked.prefix;
     const services = Object.keys(this._hass.services?.esphome || {});
     const prefixes = services.filter((s) => s.endsWith("_get_map_config")).map((s) => s.slice(0, -"_get_map_config".length));
     const guesses = [device?.name, device?.name_by_user, legacyBase].filter(Boolean).map(slugify);
@@ -433,11 +443,50 @@ class AqaraFP2Card extends HTMLElement {
     return !!(p && this._hass.services?.esphome?.[`${p}_${action}`]);
   }
 
+  // Asks the integration once per device which actions are the device's, then
+  // fetches the map. True while the answer is pending. No answer (the card on
+  // its own, or an older integration) leaves the guess in _servicePrefix.
+  _lookupActions(r) {
+    if (this._config.service_prefix || !r.deviceId || !this._hass.callWS) return false;
+    const known = this._actionLookups.get(r.deviceId);
+    if (known) return !!known.pending;
+    this._actionLookups.set(r.deviceId, { pending: true });
+    this._resolved = null;
+    this._hass
+      .callWS({ type: "aqara_fp2/map_actions", device_id: r.deviceId })
+      .then(
+        (res) => ({ answered: true, prefix: res?.prefix || null }),
+        () => ({ answered: false, prefix: null })
+      )
+      .then((answer) => {
+        this._actionLookups.set(r.deviceId, { ...answer, at: Date.now() });
+        this._resolved = null;
+        this._fetchMap();
+      });
+    return true;
+  }
+
+  // Drops an answer older than maxAge so the next fetch asks again: the node
+  // may have been renamed while the card is open.
+  _forgetLookup(deviceId, maxAge) {
+    const known = deviceId ? this._actionLookups.get(deviceId) : null;
+    if (!known || known.pending || Date.now() - known.at < maxAge) return false;
+    this._actionLookups.delete(deviceId);
+    this._resolved = null;
+    return true;
+  }
+
   async _fetchMap() {
     if (this._fetching || this._edit) return;
-    const r = this._resolve();
+    let r = this._resolve();
+    if (this._lookupActions(r)) return;
     if (!this._hasService("get_map_config")) {
+      if (this._forgetLookup(r.deviceId, 60000)) {
+        r = this._resolve();
+        if (this._lookupActions(r)) return;
+      }
       this._mapError = "missing_get";
+      this._lastFetch = Date.now();
       return;
     }
     this._fetching = true;
@@ -545,7 +594,8 @@ class AqaraFP2Card extends HTMLElement {
     const now = Date.now();
     const since = now - (this._lastFetch || 0);
     if (!this._mapConfig) {
-      const retry = this._mapError === "fetch_failed" ? since > 30000 : this._mapError === "missing_get" ? this._hasService("get_map_config") : true;
+      const retry =
+        this._mapError === "fetch_failed" ? since > 30000 : this._mapError === "missing_get" ? this._hasService("get_map_config") || since > 60000 : true;
       if (retry) this._fetchMap();
       return;
     }

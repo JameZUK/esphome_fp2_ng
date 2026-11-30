@@ -11,6 +11,8 @@
       and open http://localhost:8765/fp2-card-test.html
       It stubs the Home Assistant elements the card uses, and fakes the sensor:
       entities, two people walking around, and the get/set_map_config actions.
+      It also answers the Aqara FP2 integration's commands; add ?standalone to
+      the URL for the card on its own, without the integration.
     -->
     <style>
       :root, body.light {
@@ -281,6 +283,7 @@
 
       let saveEnabled = true;
       let archiveEnabled = true;
+      const standalone = new URLSearchParams(location.search).has("standalone"); // no Aqara FP2 integration
       const services = () => ({ esphome: { fp2_bedroom_get_map_config: {}, ...(saveEnabled ? { fp2_bedroom_set_map_config: {} } : {}) } });
 
       function makeHass() {
@@ -294,6 +297,12 @@
           callWS: async (msg) => {
             log(`callWS ${msg.type} ${msg.start_time || msg.start || "(all)"} → ${msg.end_time || msg.end}${msg.hours ? " hours " + msg.hours : ""}${msg.weekdays ? " days " + msg.weekdays : ""}${msg.cells ? ` cells ${msg.cells.length}` : ""}`);
             await new Promise((r) => setTimeout(r, 300));
+            if (msg.type === "aqara_fp2/map_actions") {
+              // Mirrors the integration: the node name from the device's ESPHome entry.
+              if (standalone) throw { code: "unknown_command", message: "Unknown command." };
+              const svc = services().esphome;
+              return { prefix: "fp2_bedroom", actions: ["get_map_config", "set_map_config"].filter((a) => svc[`fp2_bedroom_${a}`]) };
+            }
             if (msg.type === "aqara_fp2/heatmap") {
               // Mirrors the Aqara FP2 integration's archive (400 days kept).
               if (!archiveEnabled) throw { code: "unknown_command", message: "Unknown command." };
