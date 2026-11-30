@@ -143,6 +143,11 @@ come from the entity's progress in Home Assistant's history:
 That is about 90 s from Install to the new build. The radar reached Ready 45 s
 later, after the component's usual second init, and the ESP32 didn't reboot.
 
+Since then the same update, from build 99 to 100, has run on the three units
+migrated over the air (2026-11-29 and 2026-11-30), including one that was
+never on an Aqara account. Each reported build 100 without the ESP32
+rebooting. The log below is one of them.
+
 #### An update in the log
 
 The update of a unit migrated over the air, from build 99 to 100, on
@@ -394,13 +399,15 @@ stock images pass, modified ones fail.
 
 ## Known issues
 
-- **One full transfer so far.** With the stock trigger (0x0127 repeated until
-  the status-0 ACK, a 10 ms NRESET pulse, then the restarted radar's `C`) the
-  2026-11-29 transfer ran at about 15 ms per block, against about 720 ms with
-  the old trigger ([Tested](#tested)). Why the old trigger was so slow wasn't
-  traced. Earlier builds aborted at about 18–22 % when the radar sent CAN.
-  CAN is now ignored as in stock, and the full transfer completed. The
-  component still resends at once on NAK, where stock waits for its timeout.
+- **Four full transfers so far,** all to build 100: from 86 on the test
+  unit and from 99 on three migrated units ([Tested](#tested)). With the
+  stock trigger (0x0127 repeated until the status-0 ACK, a 10 ms NRESET
+  pulse, then the restarted radar's `C`) the logged transfers ran at about
+  15 ms per block, against about 720 ms with the old trigger. Why the old
+  trigger was so slow wasn't traced. Earlier builds aborted at about 18–22 %
+  when the radar sent CAN. CAN is now ignored as in stock, and every transfer
+  since has completed. The component still resends at once on NAK, where
+  stock waits for its timeout.
 - **Unknown (OPEN):** where the radar's receiver and QSPI erase routine live;
   what boot-parameter byte 1 does; whether stock sends the whole partition or
   a sub-range (the size passed to `0x400e7440` wasn't traced).

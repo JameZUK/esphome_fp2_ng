@@ -6,11 +6,13 @@ firmware, the bootstrap. You adopt the bootstrap in the ESPHome Device
 Builder, which installs the full esphome_fp2_ng config. The factory partition
 (`fctry`: calibration and HomeKit identity) is never touched.
 
-> **⚠ Lightly tested.** The tool has migrated two units end to end, and the
-> method was proven on a third with its prototype (see
-> [Test status](#test-status)). Expect rough edges. Use it only
-> if you could recover a unit over serial
-> ([Going back to stock](#going-back-to-stock)), and read the whole page first.
+> **⚠ Three units so far.** The tool has migrated two units end to end and
+> its prototype a third, each at the first attempt. All three were ESP32 rev
+> 1.1 units on radar build 99, and the tool ran from one Fedora machine with
+> one USB Wi-Fi adapter; other distributions, adapters and stock versions
+> are untried ([Test status](#test-status)). Use it only if you could
+> recover a unit over serial ([Going back to stock](#going-back-to-stock)),
+> and read the whole page first.
 
 It is for experienced Linux users. It drives a Wi-Fi adapter and the
 firewall, and replaces the FP2's firmware.
@@ -47,15 +49,15 @@ only way back to stock.
 
 | Part | Status |
 |------|--------|
-| The method: pairing, the dispatcher push, the stock updater, the stock bootloader booting ESP-IDF 5.5 with Wi-Fi | CONFIRMED on one unit (stock app 1.3.3, radar build 99, ESP32 rev 1.1), 2026-11-29, with the tool's prototype |
-| Backup canary: boot revert first, full 16 MB backup verified by SHA-256, reboot to stock | CONFIRMED on that unit (prototype); CONFIRMED in QEMU with the packaged tool's patched canary |
-| ESPHome on the stock bootloader, ESPHome OTA, radar update 99 → 100 afterwards | CONFIRMED on that unit |
+| The method: pairing, the dispatcher push, the stock updater, the stock bootloader booting ESP-IDF 5.5 with Wi-Fi | CONFIRMED on three units (ESP32 rev 1.1, radar build 99): the first (stock app 1.3.3) on 2026-11-29 with the tool's prototype, two more on 2026-11-30 with the packaged tool |
+| Backup canary: boot revert first, full 16 MB backup verified by SHA-256, reboot to stock | CONFIRMED on all three units: the prototype's canary on the first, the packaged tool's patched canary on the other two. All three backups checked again afterwards: the whole image and each of its 10 partitions match its manifest. Also CONFIRMED in QEMU |
+| ESPHome on the stock bootloader, ESPHome OTA, radar update 99 → 100 afterwards | CONFIRMED on all three units |
 | Key sources: stock app image, stock flash backup, Aqara's CDN | CONFIRMED (real files) |
 | Wi-Fi layer: adapter detection, fresh scans, hotspot, firewalld ports, servers bound to the hotspot, cleanup (also after Ctrl-C and kill) | CONFIRMED on one machine (Fedora 44, NetworkManager, Realtek RTL8814AU USB dongle) |
 | The packaged tool migrating a unit end to end | CONFIRMED on two units (radar build 99, ESP32 rev 1.1), 2026-11-30: `fp2-migrate` 2.3.0 from the release, Fedora 44 with the RTL8814AU dongle. 3 min 10 s from the first scan to "Done" with `--no-wifi`; 3 min 34 s with the Wi-Fi step (below) |
 | The bootstrap on a unit, and its Wi-Fi step through the captive portal | CONFIRMED both ways, 2026-11-30: from a phone (`--no-wifi`), and by the tool itself (`--wifi-ssid`, password at its prompt), first time. The tool's step took 44 s, from starting to look for the bootstrap's hotspot to "The FP2 joined …" |
-| Adoption in the ESPHome Device Builder | Not discovered with the unit on another VLAN than the Device Builder (mDNS). The hand-written config ([After the migration](#after-the-migration), step 2) CONFIRMED, and Home Assistant's ESPHome integration then took the API key from the Device Builder. Adopt itself is OPEN |
-| `--aqara-login` | OPEN (not run against a live account) |
+| Adoption in the ESPHome Device Builder | Not discovered on either run: the units were on another VLAN than the Device Builder (mDNS). The hand-written config ([After the migration](#after-the-migration), step 2) CONFIRMED, and Home Assistant's ESPHome integration then took the API key from the Device Builder. Adopt itself is OPEN |
+| `--aqara-login`: Aqara's key from the app your account is offered, instead of the CDN copy | Not yet run with a real Aqara account: the default CDN download worked on all three units. It ports the Aqara FP2 integration's login, which is in use, but the port itself is untried. It finds nothing when all your FP2s are on the latest app |
 | ufw, other distributions, other adapters, other stock versions | OPEN |
 
 Unit tests cover the image checks and patching, the key search, the protocol,
