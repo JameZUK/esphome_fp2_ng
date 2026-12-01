@@ -3,7 +3,8 @@
 Moves a stock Aqara FP2 to ESPHome (esphome_fp2_ng) over the air: a full
 flash backup first, then an ESPHome bootstrap that you adopt in the ESPHome
 Device Builder. No case opening, no soldering. Linux, NetworkManager, root,
-and a Wi-Fi adapter with hotspot (AP) mode.
+and a Wi-Fi adapter with 2.4 GHz hotspot (AP) mode
+([which adapters work](../../docs/ota-migration.md#choosing-a-wi-fi-adapter)).
 
 > **⚠ New.** Three units migrated so far, each at the first attempt: one
 > with the tool's prototype, two with the released tool. All three were

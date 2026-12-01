@@ -77,7 +77,8 @@ the servers and the signal handling (`python -m unittest discover -s tests`).
   `dnsmasq` to share a hotspot).
 - **A Wi-Fi adapter with AP mode.** The tool takes it over for the run. A USB
   dongle keeps your computer's own connection up; with a single adapter, that
-  connection drops for the run (about 10 minutes).
+  connection drops for the run (about 10 minutes). Which adapters work:
+  [Choosing a Wi-Fi adapter](#choosing-a-wi-fi-adapter).
 - **The FP2 within a few metres**, and its power lead.
 - **The Wi-Fi name and password** the FP2 should join. They go only to the FP2.
 - **An ESPHome Device Builder** (the Home Assistant add-on or standalone).
@@ -90,6 +91,58 @@ copy of app 1.3.6 from Aqara's CDN, or a stock image you give it
 (`--stock-image`; app images and flash backups are on GitHub), or the app your
 Aqara account is offered (`--aqara-login`). The key is found by its SHA-256,
 so any stock build works.
+
+### Choosing a Wi-Fi adapter
+
+The adapter joins the FP2's setup hotspot, then runs the tool's own hotspot
+for the FP2 to join. So it needs:
+
+- **AP (access point) mode on 2.4 GHz.** The FP2's ESP32 has 2.4 GHz only,
+  and the tool's hotspot runs on channel 6. 5 GHz doesn't matter.
+- **A driver in the Linux kernel**, so NetworkManager can run a hotspot with
+  it. Drivers built from outside the kernel are where most AP mode trouble
+  comes from.
+
+**Check what you have.** `fp2-migrate doctor` lists every adapter with
+`hotspot OK` or `no AP mode`. By hand, `iw list` shows `* AP` under
+"Supported interface modes" for an adapter that can do it.
+
+**Which kind.**
+- **A USB dongle is best:** your computer stays on its own Wi-Fi.
+- **A laptop's built-in card** works if it has AP mode, but your Wi-Fi drops
+  for the run. Many Intel cards (`iwlwifi`) do: `doctor` reports
+  `hotspot OK` for the Intel card in the test laptop, though no run used it.
+
+Adapters with in-kernel drivers and AP mode:
+
+| Adapter (examples) | Chipset, driver | Status |
+|--------------------|-----------------|--------|
+| A USB dongle with Realtek RTL8814AU | RTL8814AU, `rtw88_8814au` | CONFIRMED: the runs of 2026-11-30 and 2026-12-01, Fedora 44 (kernel 7.3 on 2026-12-01). AP mode needs a recent kernel; older advice warns against this chip because of its out-of-kernel drivers |
+| ALFA AWUS036ACHM, Panda PAU0B, Asus USB-AC51 | MediaTek MT7610U, `mt76x0u` | Expected to work: listed as "outstanding for 2.4 GHz AP mode" |
+| ALFA AWUS036ACM, Panda PAU0D | MediaTek MT7612U, `mt76x2u` | Expected to work: in-kernel since Linux 4.19, with AP mode |
+| Brostrend AX9L, EDUP EP-AX1672, Panda PAU0F, ALFA AWUS036AXM | MediaTek MT7921AU, `mt7921u` | Expected to work: AP mode from Linux 5.19 (6.6 or later recommended) |
+| Panda PAU03, PAU04 (2.4 GHz only) | Ralink RT5370, `rt2800usb` | Expected to work: AP mode in the kernel's driver table |
+| ALFA AWUS036NHA (2.4 GHz only) | Atheros AR9271, `ath9k_htc` | Expected to work: AP mode in the kernel's driver table |
+
+"Expected to work" means the chipset's in-kernel driver supports AP mode,
+but no fp2-migrate run has used it yet. Please report how it went in an
+issue. The source for most of this is
+[morrownr's USB-WiFi list](https://github.com/morrownr/USB-WiFi), which keeps
+these adapters current, and the kernel's
+[driver table](https://wireless.docs.kernel.org/en/latest/en/users/drivers.html).
+
+Avoid:
+- **MediaTek MT7601U** sticks: client mode only, no AP mode.
+- **Adapters that need a driver from outside the kernel.**
+- **Listings that don't name the chipset.** Look-alike products often use
+  another one.
+
+A Raspberry Pi's built-in Wi-Fi (`brcmfmac`) has AP mode, and Raspberry Pi
+OS uses NetworkManager, so a Pi may do as the migration machine. That is
+untried.
+
+Going back to stock (`restore-stock`) needs no special adapter: it runs from
+any machine that can reach the FP2 on your network.
 
 ## What changes
 
@@ -477,6 +530,8 @@ flash before boot, and reboot into stock.
   can be minutes old.
 - **"choose the adapter with --interface".** More than one adapter could be
   used, or none is free. `doctor` lists them.
+- **"no Wi-Fi adapter with AP mode".** None of your adapters can run a
+  hotspot. See [Choosing a Wi-Fi adapter](#choosing-a-wi-fi-adapter).
 - **The canary never reports in.** It pointed the boot back at stock before
   anything else, so the FP2 runs stock again: run the tool again.
   `canary.log` has what it sent.

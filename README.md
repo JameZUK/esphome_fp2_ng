@@ -112,7 +112,8 @@ Forked from [hansihe/esphome_fp2](https://github.com/hansihe/esphome_fp2).
 
 - **Over the air, no disassembly** (three units so far;
   [test status](docs/ota-migration.md#test-status)). On a Linux machine with
-  NetworkManager and a Wi-Fi adapter that can run a hotspot:
+  NetworkManager and a Wi-Fi adapter that can run a hotspot
+  ([which adapters](docs/ota-migration.md#choosing-a-wi-fi-adapter)):
 
   ```bash
   pipx install "git+https://github.com/JameZUK/esphome_fp2_ng#subdirectory=tools/fp2-migrate"
@@ -218,7 +219,9 @@ are described in [scripts/README.md](scripts/README.md).
 
 - An Aqara FP2, a 3.3 V USB-serial adapter and a soldering iron, for the
   one-off serial flash; or, for the over-the-air migration, Linux with
-  NetworkManager and a Wi-Fi adapter that can run a hotspot. Going back to
+  NetworkManager and a Wi-Fi adapter that can run a 2.4 GHz hotspot (AP
+  mode): see [which adapters work](docs/ota-migration.md#choosing-a-wi-fi-adapter).
+  A USB dongle is best. Going back to
   stock (`fp2-migrate restore-stock`) needs only Python 3.10+ on a machine
   that can reach the FP2.
 - ESPHome 2025.12 or newer with the ESP-IDF framework (tested with 2025.12.4
