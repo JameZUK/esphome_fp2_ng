@@ -235,7 +235,7 @@ copy it with the card editor's **YAML** button.
 
 | Key | Type | Reports | Name |
 |-----|------|---------|------|
-| `radar_state` | text_sensor | `Booting`, `Init sent`, `Re-init`, `Ready`, `Presence`, `Sleep`, `No response`, `Lost` | Radar State |
+| `radar_state` | text_sensor | `Booting`, `Init sent`, `Ready`, `Presence`, `Sleep`, `No response`, `Lost` | Radar State |
 | `calibration_status` | text_sensor | What Auto-detect is doing: `Idle`, `Room boundaries: 40%`, `… done, 52 cells`, `… no result` ([Room setup buttons](#room-setup-buttons-and-auto-calibration)) | Calibration |
 | `radar_temperature` | sensor (°C) | Radar chip temperature (0x0128) | Radar Temperature |
 | `radar_software_version` | text_sensor | Radar firmware build (0x0102) | Radar Version |
@@ -412,7 +412,7 @@ device. In Sleep Monitoring, `radar_temperature` is read once per radar boot.
 
 To switch, pick a mode in **Operating Mode** (0x0116). The radar saves its
 settings and restarts into the matching image in about 5–10 s; `radar_state`
-goes `Booting` → `Init sent` → `Re-init` → `Ready` (`Sleep` in Sleep
+goes `Booting` → `Init sent` → `Ready` (`Sleep` in Sleep
 Monitoring). Entities the new mode doesn't produce are cleared: sleep
 entities outside Sleep Monitoring, `fall_detection` outside the fall modes,
 and zone, motion, count, posture and target entities in Sleep Monitoring.
@@ -521,9 +521,10 @@ mode except Fall Detection, whatever **Report Targets** says.
 ## Radar init and watchdog
 
 - **Init.** The radar's first heartbeat after a reset comes from its boot
-  code, before it is ready. The component sends its settings at the next
-  heartbeat, once the radar is running (about 3 s after a reset), and again
-  45 s later. It publishes "no occupancy" states only once per radar boot
+  code, before it is ready. The component sends its settings once, at the
+  next heartbeat, once the radar is running (about 3 s after a reset).
+  `radar_state` shows `Ready` when the radar has acknowledged them all, under
+  a second later. It publishes "no occupancy" states once per radar boot
   ([protocol.md](protocol.md#component)).
 - **After flashing,** target tracking starts at once, but presence reports
   can take a few minutes.

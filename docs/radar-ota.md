@@ -140,8 +140,9 @@ come from the entity's progress in Home Assistant's history:
 | Transfer, 2,369 blocks | 35 s |
 | Radar restarts and reports build 100 | 1 s |
 
-That is about 90 s from Install to the new build. The radar reached Ready 45 s
-later, after the component's usual second init, and the ESP32 didn't reboot.
+That is about 90 s from Install to the new build, and the ESP32 didn't reboot.
+The radar reached Ready 45 s later, after the component's second init, which
+was removed on 2026-12-01: Ready now follows the first init within a second.
 
 Since then the same update, from build 99 to 100, has run on the three units
 migrated over the air (2026-11-29 and 2026-11-30), including one that was
@@ -177,8 +178,10 @@ replaced). The image came from the Aqara FP2 integration's manifest.
 ```
 
 - **0x0102 = 0x64:** the radar reports build 100 after its restart.
-- **Radar State:** "Init sent" after the first settings burst. It only
-  shows "Ready" after the component's second burst, 45 s later.
+- **Radar State:** "Init sent" after the first settings burst. Here it
+  showed "Ready" only after the component's second burst, 45 s later. Since
+  2026-12-01 there is no second burst: "Ready" follows once the radar has
+  acknowledged the first one.
 - **Uptime:** 161 s at the new build, so the ESP32 kept running throughout.
 
 ### Firmware from your Aqara account

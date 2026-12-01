@@ -579,6 +579,20 @@ for it. The component doesn't send it.
     frame apart after that. A reset during a save leaves a bad CRC: the next
     boot reports `app flash Area check fail` on 0x0201 (seen once, a reset
     4.65 s after a zone change). The component's init sends the zones again.
+- **The first init burst is applied and holds** (CONFIRMED 2026-12-01, FW1
+  build 100). Writes sent once the frame loop runs (frame 8) take effect at
+  once and are still in place 45 s later:
+  - **Method:** make the radar's saved value differ from the one the burst
+    sends. 0x0163's handler (`0x19164`) ignores a repeat. A change that moves
+    the sensitivity (to 3 when on, back to the saved value when off) is
+    answered with a READ_RESPONSE 0x0111. The handler saves 30 frames later;
+    `0x22668` only passes the sensitivity to the DSS. Switch the pet filter,
+    then reset the radar within 0.1 s of that answer, before the save, so it
+    boots with the old value.
+  - **Filter on:** the first burst's 0x0163 = 1 was answered with 0x0111 = 3,
+    48 ms after init fired. A second burst 42 s later got no answer.
+  - **Filter off:** the same, with 0x0111 = 2 (the saved sensitivity back).
+  - **Control:** 8 bursts with nothing changed got no answer.
 - **Frame period:** FW3 70 ms (CONFIRMED); FW1 149 ms (CONFIRMED, 2026-11-30: the per-frame heartbeat's interval, 8 frames, measured by the component; the 180- and 50-frame auto-detections took 27.0 s and 7.4 s).
 
 ### Stock ESP32 (CONFIRMED)
@@ -617,12 +631,19 @@ for it. The component doesn't send it.
    2. Grids: 0x0110, 0x0109, 0x0107 (empty unless configured).
    3. Per zone 0x0114 and 0x0151, then 0x0202, then 0x0153 per zone.
    4. READs of 0x0102, 0x0116, 0x0128 and 0x0101.
-4. Publish "no occupancy" states, on the first init of each radar boot only.
-5. Send the whole burst again 45 s after the radar's first heartbeat. This
-   re-arms on every radar reset or mode change. A third burst, on the first
-   0x0128 of each boot, was dropped on 2026-11-30: only FW1 reports 0x0128
-   early (frame 8); FW2 reports it every 300 frames and FW3 only answers READs
-   of it.
+4. Publish "no occupancy" states, once per radar boot.
+5. When every command of the burst is done, log how long it took and set
+   `radar_state` from "Init sent" to "Ready". A command is done once its ACK
+   arrives (WRITE), it is sent (READ), or it is dropped after 3 tries. Any
+   dropped SubID is logged; the radar keeps its saved value for it.
+   - On FW1 the burst takes under a second. In 6 bursts on 2026-12-01, two
+     needed one retry each (0x0109 and 0x0170, about 0.55 s in, in the pause
+     after frame 8), and none dropped a WRITE.
+   - The burst runs once per radar boot. Two more bursts were dropped:
+     - one 45 s after the first heartbeat, on 2026-12-01: the first burst
+       holds (see Startup above);
+     - one on the first 0x0128 of each boot, on 2026-11-30: only FW1 reports
+       0x0128 early (frame 8), FW2 every 300 frames, and FW3 only when READ.
 
 Stock does send a startup burst, so whether FW3 needs the `emulate_stock` skip
 is OPEN. The component never sends READs of 0x0112 or 0x0156 (the READ

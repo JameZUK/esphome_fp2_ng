@@ -334,6 +334,7 @@ struct FP2Command {
   uint32_t last_send_time;
   uint8_t retry_count;
   uint8_t seq{0};  // sequence number of the last transmission
+  bool init_burst{false};  // part of the init burst (see init_burst_done_())
 };
 
 class FP2LocationSwitch : public switch_::Switch {
@@ -1208,12 +1209,17 @@ protected:
   uint32_t last_rx_byte_millis_{0};       // for the partial-frame timeout
   uint32_t post_ota_reset_deadline_{0};    // after a good OTA: reset only if no heartbeat by then
   // Per-radar-boot init bookkeeping (reset whenever the radar restarts).
-  bool reinit_done_{false};                // the 45 s re-init has run for this boot
   uint8_t heartbeats_this_boot_{0};        // heartbeats since the radar restarted (init waits for 2)
   // The radar's frame loop runs: its second heartbeat since it restarted (the
   // first comes from its boot code). Until then the command queue holds.
   bool radar_running_() const { return heartbeats_this_boot_ >= 2; }
-  uint32_t first_heartbeat_millis_{0};     // first heartbeat of this boot
+  // The init burst's commands carry FP2Command::init_burst. Once none is left
+  // in the queue (ACKed, sent, or dropped), init_burst_done_() says Ready.
+  bool init_burst_active_{false};
+  uint32_t init_burst_started_millis_{0};
+  std::vector<uint16_t> init_burst_dropped_;  // SubIDs the radar never ACKed
+  void pop_command_();                     // pop the queue front; notices the end of the burst
+  void init_burst_done_();
   bool awaiting_mode_restart_{false};      // WORK_MODE queued; ignore old-firmware heartbeats
   bool boot_states_published_{false};      // "no occupancy" states published for this boot
   // Radar watchdog: any valid frame counts as life.
