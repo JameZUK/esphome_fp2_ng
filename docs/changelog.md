@@ -40,9 +40,12 @@ Compared with upstream it:
     checks it before it switches, and a refused image leaves it on ESPHome.
   - It refuses anything but the FP2's stock app.
   - Tested on one unit on 2026-12-01: sent in 15 s, and the unit came up on
-    stock in setup mode.
+    stock in setup mode. Migrating it again afterwards worked too.
   - Serial is still the way back for units flashed over serial, and to
     restore a backup's exact flash.
+- **fp2-migrate explains a missing bootstrap hotspot.** A unit that ran
+  ESPHome before joins the Wi-Fi ESPHome saved, instead of showing
+  `fp2-migrate-setup`. The message now says so, and where to find the unit.
 
 **Changed**
 
