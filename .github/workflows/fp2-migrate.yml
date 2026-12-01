@@ -1,6 +1,8 @@
 # fp2-migrate: unit tests, and the two images it pushes (backup canary and
 # ESPHome bootstrap). On a published release the images and payloads.json
-# are attached to it, where fp2-migrate downloads them from.
+# are attached to it, where fp2-migrate downloads them from, and so is the
+# card: once a release has assets, the Marketplace (and HACS) take a
+# Dashboard download from them, not from the repository.
 name: fp2-migrate
 
 on:
@@ -71,3 +73,36 @@ jobs:
           TAG: ${{ github.event.release.tag_name }}
         working-directory: tools/fp2-migrate/payloads/out
         run: gh release upload "$TAG" fp2-backup-canary.bin fp2-bootstrap.bin payloads.json --clobber
+
+  card:
+    # The card on its own (Marketplace category Dashboard) needs card.js among
+    # the release assets, or the install fails with "The installed content
+    # has no card.js" (issue #42).
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # gh release upload
+    steps:
+      - uses: actions/checkout@v4
+      - name: The card is the integration's copy
+        run: cmp card.js custom_components/aqara_fp2/frontend/aqara-fp2-card.js
+      - name: Attach the card to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" card.js --clobber
+
+  release-check:
+    # The real release, after both uploads: what a Dashboard install and
+    # fp2-migrate will find (scripts/check_release_assets.py; tests in
+    # tests/test_release_packaging.py). Runs even if an upload failed.
+    needs: [payloads, card]
+    if: always() && github.event_name == 'release'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: python3 scripts/check_release_assets.py "$TAG" --require-fp2-migrate

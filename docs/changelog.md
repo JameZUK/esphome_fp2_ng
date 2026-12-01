@@ -28,6 +28,22 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
+## Unreleased
+
+**Fixed**
+
+- **The card on its own didn't install** from the Marketplace (category
+  Dashboard) or HACS: "The installed content has no card.js" (#42).
+  - Once a release has assets, both take a Dashboard download from them, not
+    from the repository. Since v2.2.0 every release carries the fp2-migrate
+    images, and card.js wasn't among them.
+  - Each published release now gets card.js attached as well, and CI then
+    checks the release (`scripts/check_release_assets.py`). Tests on every
+    pull request keep the workflows to it (`tests/test_release_packaging.py`).
+  - v2.2.0 to v2.5.2 had their own tag's card.js attached on 2026-12-01, so
+    every release installs.
+  - The integration, which includes the card, was never affected.
+
 ## 2026-11-30: v2.5.2
 
 Release v2.5.2.

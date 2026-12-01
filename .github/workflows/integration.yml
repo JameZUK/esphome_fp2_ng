@@ -1,11 +1,12 @@
-# Checks for the Aqara FP2 Home Assistant integration and the card it ships.
+# Checks for the Aqara FP2 Home Assistant integration, the card it ships, and
+# how releases are packaged (tests/test_release_packaging.py).
 name: Integration
 
 on:
   push:
-    paths: ["custom_components/**", "tests/**", "card.js", "hacs.json", "pyproject.toml", ".github/workflows/integration.yml"]
+    paths: ["custom_components/**", "tests/**", "card.js", "hacs.json", "pyproject.toml", ".github/workflows/**", "scripts/check_release_assets.py"]
   pull_request:
-    paths: ["custom_components/**", "tests/**", "card.js", "hacs.json", "pyproject.toml", ".github/workflows/integration.yml"]
+    paths: ["custom_components/**", "tests/**", "card.js", "hacs.json", "pyproject.toml", ".github/workflows/**", "scripts/check_release_assets.py"]
   workflow_dispatch:
 
 jobs:
@@ -33,8 +34,8 @@ jobs:
           python-version: "3.13"
       - name: Install test dependencies
         run: pip install pytest-homeassistant-custom-component
-      - name: Integration tests
-        run: python -m pytest tests/aqara_fp2 -q
+      - name: Integration and release packaging tests
+        run: python -m pytest tests -q
       - name: The bundled card matches card.js
         run: cmp card.js custom_components/aqara_fp2/frontend/aqara-fp2-card.js
       - name: Card syntax
