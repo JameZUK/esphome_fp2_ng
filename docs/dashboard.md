@@ -183,10 +183,18 @@ the recorder keeps (its `keep_days`), and says where the history starts.
    **Objects** or **Sensor** (see below). The tabs, the drawing tools,
    **Undo**, **Redo** and **Save** are above the map; what the tab sets is
    below it.
-3. On **Zones**, pick the zone, its **Name**, its **Sensitivity** (Low,
-   Medium, High) and its **Colour** (Auto, or one of ten). The name and the
-   colour are saved on the sensor and shown on every dashboard. Clear the name
-   to go back to the YAML one; entity names don't change.
+3. On **Zones**, pick the zone, its **Name**, its **Type**, its
+   **Sensitivity** (Low, Medium, High) and its **Colour** (Auto, or one of
+   ten). The name and the colour are saved on the sensor and shown on every
+   dashboard. Clear the name to go back to the YAML one; entity names don't
+   change.
+   - **Type** is what the zone is, from the Aqara app's list (Sofa area, Bed,
+     Desk and so on), grouped by room. Picking one sets the sensitivity Aqara
+     recommends for it, which you can change after. The radar acts only on
+     Bed ([configuration.md](configuration.md#zones-and-grids)).
+   - **Sensitivity** is how long the radar keeps tracking someone who sits
+     still in the zone: use High for seats and beds, Low where moving things
+     cause ghosts.
 4. Draw on the map with a tool:
    - **Brush** paints cell by cell, **Box** fills the rectangle you drag, and
      **Move** drags the whole zone or layer (it stops at the grid's edge).
@@ -457,15 +465,19 @@ user's 14 columns as they were.
 | `edge_grid`, `exit_grid`, `interference_grid` | The live grids (all zeros if unset) |
 | `learned_exit_grid` | Entrances the radar learned itself, once it has sent them |
 | `overrides` | `{edge, exit, interference}`: `true` where a saved edit replaces the YAML grid |
-| `zones[]` | `index` (YAML position, from 0), `id` (radar zone ID), `label` (the name shown), `yaml_label`, `label_overridden` (a name saved from the card), `color` (0 automatic, 1–10 the card's palette), `sensitivity` (1–3), `grid`, `overridden`, `name` (presence entity name, for older cards), `entities` (`presence`, `motion`, `people`, `posture` friendly names) |
+| `zones[]` | `index` (YAML position, from 0), `id` (radar zone ID), `label` (the name shown), `yaml_label`, `label_overridden` (a name saved from the card), `color` (0 automatic, 1–10 the card's palette), `sensitivity` (1–3), `type` and `yaml_type` (zone type keys, `""` for none; firmware with zone types only), `grid`, `overridden`, `name` (presence entity name, for older cards), `entities` (`presence`, `motion`, `people`, `posture` friendly names) |
 
 ### `set_map_config` request
 
 One string variable, `config`, holding JSON. Every key is optional, but the
 request must change something. In a zone entry, `index` is required;
-`grid`, `sensitivity` (1 low, 2 medium, 3 high) and `label` are optional.
-A `label` of at most 31 bytes renames the zone; an empty one goes back to the
-YAML name. A rename alone doesn't resend the zone to the radar.
+`grid`, `sensitivity` (1 low, 2 medium, 3 high), `label` and `type` are
+optional. A `label` of at most 31 bytes renames the zone; an empty one goes
+back to the YAML name. A rename alone doesn't resend the zone to the radar.
+`type` is a zone type key such as `"sofa_area"` or `"bed"`, or `""` for none
+([configuration.md](configuration.md#zones-and-grids)); it is saved on the
+sensor and sent to the radar as 0x0152, and **Reset to YAML** puts the YAML
+type back. It doesn't change the sensitivity: the card sends that too.
 
 `objects` replaces the list of objects (up to 16; names up to 15 bytes). A
 zone entry's `color` (0–10) sets its colour on every dashboard. Neither has a

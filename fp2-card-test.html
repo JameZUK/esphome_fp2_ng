@@ -118,6 +118,8 @@
         yaml: { edge_grid: "0".repeat(56), exit_grid: "0".repeat(56), interference_grid: "0".repeat(56),
           zones: [[userHex(bed), 3], [userHex(desk), 2], ["0".repeat(56), 2], ["0".repeat(56), 2]] },
         yamlLabels: ["Bed", "Desk", "Zone Slot 1", "Zone Slot 2"],
+        yamlTypes: ["bed", "", "", ""], // zone types (0x0152), as in the YAML
+        types: ["bed", "", "", ""],
         live: null,
         overrides: { edge: false, exit: false, interference: false },
         zoneOverride: [false, false, false, false],
@@ -190,11 +192,17 @@
         overrides: { ...fw.overrides },
         zones: fw.yamlLabels.map((yl, i) => ({
           index: i, id: i + 1, label: fw.labels[i] || yl, yaml_label: yl, label_overridden: !!fw.labels[i], color: fw.colors[i], sensitivity: fw.live.zones[i].sensitivity,
+          type: fw.types[i], yaml_type: fw.yamlTypes[i],
           grid: fw.live.zones[i].grid, overridden: fw.zoneOverride[i], name: zoneEntityNames[i].presence, entities: zoneEntityNames[i],
           ...(i >= 2 ? { slot: i - 1 } : {}),
         })),
       });
 
+      // ZONE_TYPES in fp2_component.cpp; "" and "none" clear the type.
+      const ZONE_TYPE_KEYS = ["", "none", "television_area", "sofa_area", "fitness_area", "entertainment_area", "reading_area", "storage_area",
+        "cloth_drying_area", "green_plant_area", "leisure_area", "dressing_table", "closet", "desk", "deck_chair", "wardrobe", "bed",
+        "dining_table", "refrigerator", "wine_cabinet", "shower_area", "bathtub_area", "toilet_area", "wash_basin", "cooking_area",
+        "conference_table", "negotiation_area", "office_cubicle", "rest_area", "stairs", "corridor", "intersection"];
       // Mirrors FP2Component::apply_map_json_.
       function setMap(cfgStr) {
         let cfg;
@@ -204,6 +212,7 @@
           fw.overrides = { edge: false, exit: false, interference: false };
           fw.zoneOverride = fw.yamlLabels.map(() => false);
           fw.labels = fw.yamlLabels.map(() => null);
+          fw.types = [...fw.yamlTypes];
           fw.mount = "wall"; fw.lr = false;
           fw.settings = JSON.parse(JSON.stringify(fw.yamlSettings));
           return { success: true, map: mapJson() };
@@ -233,12 +242,14 @@
           if ("grid" in z && !hexOk(z.grid)) return { success: false, error: "zone grids must be 56-character hex strings" };
           if ("sensitivity" in z && !(z.sensitivity >= 1 && z.sensitivity <= 3)) return { success: false, error: "zone sensitivity must be 1 (low), 2 (medium) or 3 (high)" };
           if ("label" in z && (typeof z.label !== "string" || new TextEncoder().encode(z.label.trim()).length > 31)) return { success: false, error: "zone labels can be at most 31 bytes" };
+          if ("type" in z && !(typeof z.type === "string" && ZONE_TYPE_KEYS.includes(z.type))) return { success: false, error: "unknown zone type" };
         }
         for (const k of ["edge_grid", "exit_grid", "interference_grid"]) if (k in cfg) { fw.live[k] = cfg[k]; fw.overrides[k.replace("_grid", "")] = true; }
         for (const z of cfg.zones || []) {
           if (z.grid) fw.live.zones[z.index].grid = z.grid;
           if (z.sensitivity) fw.live.zones[z.index].sensitivity = z.sensitivity;
           if ("label" in z) { const l = z.label.trim(); fw.labels[z.index] = l && l !== fw.yamlLabels[z.index] ? l : null; }
+          if ("type" in z) fw.types[z.index] = z.type === "none" ? "" : z.type;
           if ("grid" in z || "sensitivity" in z) fw.zoneOverride[z.index] = true;
         }
         return { success: true, map: mapJson() };

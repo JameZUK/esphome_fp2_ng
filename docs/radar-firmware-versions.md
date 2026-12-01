@@ -141,7 +141,7 @@ What does change:
 | Change | Effect |
 |--------|--------|
 | FW1 no longer learns entrances (the learner `0xce58` and its 0x0109 report `0x17a2c` are gone) | The card's dashed "learned" entrances never appear. A grid learned under an older build stays in the radar's flash; an all-zero write doesn't clear it, a non-zero write then zeros does |
-| FW1 tracking: the edge-dependent smoothing factor is fixed at 0.1, and dying tracks need an extra flag to be reported | Probably fewer stale targets; presence may clear sooner (LIKELY, untested) |
+| FW1 tracking: the edge-dependent smoothing factor is fixed at 0.1, and a track marked hidden (behind a closer person, as seen from the sensor) is no longer reported at all (report b99 `0xb6e4`, b100 `0xbb24`) | Fewer ghost targets, but a real second person standing or sitting behind another one isn't counted until they step out of that line of sight and move 1 m ([firmware.md](firmware.md#hidden-behind-someone-0x1cd44)) |
 | FW2 no longer measures the ceiling height or reports 0x0178 | Set `overhead_height` for the fall modes; otherwise 220 cm. Heights over 4 m stop counting |
 | FW2 bed-height floor is 31 cm (was 55) | The default 40 is unaffected |
 | FW2 fall scoring retuned, plus one extra 0x0201 debug string per fall | Fall accuracy needs a device test |

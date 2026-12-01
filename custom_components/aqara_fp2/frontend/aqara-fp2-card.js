@@ -70,6 +70,25 @@ const TRAIL_POINTS = 40;
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 const ZONE_COLORS = ["#4f8ef7", "#b46ee0", "#26a69a", "#f0a030", "#ec5f9a", "#5c6bc0", "#8bc34a", "#a1887f", "#26c6da", "#d4c22a"];
+// Zone types as in the Aqara app (sent to the radar as 0x0152), grouped by the
+// first number of Aqara's type ID: [key, name, the zone sensitivity Aqara
+// recommends]. Picking one sets the zone's sensitivity to that. The radar
+// itself only acts on Bed.
+const ZONE_TYPE_GROUPS = [
+  ["Living room", [["television_area", "Television area", 1], ["sofa_area", "Sofa area", 3], ["fitness_area", "Fitness area", 2],
+    ["entertainment_area", "Entertainment area", 2], ["reading_area", "Reading area", 3], ["storage_area", "Storage area", 1]]],
+  ["Balcony", [["cloth_drying_area", "Cloth drying area", 1], ["green_plant_area", "Green plant area", 1], ["leisure_area", "Leisure area", 1]]],
+  ["Bedroom", [["bed", "Bed", 3], ["dressing_table", "Dressing table", 3], ["closet", "Closet", 1], ["desk", "Desk", 3],
+    ["deck_chair", "Deck chair", 3], ["wardrobe", "Wardrobe", 1]]],
+  ["Dining room", [["dining_table", "Dining table", 3], ["refrigerator", "Refrigerator", 2], ["wine_cabinet", "Wine cabinet", 2]]],
+  ["Bathroom", [["shower_area", "Shower area", 2], ["bathtub_area", "Bathtub area", 3], ["toilet_area", "Toilet area", 3]]],
+  ["Kitchen", [["wash_basin", "Wash basin", 2], ["cooking_area", "Cooking area", 1]]],
+  ["Meeting room", [["conference_table", "Conference table", 3], ["negotiation_area", "Negotiation area", 3]]],
+  ["Office", [["office_cubicle", "Office cubicle", 2], ["rest_area", "Rest area", 3]]],
+  ["Hallway", [["stairs", "Stairs", 1], ["corridor", "Corridor", 1], ["intersection", "Intersection", 1]]],
+];
+const ZONE_TYPES = Object.fromEntries(ZONE_TYPE_GROUPS.flatMap(([, ts]) => ts.map(([k, name, sens]) => [k, { name, sens }])));
+const SENS_NAMES = ["", "Low", "Medium", "High"];
 const TARGET_COLORS = ["#ff9f1c", "#2ec4b6", "#e71d73", "#9b5de5", "#00bbf9", "#f15bb5", "#a7c957", "#fee440", "#ff595e", "#8ac926"];
 
 // 0x0117 byte 12 / 0x0154 posture values. FW1 starts every track at 2 and
@@ -324,7 +343,7 @@ const cellsToYaml = (cells) => cells.map((r) => r.map((v) => (v ? "X" : ".")).jo
 // the four entities the card uses, indented to go under `zones:` after the
 // existing zones (a zone's radar ID is its position in the list). Names are
 // double-quoted (a JSON string is valid YAML); an ID can't start with a digit.
-function zoneYaml(label, cells, sensitivity) {
+function zoneYaml(label, cells, sensitivity, type) {
   const name = label.trim() || "New Zone";
   const slug = slugify(name) || "new";
   const id = /^[a-z_]/.test(slug) ? `${slug}_zone` : `zone_${slug}`;
@@ -332,6 +351,7 @@ function zoneYaml(label, cells, sensitivity) {
   return [
     `- id: ${id}`,
     `  name: ${q(name)}`,
+    ...(type ? [`  type: ${type}`] : []),
     `  presence_sensitivity: ${["low", "medium", "high"][sensitivity - 1] || "medium"}`,
     "  grid: |-",
     cellsToYaml(cells).replace(/^/gm, "    "),
@@ -1154,6 +1174,19 @@ class AqaraFP2Card extends HTMLElement {
       this._renderTargets();
     });
     els.editor.addEventListener("click", (ev) => this._onEditorClick(ev));
+    els.editor.addEventListener("change", (ev) => {
+      const sel = ev.target.closest("select[data-ztype]");
+      const e = this._edit;
+      const ez = sel && e && this._editZone();
+      if (!ez || (ez.type || "") === sel.value) return;
+      this._record();
+      ez.type = sel.value;
+      const t = ZONE_TYPES[ez.type];
+      if (t) ez.sensitivity = t.sens;
+      e.rev++;
+      this._renderStatic();
+      this._renderEditor();
+    });
     els.editbar.addEventListener("click", (ev) => this._onEditorClick(ev));
     els.calib.addEventListener("click", (ev) => {
       const b = ev.target.closest("button[data-act]");
@@ -2173,6 +2206,8 @@ class AqaraFP2Card extends HTMLElement {
       canRename: "yaml_label" in z,
       slot: z.slot || 0,
       color: z.color || 0,
+      type: z.type || "",
+      canType: "type" in z, // firmware with zone types
       names: Object.values(z.entities || {}).filter(Boolean), // YAML names of its entities
       adding: false,
     }));
@@ -2187,7 +2222,7 @@ class AqaraFP2Card extends HTMLElement {
       drafts: this._draftZones,
       orig: {
         layers: Object.fromEntries(Object.entries(layers).map(([k, v]) => [k, cloneCells(v)])),
-        zones: zones.map((z) => ({ cells: cloneCells(z.cells), sensitivity: z.sensitivity, label: z.label, color: z.color, inUse: !z.slot || this._slotInUse(z) })),
+        zones: zones.map((z) => ({ cells: cloneCells(z.cells), sensitivity: z.sensitivity, label: z.label, color: z.color, type: z.type, inUse: !z.slot || this._slotInUse(z) })),
         objects: this._mapConfig.objects_settable ? JSON.parse(JSON.stringify(this._mapConfig.objects || [])) : null,
         mount: this._mapConfig.mount_settable ? mountName(this._mapConfig.mounting_position) : null,
         lr: !!this._mapConfig.left_right_reverse,
@@ -2259,10 +2294,10 @@ class AqaraFP2Card extends HTMLElement {
       objects: e.objects ? JSON.parse(JSON.stringify(e.objects)) : null,
       objSel: e.objSel,
       zones: e.zones.map((z) => ({
-        cells: cloneCells(z.cells), sensitivity: z.sensitivity, label: z.label, color: z.color || 0, adding: !!z.adding,
-        beforeAdd: z.beforeAdd ? { label: z.beforeAdd.label, cells: cloneCells(z.beforeAdd.cells) } : null,
+        cells: cloneCells(z.cells), sensitivity: z.sensitivity, label: z.label, color: z.color || 0, type: z.type || "", adding: !!z.adding,
+        beforeAdd: z.beforeAdd ? { label: z.beforeAdd.label, cells: cloneCells(z.beforeAdd.cells), type: z.beforeAdd.type || "", sensitivity: z.beforeAdd.sensitivity } : null,
       })),
-      drafts: e.drafts.map((d) => ({ cells: cloneCells(d.cells), sensitivity: d.sensitivity, label: d.label })),
+      drafts: e.drafts.map((d) => ({ cells: cloneCells(d.cells), sensitivity: d.sensitivity, label: d.label, type: d.type || "" })),
     };
   }
 
@@ -2285,8 +2320,8 @@ class AqaraFP2Card extends HTMLElement {
     snap.zones.forEach((sz, i) => {
       const z = e.zones[i];
       if (!z) return;
-      Object.assign(z, { cells: cloneCells(sz.cells), sensitivity: sz.sensitivity, label: sz.label, color: sz.color || 0, adding: sz.adding });
-      if (sz.beforeAdd) z.beforeAdd = { label: sz.beforeAdd.label, cells: cloneCells(sz.beforeAdd.cells) };
+      Object.assign(z, { cells: cloneCells(sz.cells), sensitivity: sz.sensitivity, label: sz.label, color: sz.color || 0, type: sz.type || "", adding: sz.adding });
+      if (sz.beforeAdd) z.beforeAdd = { label: sz.beforeAdd.label, cells: cloneCells(sz.beforeAdd.cells), type: sz.beforeAdd.type || "", sensitivity: sz.beforeAdd.sensitivity };
       else delete z.beforeAdd;
     });
     // In place: the card keeps new YAML-only zones between edits in this array.
@@ -2519,7 +2554,7 @@ class AqaraFP2Card extends HTMLElement {
       format: "aqara-fp2-map", version: 1, exported: new Date().toISOString(), sensor: r.device?.name_by_user || r.device?.name || "",
       mounting_position: m.mounting_position, left_right_reverse: !!m.left_right_reverse, settings: m.settings || null,
       edge_grid: m.edge_grid, exit_grid: m.exit_grid, interference_grid: m.interference_grid,
-      zones: (m.zones || []).map((z, i) => ({ index: z.index ?? i, label: z.label_overridden ? z.label : "", sensitivity: z.sensitivity, color: z.color || 0, grid: z.grid, slot: z.slot || 0 })),
+      zones: (m.zones || []).map((z, i) => ({ index: z.index ?? i, label: z.label_overridden ? z.label : "", sensitivity: z.sensitivity, color: z.color || 0, type: z.type || "", grid: z.grid, slot: z.slot || 0 })),
       objects: m.objects || [],
     };
     const slug = (data.sensor || "fp2").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
@@ -2563,6 +2598,7 @@ class AqaraFP2Card extends HTMLElement {
       // An empty name in the file means the zone's YAML name.
       if (ez.canRename && typeof z.label === "string") ez.label = z.label || ez.yamlLabel || ez.label;
       if (Number.isInteger(z.color) && z.color >= 0 && z.color <= 10) ez.color = z.color;
+      if (ez.canType && typeof z.type === "string" && (z.type === "" || z.type in ZONE_TYPES)) ez.type = z.type;
       if (countCells(ez.cells)) zones++;
     }
     if (e.settings && d.settings) for (const k of Object.keys(e.settings)) if (k in d.settings && d.settings[k] != null) e.settings[k] = d.settings[k];
@@ -2700,7 +2736,8 @@ class AqaraFP2Card extends HTMLElement {
     for (const k of ch.layers) if ((now[LAYERS[k].key] ?? null) !== (base[LAYERS[k].key] ?? null)) names.push(LAYERS[k].label);
     for (const i of ch.zones) {
       const a = now.zones[i], b = base.zones[i];
-      if (a.grid !== b.grid || (a.label || "") !== (b.label || "") || (a.sensitivity || 2) !== (b.sensitivity || 2) || (a.color || 0) !== (b.color || 0))
+      if (a.grid !== b.grid || (a.label || "") !== (b.label || "") || (a.sensitivity || 2) !== (b.sensitivity || 2) || (a.color || 0) !== (b.color || 0) ||
+          (a.type || "") !== (b.type || ""))
         names.push(b.label || e.zones[i].label.trim() || `Zone ${i + 1}`);
     }
     return names.length ? { names, map: now } : null;
@@ -2712,7 +2749,8 @@ class AqaraFP2Card extends HTMLElement {
     const zones = e.zones
       .map((z, i) => i)
       .filter((i) => !sameCells(e.zones[i].cells, e.orig.zones[i].cells) || e.zones[i].sensitivity !== e.orig.zones[i].sensitivity ||
-        e.zones[i].label.trim() !== e.orig.zones[i].label || (e.zones[i].color || 0) !== (e.orig.zones[i].color || 0));
+        e.zones[i].label.trim() !== e.orig.zones[i].label || (e.zones[i].color || 0) !== (e.orig.zones[i].color || 0) ||
+        (e.zones[i].type || "") !== (e.orig.zones[i].type || ""));
     const mount = e.mount !== e.orig.mount || e.lr !== e.orig.lr;
     const settings = e.settings ? Object.keys(e.settings).filter((k) => !sameSetting(e.settings[k], e.orig.settings[k])) : [];
     const objects = !!e.objects && !sameSetting(e.objects, e.orig.objects);
@@ -2861,6 +2899,17 @@ class AqaraFP2Card extends HTMLElement {
           this._refreshSaveButton();
         });
         children.push(h("div", { class: "row zone-name-row" }, h("span", { class: "row-label", text: "Name" }), input));
+      }
+      // The zone type: as in the Aqara app, picking one sets Aqara's
+      // recommended sensitivity (changeable after).
+      if (ez && (isDraft ? (this._mapConfig.zones || []).some((z) => "type" in z) : ez.canType)) {
+        const sel = h("select", { class: "sel", dataset: { ztype: "1" }, "aria-label": "Zone type" },
+          h("option", { value: "", text: "None" }),
+          ...ZONE_TYPE_GROUPS.map(([g, ts]) => h("optgroup", { label: g }, ...ts.map(([k, name]) => h("option", { value: k, text: name })))));
+        sel.value = ez.type || "";
+        children.push(h("div", { class: "row" }, h("span", { class: "row-label", text: "Type" }), sel));
+        const t = ZONE_TYPES[ez.type];
+        if (t) children.push(h("div", { class: "hint small", text: `Aqara recommends ${SENS_NAMES[t.sens]} sensitivity for ${t.name.toLowerCase()}.${ez.type === "bed" ? " The radar also keeps a person in a Bed zone longer." : ""} A higher zone sensitivity keeps people who sit still tracked for longer.` }));
       }
       if (ez) {
         const sens = ez.sensitivity || 2;
@@ -3135,8 +3184,8 @@ class AqaraFP2Card extends HTMLElement {
             const ez = e.zones[free];
             // Kept for "Don't add this zone": the slot as it was just before,
             // which may be a zone deleted earlier in this edit.
-            ez.beforeAdd = { label: ez.label, cells: cloneCells(ez.cells) };
-            Object.assign(ez, { adding: true, label: "", cells: emptyCells() });
+            ez.beforeAdd = { label: ez.label, cells: cloneCells(ez.cells), type: ez.type || "", sensitivity: ez.sensitivity };
+            Object.assign(ez, { adding: true, label: "", cells: emptyCells(), type: "" });
             e.zone = free;
           } else {
             e.drafts.push({ cells: emptyCells(), sensitivity: 2, label: "" });
@@ -3154,9 +3203,10 @@ class AqaraFP2Card extends HTMLElement {
           // Empty and unnamed: the slot is free again. A cancelled add goes back
           // to how the slot was just before it; a deletion is saved with Save.
           if (b.dataset.act === "cancel-add") {
-            const prev = ez.beforeAdd || { label: e.orig.zones[e.zone].label, cells: e.orig.zones[e.zone].cells };
-            Object.assign(ez, { adding: false, label: prev.label, cells: cloneCells(prev.cells) });
-          } else Object.assign(ez, { adding: false, label: "", cells: emptyCells() });
+            const o = e.orig.zones[e.zone];
+            const prev = ez.beforeAdd || { label: o.label, cells: o.cells, type: o.type, sensitivity: o.sensitivity };
+            Object.assign(ez, { adding: false, label: prev.label, cells: cloneCells(prev.cells), type: prev.type || "", sensitivity: prev.sensitivity || ez.sensitivity });
+          } else Object.assign(ez, { adding: false, label: "", cells: emptyCells(), type: "" });
           delete ez.beforeAdd;
           e.zone = this._fallbackZone(e);
           e.yaml = null;
@@ -3178,7 +3228,7 @@ class AqaraFP2Card extends HTMLElement {
           if (!cells) break;
           const draft = e.layer === "zones" && e.zone >= e.zones.length ? this._editZone() : null;
           if (draft) {
-            e.yaml = zoneYaml(draft.label, draft.cells, draft.sensitivity);
+            e.yaml = zoneYaml(draft.label, draft.cells, draft.sensitivity, draft.type);
           } else {
             const name = e.layer === "zones" ? "grid" : LAYERS[e.layer].yaml;
             e.yaml = `${name}: |-\n${cellsToYaml(cells).replace(/^/gm, "  ")}`;
@@ -3519,6 +3569,7 @@ class AqaraFP2Card extends HTMLElement {
           if (ez.sensitivity !== oz.sensitivity) out.sensitivity = ez.sensitivity;
           if (ez.label.trim() !== oz.label) out.label = ez.label.trim();
           if ((ez.color || 0) !== (oz.color || 0)) out.color = ez.color || 0;
+          if ((ez.type || "") !== (oz.type || "")) out.type = ez.type || "";
           return out;
         });
       const unfinished = e.zones.find((z) => z.adding && (!z.label.trim() || !countCells(z.cells)));

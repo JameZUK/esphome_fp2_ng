@@ -285,9 +285,39 @@ def grid_to_hex_string(grid_data):
     """Convert a 40-byte grid to a compact hex string for storage."""
     return "".join(f"{b:02x}" for b in grid_data)
 
-ZONE_BASE_SCHEMA = cv.Schema(
+# Zone types (0x0152): the Aqara app's zone types, as {YAML name: (the index
+# the stock app sends, the zone sensitivity Aqara recommends)}. The radar
+# itself only acts on bed (docs/protocol.md#zone-types-0x0152).
+ZONE_TYPES = {
+    "none": (0, None),
+    "television_area": (2, 1), "sofa_area": (3, 3), "fitness_area": (4, 2),
+    "entertainment_area": (5, 2), "reading_area": (6, 3), "storage_area": (7, 1),
+    "cloth_drying_area": (9, 1), "green_plant_area": (10, 1), "leisure_area": (11, 1),
+    "dressing_table": (13, 3), "closet": (14, 1), "desk": (15, 3), "deck_chair": (16, 3),
+    "wardrobe": (17, 1), "bed": (39, 3),
+    "dining_table": (19, 3), "refrigerator": (20, 2), "wine_cabinet": (21, 2),
+    "shower_area": (23, 2), "bathtub_area": (24, 3), "toilet_area": (25, 3),
+    "wash_basin": (27, 2), "cooking_area": (28, 1),
+    "conference_table": (30, 3), "negotiation_area": (31, 3),
+    "office_cubicle": (33, 2), "rest_area": (34, 3),
+    "stairs": (36, 1), "corridor": (37, 1), "intersection": (38, 1),
+}
+CONF_ZONE_TYPE = "type"
+_SENSITIVITY_NAMES = {v: k for k, v in SENSITIVITY_LEVELS.items()}
+
+
+def _zone_type_sensitivity(config):
+    """A zone with a type and no sensitivity gets Aqara's recommended one."""
+    if CONF_PRESENCE_SENSITIVITY in config:
+        return config
+    config = dict(config)
+    level = ZONE_TYPES[config.get(CONF_ZONE_TYPE, "none")][1] or SENSITIVITY_LEVELS["medium"]
+    config[CONF_PRESENCE_SENSITIVITY] = cv.enum(SENSITIVITY_LEVELS)(_SENSITIVITY_NAMES[level])
+    return config
+
+
+ZONE_ENTITIES_SCHEMA = cv.Schema(
     {
-        cv.Optional(CONF_PRESENCE_SENSITIVITY, default="medium"): cv.enum(SENSITIVITY_LEVELS),
         cv.Optional(CONF_PRESENCE): binary_sensor.binary_sensor_schema(
             device_class=DEVICE_CLASS_OCCUPANCY,
             filters=[{"settle": cv.TimePeriod(milliseconds=1000)}],
@@ -298,8 +328,11 @@ ZONE_BASE_SCHEMA = cv.Schema(
         ),
     }
 )
+ZONE_BASE_SCHEMA = ZONE_ENTITIES_SCHEMA.extend(
+    {cv.Optional(CONF_PRESENCE_SENSITIVITY, default="medium"): cv.enum(SENSITIVITY_LEVELS)}
+)
 
-ZONE_SCHEMA = (
+ZONE_SCHEMA = cv.All(
     cv.Schema(
         {
             cv.GenerateID(CONF_ID): cv.declare_id(FP2Zone),
@@ -321,8 +354,13 @@ ZONE_SCHEMA = (
             cv.Optional(CONF_ZONE_APPROACH): binary_sensor.binary_sensor_schema(
                 icon="mdi:radar",
             ),
+            # Default: the type's recommended sensitivity, else medium.
+            cv.Optional(CONF_PRESENCE_SENSITIVITY): cv.enum(SENSITIVITY_LEVELS),
+            # What the zone is (sofa_area, bed, desk, ...), as in the Aqara app.
+            cv.Optional(CONF_ZONE_TYPE): cv.one_of(*ZONE_TYPES, lower=True),
         }
-    ).extend(ZONE_BASE_SCHEMA)
+    ).extend(ZONE_ENTITIES_SCHEMA),
+    _zone_type_sensitivity,
 )
 
 def _consume_fp2_sockets(config):
@@ -826,6 +864,8 @@ async def to_code(config):
             cg.add(var.set_names(*zone_card_names(zone_conf, i)))
             if CONF_SLOT in zone_conf:
                 cg.add(var.set_slot(zone_conf[CONF_SLOT]))
+            if ZONE_TYPES[zone_conf.get(CONF_ZONE_TYPE, "none")][0]:
+                cg.add(var.set_type(ZONE_TYPES[zone_conf[CONF_ZONE_TYPE]][0]))
 
             zones.append(var)
 
@@ -963,6 +1003,7 @@ async def to_code(config):
             zone_data = {
                 "sensitivity": zone_conf[CONF_PRESENCE_SENSITIVITY],
                 "grid": grid_to_hex_string(radar_grid(zone_conf[CONF_GRID])),
+                "type": zone_conf.get(CONF_ZONE_TYPE, "none"),
             }
             zones_data.append(zone_data)
         map_config_data["zones"] = zones_data

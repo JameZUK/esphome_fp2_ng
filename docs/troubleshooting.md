@@ -49,6 +49,23 @@ and turns them off on the radar
 
 ## Zones and people counts
 
+### Two people count as one
+The radar's tracker decides how many people there are, and the component
+passes on every one it reports. A count of 1 with two people in the room
+means the radar tracks only one of them
+([configuration.md](configuration.md#counting-more-than-one-person)).
+- **One of you is sitting outside every zone.** A still person outside zones
+  is dropped after about 7.5 s without radar points. Draw a zone over every
+  seat and set it to High, or pick a type such as Sofa area or Bed in the
+  card, which sets High.
+- **You came in together, or sat down next to each other.** A new person is
+  picked up only more than about 1.2 m from someone tracked, and after moving
+  0.5 m. Have the one who isn't counted get up, walk a couple of metres away
+  and sit down again.
+- **You are at the same distance from the sensor, close to it,** or one of
+  you is behind the other as seen from the sensor. The radar merges or
+  hides the second person until you separate.
+
 ### A zone count is wrong or stays at 0
 - **How counts work.** The total comes from the radar's live count. Zone
   counts come from the zone the radar puts each tracked person in. Both go to

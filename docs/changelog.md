@@ -28,6 +28,49 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
+## Unreleased
+
+Why two people can read as one, and zone types. Rebuild the sensor and reload
+the card to get zone types.
+
+**Added**
+
+- **Zone types,** as in the Aqara app (Sofa area, Bed, Desk and 27 more):
+  `type:` on a YAML zone, and a **Type** picker in the card's zone settings
+  ([configuration.md](configuration.md#zones-and-grids)).
+  - Sent to the radar as 0x0152, as the stock app sends it, at start-up and
+    when changed; a zone without a type sends 0, which clears a type the stock
+    app left in the radar.
+  - Picking a type sets the zone sensitivity Aqara recommends for it (High for
+    seats and beds), in the card and in the YAML when the zone sets no
+    `presence_sensitivity`. The types and their sensitivities come from the
+    Aqara app's own list.
+  - The radar acts only on Bed: it keeps a person who walked into a Bed zone
+    at High, and never drops someone lying still there as a ghost.
+  - `get_map_config` reports each zone's `type` and `yaml_type`, and
+    `set_map_config` takes `type`. Export and import carry it.
+
+**Docs**
+
+- How the radar's tracker decides how many people there are, from the FW1
+  firmware ([firmware.md](firmware.md#fw1-tracking-zone-detection)), and what
+  to do about it ([configuration.md](configuration.md#counting-more-than-one-person),
+  [troubleshooting.md](troubleshooting.md#two-people-count-as-one)). In short:
+  - A still person outside every zone is dropped after about 7.5 s without
+    radar points; inside a zone, the zone's sensitivity decides how long they
+    are kept, a minute or more at High. Zone sensitivity does nothing else in
+    the radar.
+  - A second person is picked up only more than about 1.2 m from someone
+    tracked, after moving 0.5 m; near the sensor, people at the same distance
+    from it merge.
+  - Radar build 100 no longer reports a person hidden behind another one (as
+    seen from the sensor), where build 99 did.
+  - A person still for about an hour is dropped as a ghost and their spot
+    learned as background; Calibrate Interference relearns that background.
+- 0x0111 changes only how many points the radar detects; 0x0160 (Delete
+  False Targets) deletes confirmed people, not only ghosts; the 0x0152 type
+  table ([protocol.md](protocol.md#zone-types-0x0152)).
+
 ## 2026-12-01: v2.5.4
 
 Release v2.5.4.
