@@ -100,9 +100,13 @@ zones can have any names. The map actions are named after the node name,
 - **Header:** the title, a warning line when the radar is booting or not
   responding, the **zoom** button (once there is an Excluded area: it crops
   the map to the room), **Clear ghost targets** (it presses the sensor's
-  **Delete False Targets**, for people shown where nobody is), the **live
-  tracking** button, the **heat map** button and the **pencil** (map
+  **Delete False Targets**, for people shown where nobody is; it clears
+  everyone tracked, real people too, and they come back once they move), the
+  **live tracking** button, the **heat map** button and the **pencil** (map
   editor).
+- **What an icon does:** hover over it, or press and hold on a phone or
+  tablet, and the card names it. Pressing and holding doesn't count as a tap.
+  Furniture on the map shows its name the same way.
 - **Objects:** furniture, doors and windows added in the map editor, with
   their icon and name ([Objects tab](#objects-tab)). **Objects** in the
   legend hides them.
@@ -279,8 +283,9 @@ most 30 zones.
 read: bed, sofa, chair, desk, table, TV, wardrobe, door, window, fan, curtain,
 plant or other, up to 16.
 
-- **Add** one from the palette above the map: it appears in the middle of
-  the map.
+- **Add** one from the palette above the map, each button named under its
+  icon: it appears in the middle of the map. While the Objects tab is open,
+  every object on the map shows its name (its type until you give it one).
 - **Drag** an object to move it, and the handle at its corner to resize it.
   They move in 25 cm steps.
 - **Rotate** (a quarter turn), its shortcut and **Delete** are on the map,

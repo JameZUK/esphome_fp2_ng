@@ -40,6 +40,8 @@ const OBJECT_TYPES = [
   ["other", "Other", "mdi:shape-outline", 2, 2],
 ];
 const objectType = (t) => OBJECT_TYPES.find(([k]) => k === t) || OBJECT_TYPES[OBJECT_TYPES.length - 1];
+// "Add a bed", "Add a TV", "Add another object".
+const addObjectText = (k, l) => (k === "other" ? "Add another object" : `Add a ${k === "tv" ? l : l.toLowerCase()}`);
 const OBJECTS_MAX = 16;
 // What a type's shortcut does: [act, icon, label].
 const OBJECT_SHORTCUTS = {
@@ -70,6 +72,7 @@ const TRAIL_POINTS = 40;
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 const ZONE_COLORS = ["#4f8ef7", "#b46ee0", "#26a69a", "#f0a030", "#ec5f9a", "#5c6bc0", "#8bc34a", "#a1887f", "#26c6da", "#d4c22a"];
+const ZONE_COLOR_NAMES = ["Blue", "Purple", "Teal", "Orange", "Pink", "Indigo", "Green", "Brown", "Cyan", "Yellow"];
 // Zone types as in the Aqara app (sent to the radar as 0x0152), grouped by the
 // first number of Aqara's type ID: [key, name, the zone sensitivity Aqara
 // recommends]. Picking one sets the zone's sensitivity to that. The radar
@@ -175,16 +178,33 @@ function append(el, children) {
 // HTML element. props: class, text, style {prop: value}, dataset, on<event>, attributes.
 function h(tag, props, ...children) {
   const el = document.createElement(tag);
+  let tip = null;
   for (const [k, v] of Object.entries(props || {})) {
     if (v === undefined || v === null || v === false) continue;
     if (k === "class") el.className = v;
     else if (k === "text") el.textContent = v;
+    else if (k === "title") tip = String(v);
     else if (k === "style") for (const [sk, sv2] of Object.entries(v)) el.style.setProperty(sk, sv2);
     else if (k === "dataset") Object.assign(el.dataset, v);
     else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
     else el.setAttribute(k, v === true ? "" : String(v));
   }
-  return append(el, children);
+  append(el, children);
+  if (tip) setTip(el, tip);
+  return el;
+}
+
+// A title is shown by the card's own tooltip (_bindTips): on hover, on
+// keyboard focus and on press and hold, where the browser's title tooltip is
+// slow and never shows on a touch screen. An icon-only control also gets it
+// as its accessible name.
+function setTip(el, text) {
+  if (!text) {
+    delete el.dataset.tip;
+    return;
+  }
+  el.dataset.tip = text;
+  if (!el.hasAttribute("aria-label") && !el.textContent.trim()) el.setAttribute("aria-label", text);
 }
 
 // SVG element.
@@ -537,9 +557,14 @@ class AqaraFP2Card extends HTMLElement {
   connectedCallback() {
     if (this._config.auto_tracking && this._hass) this._setTracking(true, true);
     if (this._edit) this._watchWindow(true);
+    // A scroll moves the page under the tooltip: hide it.
+    this._onTipScroll ??= () => this._hideTip?.();
+    window.addEventListener("scroll", this._onTipScroll, { capture: true, passive: true });
   }
 
   disconnectedCallback() {
+    if (this._onTipScroll) window.removeEventListener("scroll", this._onTipScroll, { capture: true });
+    this._hideTip?.();
     this._stopCalibTimers();
     clearTimeout(this._refetchSoon);
     clearTimeout(this._refetchLate);
@@ -1114,7 +1139,7 @@ class AqaraFP2Card extends HTMLElement {
     els.ghost = h("button", {
       class: "icon-btn ghost",
       "aria-label": "Clear ghost targets",
-      title: "Clear ghost targets: the sensor's Delete False Targets",
+      title: "Clear ghost targets (Delete False Targets). It clears everyone tracked, real people too; they come back once they move",
       hidden: true,
       onclick: () => {
         const id = this._resolve().roles.delete_false_targets;
@@ -1153,6 +1178,7 @@ class AqaraFP2Card extends HTMLElement {
         els.chips, els.banner, els.heatBar, els.editbar, els.calib, els.wrap, els.legend, els.editor, els.panel),
     );
     this._els = els;
+    this._bindTips(root);
 
     // delegated clicks
     const moreInfoFrom = (e) => {
@@ -1427,7 +1453,10 @@ class AqaraFP2Card extends HTMLElement {
         // Drawn unrotated (quarter turns swap width and height), then turned
         // into place about the box's centre.
         const rot = (o.rot || 0) % 4, lw = rot % 2 ? b.h : b.w, lh = rot % 2 ? b.w : b.h;
-        g.append(sv("g", { class: `obj o-${o.type}${sel ? " selected" : ""}`,
+        const [, typeName, typeIcon] = objectType(o.type);
+        // Hover or press and hold on the live map; the editor's drawing layer
+        // covers the objects, so there every object shows its name instead.
+        g.append(sv("g", { class: `obj o-${o.type}${sel ? " selected" : ""}`, "data-tip": o.label ? `${o.label} (${typeName.toLowerCase()})` : typeName,
           transform: `translate(${b.x + b.w / 2} ${b.y + b.h / 2}) rotate(${rot * 90}) translate(${-lw / 2} ${-lh / 2})` },
           ...objectDrawing(o.type, lw, lh)));
         if (sel) g.append(sv("rect", { class: "obj-sel", x: b.x - 0.04, y: b.y - 0.04, width: b.w + 0.08, height: b.h + 0.08, rx: 0.08 }),
@@ -1436,9 +1465,11 @@ class AqaraFP2Card extends HTMLElement {
         // so they stay clear of the zone tags (at the zones' centres).
         const [px, py] = this._toPct(b.x + 0.06, b.y + 0.05);
         const wPct = (Math.max(b.w - 0.12, 0.4) / this._vb.w) * 100;
-        if (o.label)
-          objTags.push(h("div", { class: `obj-tag${dim("objects")}${sel ? " selected" : ""}`, style: { left: `${px}%`, top: `${py}%`, "max-width": `${wPct}%` } },
-            h("span", { text: o.label })));
+        // In the Objects tab an object without a name shows its type.
+        const typed = !o.label && editing && active === "objects";
+        if (o.label || typed)
+          objTags.push(h("div", { class: `obj-tag${dim("objects")}${sel ? " selected" : ""}${typed ? " typed" : ""}`, style: { left: `${px}%`, top: `${py}%`, "max-width": `${wPct}%` } },
+            typed ? icon(typeIcon) : null, h("span", { text: o.label || typeName })));
         if (sel) {
           // Above the object, or below it when it is at the top of the map.
           const above = b.y > 1.2;
@@ -1656,7 +1687,7 @@ class AqaraFP2Card extends HTMLElement {
     const live = report?.state === "on";
     this._els.live.classList.toggle("on", live);
     this._els.live.hidden = !report;
-    this._els.live.title = live ? "Live tracking is on. Tap to stop." : "Live tracking is off. Tap to start.";
+    setTip(this._els.live, live ? "Live tracking is on. Tap to stop." : "Live tracking is off. Tap to start.");
     this._els.live.setAttribute("aria-pressed", String(live));
     this._els.edit.classList.toggle("on", !!this._edit);
     this._els.edit.hidden = !this._mapConfig;
@@ -1666,7 +1697,7 @@ class AqaraFP2Card extends HTMLElement {
     this._els.zoom.hidden = !hasRoom || !!this._edit;
     this._els.zoom.classList.toggle("on", hasRoom && this._zoomed());
     this._els.zoom.setAttribute("aria-pressed", String(hasRoom && this._zoomed()));
-    this._els.zoom.title = this._zoomed() ? "Showing the room only. Tap for the whole grid." : "Zoom to the room (the area that isn't excluded)";
+    setTip(this._els.zoom, this._zoomed() ? "Showing the room only. Tap for the whole grid." : "Zoom to the room (the area that isn't excluded)");
     const heatView = this._view === "heat" && !this._edit;
     this._els.heat.hidden = !this._mapConfig || !!this._edit || !(this._mapConfig.heatmap || this._state(r.roles.heatmap));
     this._els.heat.classList.toggle("on", heatView);
@@ -1700,7 +1731,7 @@ class AqaraFP2Card extends HTMLElement {
       const pct = typeof a.update_percentage === "number" ? ` ${Math.round(a.update_percentage)}%` : "";
       const text = a.in_progress ? `Updating radar${pct}` : `Radar ${a.installed_version ?? "?"} → ${a.latest_version ?? "?"}`;
       const chip = this._chip(upd, a.in_progress ? "mdi:progress-download" : "mdi:update", text, "warn");
-      chip.title = a.in_progress ? "The radar firmware is being updated" : "A newer radar firmware is available. Tap for details.";
+      setTip(chip, a.in_progress ? "The radar firmware is being updated" : "A newer radar firmware is available. Tap for details.");
       chips.push(chip);
     }
     this._els.chips.replaceChildren(...chips);
@@ -2848,7 +2879,7 @@ class AqaraFP2Card extends HTMLElement {
     const full = e.objects && e.objects.length >= OBJECTS_MAX;
     const lead = e.layer === "objects"
       ? h("div", { class: "segs small obj-palette", role: "group", "aria-label": "Add an object" },
-        ...OBJECT_TYPES.map(([k, l, ic]) => h("button", { class: "seg icon-only", dataset: { addObject: k }, disabled: full, title: full ? `At most ${OBJECTS_MAX} objects` : `Add a ${l.toLowerCase()}`, "aria-label": `Add a ${l.toLowerCase()}` }, icon(ic))))
+        ...OBJECT_TYPES.map(([k, l, ic]) => h("button", { class: "seg obj-add", dataset: { addObject: k }, disabled: full, title: full ? `At most ${OBJECTS_MAX} objects` : addObjectText(k, l), "aria-label": addObjectText(k, l) }, icon(ic), h("span", { text: l }))))
       : e.layer === "sensor" ? null
       : h("div", { class: "segs small", role: "radiogroup", "aria-label": "Drawing tool" },
         ...tools.map(([k, l, ic, t]) => h("button", { class: `seg${e.tool === k ? " active" : ""}`, role: "radio", "aria-checked": String(e.tool === k), title: t, dataset: { tool: k } }, icon(ic), l)));
@@ -2922,7 +2953,7 @@ class AqaraFP2Card extends HTMLElement {
         children.push(h("div", { class: "row" }, h("span", { class: "row-label", text: "Colour" }),
           h("div", { class: "swatches", role: "radiogroup", "aria-label": "Zone colour" },
             h("button", { class: `swatch-pick auto${cur === 0 ? " active" : ""}`, role: "radio", "aria-checked": String(cur === 0), title: "Automatic", dataset: { color: "0" } }, "Auto"),
-            ...ZONE_COLORS.map((c, k) => h("button", { class: `swatch-pick${cur === k + 1 ? " active" : ""}`, role: "radio", "aria-checked": String(cur === k + 1), "aria-label": `Colour ${k + 1}`, style: { "--sc": c }, dataset: { color: String(k + 1) } })))));
+            ...ZONE_COLORS.map((c, k) => h("button", { class: `swatch-pick${cur === k + 1 ? " active" : ""}`, role: "radio", "aria-checked": String(cur === k + 1), "aria-label": `Colour: ${ZONE_COLOR_NAMES[k]}`, title: ZONE_COLOR_NAMES[k], style: { "--sc": c }, dataset: { color: String(k + 1) } })))));
       }
       if (ez && ez.adding) {
         children.push(h("div", { class: "note" },
@@ -3266,6 +3297,103 @@ class AqaraFP2Card extends HTMLElement {
 
   // Brush paints or erases cell by cell, Box fills the rectangle dragged out,
   // Move drags the whole zone or layer. Each drag is one undo step.
+  // The card's tooltip (see setTip): hover or keyboard focus shows an
+  // element's data-tip, and so does pressing and holding on a touch screen,
+  // which then doesn't count as a tap. One element, outside ha-card so its
+  // overflow doesn't clip it, positioned against the viewport.
+  _bindTips(root) {
+    const tip = h("div", { class: "fp2-tip", role: "tooltip", hidden: true });
+    root.append(tip);
+    this._els.tip = tip;
+    if (this._tipsBound) return;  // the listeners are on the shadow root, which outlives a rebuild
+    this._tipsBound = true;
+    let cur = null, timer = 0, held = false, start = null, lastHide = 0;
+    const tipOf = (ev) => ev.target?.closest?.("[data-tip]") || null;
+    const hide = () => {
+      clearTimeout(timer);
+      timer = 0;
+      if (cur) lastHide = Date.now();
+      cur = null;
+      if (this._els.tip) this._els.tip.hidden = true;
+    };
+    const show = (el) => {
+      const t = this._els.tip;
+      if (!t || !el.isConnected || !el.dataset.tip) return hide();
+      cur = el;
+      t.textContent = el.dataset.tip;
+      t.hidden = false;
+      // Measured from where (0, 0) lands, so a transformed dashboard
+      // ancestor doesn't throw it off.
+      t.style.left = "0px";
+      t.style.top = "0px";
+      const o = t.getBoundingClientRect(), r = el.getBoundingClientRect();
+      const vw = document.documentElement.clientWidth || window.innerWidth, vh = window.innerHeight;
+      const x = Math.max(4, Math.min(vw - o.width - 4, r.left + r.width / 2 - o.width / 2));
+      let y = r.bottom + 6;
+      if (y + o.height > vh - 4) y = Math.max(4, r.top - o.height - 6);
+      t.style.left = `${Math.round(x - o.left)}px`;
+      t.style.top = `${Math.round(y - o.top)}px`;
+    };
+    const later = (el, ms) => {
+      clearTimeout(timer);
+      timer = setTimeout(() => show(el), ms);
+    };
+    root.addEventListener("pointerover", (ev) => {
+      if (ev.pointerType === "touch") return;
+      const el = tipOf(ev);
+      if (el === cur) return;
+      if (!el) return hide();
+      // Straight away when moving from one icon to the next.
+      later(el, cur || Date.now() - lastHide < 600 ? 0 : 350);
+    });
+    root.addEventListener("pointerout", (ev) => {
+      if (ev.pointerType === "touch") return;
+      const el = tipOf(ev);
+      if (el && !el.contains(ev.relatedTarget)) hide();
+    });
+    root.addEventListener("focusin", (ev) => {
+      const el = tipOf(ev);
+      if (el && el.matches(":focus-visible")) show(el);
+    });
+    root.addEventListener("focusout", hide);
+    root.addEventListener("pointerdown", (ev) => {
+      held = false;
+      if (ev.pointerType !== "touch") return hide();
+      const el = tipOf(ev);
+      hide();
+      if (!el) return;
+      start = [ev.clientX, ev.clientY];
+      timer = setTimeout(() => {
+        held = true;
+        show(el);
+      }, 450);
+    });
+    root.addEventListener("pointermove", (ev) => {
+      if (ev.pointerType === "touch" && start && !held && Math.hypot(ev.clientX - start[0], ev.clientY - start[1]) > 10) hide();
+    });
+    const release = (ev) => {
+      if (ev.pointerType !== "touch") return;
+      start = null;
+      if (held) setTimeout(hide, 1500);
+      else hide();
+    };
+    root.addEventListener("pointerup", release);
+    root.addEventListener("pointercancel", release);
+    // A press and hold that showed a tooltip isn't a tap.
+    root.addEventListener("click", (ev) => {
+      if (held) {
+        held = false;
+        ev.preventDefault();
+        ev.stopPropagation();
+      } else hide();
+    }, true);
+    root.addEventListener("contextmenu", (ev) => {
+      if (tipOf(ev)) ev.preventDefault();
+    });
+    root.addEventListener("wheel", hide, { passive: true });
+    this._hideTip = hide;
+  }
+
   _bindPainting() {
     const svg = this._els.svg;
     // The cell under the pointer: null off the grid, or (clamp) the nearest.
@@ -3788,6 +3916,13 @@ const STYLES = `
   .obj-tag ha-icon { flex: none; --mdc-icon-size: clamp(12px, 3.6cqw, 18px); }
   .obj-tag.selected { color: var(--primary-color); }
   .obj-palette { display: flex; flex-wrap: wrap; gap: 4px; }
+  .obj-palette .seg.obj-add { flex-direction: column; gap: 0; padding: 3px 4px 2px; min-width: 46px; font-size: 10px; line-height: 1.2; }
+  .obj-palette .seg.obj-add ha-icon { --mdc-icon-size: 20px; }
+  .obj-tag.typed { opacity: 0.75; }
+  .fp2-tip { position: fixed; z-index: 10; max-width: min(260px, 80vw); padding: 5px 8px; border-radius: 6px; pointer-events: none;
+    background: var(--primary-text-color, #222); color: var(--card-background-color, #fff); font-size: 12px; line-height: 1.35;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.3); white-space: normal; }
+  .fp2-tip[hidden] { display: none; }
   .editbar { margin-bottom: 6px; }
   .calib { margin: 0 0 8px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--primary-color);
     background: color-mix(in srgb, var(--primary-color) 10%, var(--card-background-color, #fff)); display: flex; flex-direction: column; gap: 6px; }
