@@ -73,6 +73,23 @@ python3 scripts/serve_once.py <bind-ip> <port> <sensor-ip> /fctry.bin fctry.bin 
 Any other client or path gets a 404. It exits 0 after one complete transfer,
 or 2 when the timeout (in seconds) passes first.
 
+## `check_release_assets.py`
+
+Checks that a GitHub release installs as a Dashboard download (the card on
+its own). Once a release has assets, the Marketplace and HACS install a
+Dashboard repository from those assets alone, so `card.js` must be one of
+them ([#42](https://github.com/JameZUK/esphome_fp2_ng/issues/42)). CI runs it
+on every published release; it needs `gh`, logged in.
+
+```bash
+python3 scripts/check_release_assets.py v2.5.3 --require-fp2-migrate
+python3 scripts/check_release_assets.py --all
+```
+
+For one release it also checks that the `card.js` asset matches the checkout,
+and `--require-fp2-migrate` wants `fp2-migrate`'s payloads too. The rule and
+the workflows that keep to it are tested in `tests/test_release_packaging.py`.
+
 ## `fp2_debug.py`
 
 Client for the encrypted debug port (`debug_port`,

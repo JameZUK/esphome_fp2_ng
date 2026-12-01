@@ -17,6 +17,12 @@ under **Settings → Marketplace → Add from link** with the category
 repositories**), then reload the browser. Don't install both: the first copy
 the browser loads wins.
 
+Every release has `card.js` attached, which a Dashboard install needs. For
+v2.2.0 to v2.5.2 it was added on 2026-12-01; before that they failed with
+"The installed content has no card.js". The Marketplace downloads every file
+attached to a release, so the two `fp2-migrate` images (about 1.6 MB) come
+along into `www/community/esphome_fp2_ng/`. The card doesn't use them.
+
 The sensor also needs the two [API actions](#required-api-actions).
 
 ## Add the card
