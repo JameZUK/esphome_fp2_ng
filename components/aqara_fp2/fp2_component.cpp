@@ -38,7 +38,6 @@ namespace aqara_fp2 {
 static uint32_t diag_acks = 0;
 static uint32_t diag_drops = 0;
 static uint32_t diag_init_at = 0;
-static bool diag_init_used_ready = false;
 
 // CRC16-MODBUS
 // Target-tracking payload with zero targets: base64 of the single count byte
@@ -538,10 +537,9 @@ bool FP2Component::set_operating_mode(const std::string &mode) {
   // The radar restarts once it has accepted WORK_MODE. Until that WRITE is
   // ACKed, heartbeats still come from the old firmware; don't init against it.
   awaiting_mode_restart_ = true;
-  reinit_done_ = false;
+  init_burst_active_ = false;  // the queue was cleared above
   // heartbeats_this_boot_ stays: the old image is still running and has to
   // get the WRITEs above. The WORK_MODE ACK starts the count again.
-  first_heartbeat_millis_ = 0;
 
   // For Fall + Positioning, location reporting is enabled during init.
   // For other modes it follows the location_report_switch setting.
@@ -941,10 +939,9 @@ void FP2Component::loop() {
 
 
   if (debug_mode_ && bytes_read > 0) {
-    ESP_LOGD(TAG, "[DBG] rd=%d init=%d rdy=%d hb=%" PRIu32 " q=%d ack=%" PRIu32 " drop=%" PRIu32 " init@%" PRIu32 " rdy_gate=%d",
+    ESP_LOGD(TAG, "[DBG] rd=%d init=%d rdy=%d hb=%" PRIu32 " q=%d ack=%" PRIu32 " drop=%" PRIu32 " init@%" PRIu32,
              bytes_read, init_done_, radar_ready_, last_heartbeat_millis_,
-             (int)command_queue_.size(), diag_acks, diag_drops, diag_init_at,
-             diag_init_used_ready);
+             (int)command_queue_.size(), diag_acks, diag_drops, diag_init_at);
   }
 
   check_initialization_();
@@ -1008,21 +1005,19 @@ void FP2Component::check_sleep_quiet_timeout_() {
 }
 
 void FP2Component::check_initialization_() {
-  // Send init once the radar's frame loop runs (its second heartbeat since it
-  // restarted, see the heartbeat handler), then again 45 s after its first
-  // heartbeat. Both are per RADAR boot: reset_protocol_state_() and mode
-  // changes re-arm them.
+  // Send init once per RADAR boot, once its frame loop runs (its second
+  // heartbeat since it restarted, see the heartbeat handler).
+  // reset_protocol_state_() and mode changes re-arm it.
+  //
+  // There used to be a second burst 45 s after the first heartbeat. It was
+  // removed on 2026-12-01 after a test proved the first burst is applied and
+  // still holds 45 s later: with the radar's saved 0x0163 made to differ from
+  // the burst's (filter switched, radar reset before its 30-frame flash save),
+  // FW1 0x19164 answered the first burst's 0x0163 with a READ_RESPONSE 0x0111
+  // (it answers only a change) and stayed silent at the second burst, in both
+  // directions (docs/protocol.md, Startup).
   if (awaiting_mode_restart_) {
     return;  // WORK_MODE not acknowledged yet: heartbeats are from the old firmware
-  }
-
-  if (init_done_ && !reinit_done_ && first_heartbeat_millis_ != 0 &&
-      millis() - first_heartbeat_millis_ > 45000) {
-    ESP_LOGI(TAG, "Re-init 45 s after first heartbeat: resending all commands to fully-booted radar");
-    publish_radar_state_("Re-init");
-    reinit_done_ = true;
-    init_done_ = false;
-    // Fall through to init code below
   }
 
   if (init_done_)
@@ -1041,9 +1036,7 @@ void FP2Component::check_initialization_() {
   diag_acks = 0;
   diag_drops = 0;
   diag_init_at = millis();
-  diag_init_used_ready = reinit_done_;
-  ESP_LOGI(TAG, "Init firing: uptime=%" PRIu32 " reinit=%d heartbeat=%" PRIu32 "",
-           millis(), reinit_done_, last_heartbeat_millis_);
+  ESP_LOGI(TAG, "Init firing: uptime=%" PRIu32 " heartbeat=%" PRIu32 "", millis(), last_heartbeat_millis_);
 
   // The burst goes ahead of whatever is queued already (a button pressed or a
   // mode change while the radar booted), so those run on a configured radar.
@@ -1054,8 +1047,9 @@ void FP2Component::check_initialization_() {
     command_queue_.push_back(std::move(held.front()));
     held.pop_front();
   }
+  const size_t burst_start = command_queue_.size();
     init_done_ = true;
-    publish_radar_state_(reinit_done_ ? "Ready" : "Init sent");
+    publish_radar_state_("Init sent");
 
     // 1. Basic Settings
     //
@@ -1300,12 +1294,11 @@ void FP2Component::check_initialization_() {
     //
     // Exception: if we've already seen a sleep-occupancy signal in the
     // last 30 s (0x0159/0x0167/0x0171), the sleeper is already tracked —
-    // suppress the global/sleep OFF publishes so the 45 s re-init doesn't
-    // flatten the state we just asserted. Other sensors (zones, motion,
-    // people count, fall) still reset normally.
-    // Only on the FIRST init of a radar boot. The 45 s re-init happens while
-    // the room may be occupied; publishing "empty" then would flap presence
-    // off for a few seconds.
+    // suppress the global/sleep OFF publishes so a radar reset in the night
+    // doesn't flatten that state. Other sensors (zones, motion, people
+    // count, fall) still reset normally.
+    // Once per radar boot: init runs once per boot, and the flag keeps any
+    // later init from publishing "empty" into an occupied room.
     if (!boot_states_published_) {
       boot_states_published_ = true;
       const bool have_fresh_vitals =
@@ -1381,8 +1374,15 @@ void FP2Component::check_initialization_() {
   // those that used to be queued here could never be answered.
   enqueue_read_(AttrId::HW_VERSION);        // 0x0101
 
+  for (size_t i = burst_start; i < command_queue_.size(); i++)
+    command_queue_[i].init_burst = true;
+  init_burst_active_ = command_queue_.size() > burst_start;
+  init_burst_started_millis_ = millis();
+  init_burst_dropped_.clear();
   ESP_LOGI(TAG, "Init complete: %d commands queued (uptime=%" PRIu32 " ms)",
            (int)command_queue_.size(), millis());
+  if (!init_burst_active_)
+    init_burst_done_();  // nothing could be queued
   if (!held.empty()) {
     ESP_LOGI(TAG, "%d commands queued while the radar booted follow the init burst", (int) held.size());
     for (auto &cmd : held)
@@ -1408,8 +1408,10 @@ void FP2Component::process_command_queue_() {
             awaiting_mode_restart_ = false;  // never ACKed: stop waiting, init on next heartbeat
           }
           calibration_dropped_(cmd.attr_id, "the radar didn't take the start");
-          command_queue_.pop_front();
+          if (cmd.init_burst)
+            init_burst_dropped_.push_back((uint16_t) cmd.attr_id);
           waiting_for_ack_attr_id_ = AttrId::INVALID;
+          pop_command_();
         } else {
           ESP_LOGE(TAG, "### TIMEOUT RETRY: 0x%04X retry %d/%d",
                    (uint16_t) cmd.attr_id, cmd.retry_count, MAX_RETRIES);
@@ -1461,8 +1463,45 @@ void FP2Component::send_next_command_() {
   if (cmd.type == OpCode::WRITE) {
     waiting_for_ack_attr_id_ = cmd.attr_id;
   } else {
-    command_queue_.pop_front();
+    pop_command_();
   }
+}
+
+void FP2Component::pop_command_() {
+  if (command_queue_.empty())
+    return;
+  const bool was_burst = command_queue_.front().init_burst;
+  command_queue_.pop_front();
+  if (!was_burst || !init_burst_active_)
+    return;
+  for (const auto &c : command_queue_) {
+    if (c.init_burst)
+      return;  // more of the burst to go
+  }
+  init_burst_done_();
+}
+
+// Every command of the init burst is done: each WRITE ACKed (or dropped after
+// its retries) and each READ sent.
+void FP2Component::init_burst_done_() {
+  init_burst_active_ = false;
+  const uint32_t took = millis() - init_burst_started_millis_;
+  if (init_burst_dropped_.empty()) {
+    ESP_LOGI(TAG, "Init burst done in %" PRIu32 " ms: the radar took every setting", took);
+  } else {
+    std::string ids;
+    for (uint16_t id : init_burst_dropped_) {
+      char buf[8];
+      snprintf(buf, sizeof(buf), "%s0x%04X", ids.empty() ? "" : " ", id);
+      ids += buf;
+    }
+    ESP_LOGW(TAG, "Init burst done in %" PRIu32 " ms, but the radar never ACKed %u setting(s): %s. "
+             "It keeps its saved values for those; Reset Radar sends them again",
+             took, (unsigned) init_burst_dropped_.size(), ids.c_str());
+  }
+  // "Presence" (a 0x0104 report) or "Sleep" may have replaced it already.
+  if (radar_state_sensor_ != nullptr && radar_state_sensor_->state == "Init sent")
+    publish_radar_state_("Ready");
 }
 
 void FP2Component::write_frame_(OpCode op, uint8_t seq, const std::vector<uint8_t> &payload) {
@@ -1710,9 +1749,7 @@ void FP2Component::handle_ack_(AttrId attr_id, const std::vector<uint8_t> &paylo
       // the next heartbeat starts a fresh boot.
       awaiting_mode_restart_ = false;
       last_heartbeat_millis_ = 0;
-      first_heartbeat_millis_ = 0;
       heartbeats_this_boot_ = 0;  // heartbeats from the old firmware don't count
-      reinit_done_ = false;
       boot_states_published_ = false;
       init_done_ = false;
     }
@@ -1727,7 +1764,7 @@ void FP2Component::handle_ack_(AttrId attr_id, const std::vector<uint8_t> &paylo
         ESP_LOGD(TAG, "ACK 0x%04X seq %u, WRITE was sent with seq %u", (uint16_t) attr_id, rx_seq_,
                  command_queue_.front().seq);
       }
-      command_queue_.pop_front();
+      pop_command_();
       calibration_acked_(attr_id);
     } else {
       ESP_LOGW(TAG, "ACK 0x%04X matched but queue front is not that WRITE", (uint16_t) attr_id);
@@ -1762,9 +1799,6 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
         ESP_LOGI(TAG, "First heartbeat at uptime=%u ms: radar booting", (unsigned) millis());
       } else if (heartbeats_this_boot_ == 2) {
         ESP_LOGI(TAG, "Radar frame loop running at uptime=%u ms", (unsigned) millis());
-      }
-      if (first_heartbeat_millis_ == 0) {
-        first_heartbeat_millis_ = millis();
       }
       // The per-frame heartbeat's interval gives the radar's frame period.
       if (heartbeats_this_boot_ > 2 && last_heartbeat_millis_ != 0) {
@@ -4834,9 +4868,8 @@ void FP2Component::reset_protocol_state_() {
   }
   command_queue_.clear();
   waiting_for_ack_attr_id_ = AttrId::INVALID;
-  reinit_done_ = false;
+  init_burst_active_ = false;
   heartbeats_this_boot_ = 0;
-  first_heartbeat_millis_ = 0;
   awaiting_mode_restart_ = false;
   boot_states_published_ = false;
   last_radar_frame_millis_ = millis();  // give the restarting radar a full watchdog window

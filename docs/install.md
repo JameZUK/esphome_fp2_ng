@@ -190,8 +190,8 @@ esptool --chip esp32 --port /dev/ttyUSB0 --baud 460800 \
 3. Screw the case shut and power it up. Home Assistant discovers the sensor:
    add it through the ESPHome integration with your API key.
 
-- **Radar State** goes Booting → Init sent → Re-init → Ready within about a
-  minute. Presence reports can take 2–5 minutes after a flash.
+- **Radar State** goes Booting → Init sent → Ready within a few seconds.
+  Presence reports can take 2–5 minutes after a flash.
 - Open the device logs and check the config dump for
   `Lux Calibration: factory NVS`. If it says `stock built-in defaults`, see
   [factory-data.md](factory-data.md).

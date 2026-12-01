@@ -28,6 +28,23 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
+## Unreleased
+
+**Changed**
+
+- **Radar State shows Ready under a second after the radar starts** (it took
+  about 45 s). The component sends its settings once per radar start: the
+  second burst, 45 s later, is gone.
+  - A test on 2026-12-01 proved the first burst is applied and still holds
+    45 s later. The pet filter setting the radar had saved was made to differ
+    from the component's. The radar reported the change at the first burst
+    and had nothing to change at the second, in both directions
+    ([protocol.md](protocol.md#radar), Startup).
+  - Ready now follows once the radar has acknowledged every setting. A
+    setting it never acknowledges is logged by SubID, and the radar keeps its
+    saved value for it.
+  - `radar_state` no longer reports `Re-init`.
+
 ## 2026-12-01: v2.5.3
 
 Release v2.5.3.
