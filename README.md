@@ -22,6 +22,11 @@
 > Wi-Fi. [`fp2-migrate`](docs/ota-migration.md) backs up the unit's whole
 > flash, installs ESPHome, and hands it to the ESPHome Device Builder to
 > adopt. The case stays shut and the factory calibration stays intact.
+>
+> **Easy to try: going back is one command.** Not for you?
+> `fp2-migrate restore-stock` puts Aqara's firmware back, over Wi-Fi as well
+> ([how](#try-it-keep-it-or-go-back)).
+>
 > *Linux only. Three units migrated so far, each at the first attempt
 > ([test status](docs/ota-migration.md#test-status)).*
 > [Quick start →](docs/ota-migration.md#quick-start)
@@ -113,11 +118,15 @@ Forked from [hansihe/esphome_fp2](https://github.com/hansihe/esphome_fp2).
   pipx install "git+https://github.com/JameZUK/esphome_fp2_ng#subdirectory=tools/fp2-migrate"
   fp2-migrate doctor   # checks the machine
   fp2-migrate          # backs up the flash, then installs ESPHome
+
+  # Later, only if you want to go back: Aqara's firmware, over Wi-Fi
+  fp2-migrate restore-stock 192.168.1.50   # the FP2's address
   ```
 
   Then adopt the unit in the ESPHome Device Builder: it writes your config
   from [examples/fp2-migrated.yaml](examples/fp2-migrated.yaml). The full
-  guide is in [docs/ota-migration.md](docs/ota-migration.md).
+  guide is in [docs/ota-migration.md](docs/ota-migration.md). Going back is
+  explained [below](#try-it-keep-it-or-go-back).
 - **Over serial.** Open the case, back up the stock flash twice and compare
   the copies, then flash ESPHome with the bundled 16 MB partition table.
   Erase with `erase_region 0x0 0x433000`; never use `erase_flash`. Then
@@ -142,12 +151,47 @@ card. Add the card to a dashboard; it needs the `get_map_config` and
 
 Something wrong? See [docs/troubleshooting.md](docs/troubleshooting.md).
 
+## Try it, keep it, or go back
+
+An FP2 migrated over the air can go back to Aqara's stock firmware the same
+way: no case opening, and no backup needed. One command, from any machine
+that can reach the FP2 (no root, no hotspot):
+
+```bash
+fp2-migrate restore-stock 192.168.1.50   # the FP2's address while it runs ESPHome
+```
+
+- **What it does.** A migrated FP2 keeps Aqara's bootloader, partition table
+  and factory data; only the app changed. The tool fetches Aqara's own copy
+  of the stock app (1.3.6, from Aqara's CDN), or takes the app from your
+  backup with `--stock-image`. It checks that it is the FP2's stock app, then
+  sends it through ESPHome's normal update. The FP2 checks the image itself
+  before it switches: if it refuses, it stays on ESPHome.
+- **What you get back.** Aqara's firmware, with the unit's own calibration,
+  HomeKit identity and serial. It starts in setup mode, ready to add in the
+  Aqara Home app. The radar keeps its firmware build, Aqara's own.
+- **Changed your mind again?** Run `fp2-migrate` once more and the unit
+  goes back to ESPHome. It joins the Wi-Fi that ESPHome saved, so there's no
+  Wi-Fi step.
+- **Tested** on one unit on 2026-12-01, the whole round trip: ESPHome to
+  stock in about a minute (15 s to send the app), then back to ESPHome.
+  Not tried yet: adding a restored unit to Aqara Home, and units with an
+  OTA password.
+- **Limits.** It is for units migrated over the air. A unit flashed over
+  serial has ESPHome's own partition table: it goes back over serial, with
+  its backup ([docs/install.md](docs/install.md#going-back-to-stock)). The
+  backup that `fp2-migrate` takes still restores the exact original flash,
+  over serial.
+
+The full guide is in
+[docs/ota-migration.md](docs/ota-migration.md#going-back-to-stock).
+
 ## Documentation
 
 | File | Contents |
 |------|----------|
 | [docs/install.md](docs/install.md) | Back up, flash, partition table, first config, card install, recovery |
-| [docs/ota-migration.md](docs/ota-migration.md) | Stock to ESPHome over the air with `fp2-migrate`, no case opening |
+| [docs/ota-migration.md](docs/ota-migration.md) | Stock to ESPHome over the air with `fp2-migrate`, no case opening, and back to stock the same way |
 | [docs/configuration.md](docs/configuration.md) | Every YAML option and entity, zones and grids, mounting, modes, sleep setup |
 | [docs/dashboard.md](docs/dashboard.md) | The Lovelace card, the map editor, an example dashboard, the map API |
 | [docs/naming.md](docs/naming.md) | Naming a unit, connecting Home Assistant by name rather than IP, renaming a unit in use |
@@ -174,7 +218,9 @@ are described in [scripts/README.md](scripts/README.md).
 
 - An Aqara FP2, a 3.3 V USB-serial adapter and a soldering iron, for the
   one-off serial flash; or, for the over-the-air migration, Linux with
-  NetworkManager and a Wi-Fi adapter that can run a hotspot.
+  NetworkManager and a Wi-Fi adapter that can run a hotspot. Going back to
+  stock (`fp2-migrate restore-stock`) needs only Python 3.10+ on a machine
+  that can reach the FP2.
 - ESPHome 2025.12 or newer with the ESP-IDF framework (tested with 2025.12.4
   and 2026.11.1). Changing the partition table over Wi-Fi needs 2026.11 or
   newer.

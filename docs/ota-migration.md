@@ -6,6 +6,10 @@ firmware, the bootstrap. You adopt the bootstrap in the ESPHome Device
 Builder, which installs the full esphome_fp2_ng config. The factory partition
 (`fctry`: calibration and HomeKit identity) is never touched.
 
+Not for you? `fp2-migrate restore-stock` puts Aqara's firmware back, over
+Wi-Fi too, so you can try ESPHome and go back
+([Going back to stock](#going-back-to-stock)).
+
 > **⚠ Three units so far.** The tool has migrated two units end to end and
 > its prototype a third, each at the first attempt. All three were ESP32 rev
 > 1.1 units on radar build 99, and the tool ran from one Fedora machine with

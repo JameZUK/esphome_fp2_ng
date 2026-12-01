@@ -8,7 +8,7 @@ then **Configuration** and **Dashboard**. The rest is reference.
 | File | Read it when you want to… |
 |------|---------------------------|
 | [install.md](install.md) | Back up the stock firmware, flash ESPHome, install the card, recover a bricked unit |
-| [ota-migration.md](ota-migration.md) | Move a stock FP2 to ESPHome over the air, without opening the case (`fp2-migrate`, Linux) |
+| [ota-migration.md](ota-migration.md) | Move a stock FP2 to ESPHome over the air, without opening the case, and back to stock the same way (`fp2-migrate`, Linux) |
 | [configuration.md](configuration.md) | Look up a YAML option or entity, set up zones and grids, pick an operating mode, set up sleep monitoring |
 | [dashboard.md](dashboard.md) | Use the Lovelace card and its map editor, build a dashboard, call the map API |
 | [naming.md](naming.md) | Choose a unit's names, have Home Assistant connect by name rather than IP, rename a unit that is in use |
