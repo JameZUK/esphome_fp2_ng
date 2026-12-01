@@ -97,3 +97,36 @@ class GiveBackCacheTest(unittest.TestCase):
         with mock.patch.dict(os.environ, env, clear=True), mock.patch("os.chown") as chown:
             cli._give_back_cache()
         chown.assert_not_called()
+
+
+class RestoreStockTest(unittest.TestCase):
+    """restore-stock end to end against a fake ESPHome OTA device."""
+
+    def test_sends_the_stock_app(self):
+        import hashlib
+
+        from test_esphome_ota import FakeDevice
+        from test_stock import TEST_HASHES, stock_app
+
+        from fp2migrate import cli, keys
+        dev = FakeDevice()
+        dev.start()
+        with tempfile.TemporaryDirectory() as d, mock.patch.multiple(keys, **TEST_HASHES), \
+                mock.patch.object(cli, "_port_open", return_value=False), mock.patch("time.sleep"):
+            img = Path(d, "aqara_fw1.bin")
+            img.write_bytes(stock_app() + b"\xff" * 8192)  # a partition dump
+            rc = cli.main(["--yes", "--stock-image", str(img), "restore-stock", "127.0.0.1",
+                           "--port", str(dev.port)])
+        dev.join(5)
+        self.assertIsNone(dev.error)
+        self.assertEqual(rc, 0)
+        self.assertEqual(hashlib.md5(dev.received).hexdigest(), hashlib.md5(stock_app()).hexdigest())
+
+    def test_refuses_an_esphome_image(self):
+        from test_stock import other_app
+
+        from fp2migrate import cli
+        with tempfile.TemporaryDirectory() as d:
+            img = Path(d, "firmware.ota.bin")
+            img.write_bytes(other_app(b"esphome"))
+            self.assertEqual(cli.main(["--yes", "--stock-image", str(img), "restore-stock", "127.0.0.1"]), 1)

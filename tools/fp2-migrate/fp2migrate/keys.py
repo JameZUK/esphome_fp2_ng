@@ -89,11 +89,12 @@ def _keep(path: Path, data: bytes) -> None:
         pass
 
 
-def from_cdn(cache_dir: Path, progress=print) -> SharedKeys:
-    """Aqara's public copy of app 1.3.6, cached after the first download."""
+def cdn_app(cache_dir: Path, progress=print) -> tuple[bytes, str]:
+    """Aqara's public copy of app 1.3.6, checked by MD5 and cached after the
+    first download. Returns (image, source)."""
     cache = cache_dir / f"stock-{STOCK_CDN_MD5}.bin"
     if cache.exists() and hashlib.md5(cache.read_bytes()).hexdigest() == STOCK_CDN_MD5:
-        return find_keys(cache.read_bytes(), "Aqara CDN app 1.3.6 (cached)")
+        return cache.read_bytes(), "Aqara CDN app 1.3.6 (cached)"
     progress(f"Downloading the stock FP2 app 1.3.6 from Aqara's CDN ({STOCK_CDN_SIZE // 1024} KB)...")
     try:
         with urllib.request.urlopen(STOCK_CDN_URL, timeout=60) as r:
@@ -103,7 +104,12 @@ def from_cdn(cache_dir: Path, progress=print) -> SharedKeys:
     if hashlib.md5(data).hexdigest() != STOCK_CDN_MD5:
         raise KeySourceError("Aqara's CDN served a different file than expected; use --stock-image or --aqara-login")
     _keep(cache, data)
-    return find_keys(data, "Aqara CDN app 1.3.6")
+    return data, "Aqara CDN app 1.3.6"
+
+
+def from_cdn(cache_dir: Path, progress=print) -> SharedKeys:
+    """The key from Aqara's public copy of app 1.3.6."""
+    return find_keys(*cdn_app(cache_dir, progress))
 
 
 def from_bytes(data: bytes, source: str, cache_dir: Path | None = None) -> SharedKeys:

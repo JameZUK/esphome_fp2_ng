@@ -145,7 +145,17 @@ class Session:
             self.say("Your image is installed; the FP2 boots it now.")
             return
         self.say(f"Waiting for the ESPHome bootstrap's hotspot {BOOTSTRAP_AP_SSID}...")
-        self.wifi.wait_for(f"^{BOOTSTRAP_AP_SSID}$", 120)
+        try:
+            self.wifi.wait_for(f"^{BOOTSTRAP_AP_SSID}$", 120)
+        except NetError as err:
+            # Seen 2026-12-01 when migrating a unit again after restore-stock:
+            # ESPHome's saved Wi-Fi outlives the stock app, so the bootstrap
+            # joined that network instead of opening its hotspot.
+            raise FlowError(
+                f"{err}. The FP2 took the bootstrap, but its hotspot didn't appear. If this unit ran ESPHome "
+                "before (for example, migrated again after restore-stock), the bootstrap has joined the Wi-Fi "
+                "that ESPHome saved: look for fp2-migrated-xxxxxx on that network and install your config. "
+                f"Otherwise unplug the FP2, plug it back in and look for {BOOTSTRAP_AP_SSID}.") from err
         if not wifi_ssid:
             self.say(f"ESPHome is running. Join {BOOTSTRAP_AP_SSID} from a phone and pick your Wi-Fi there.")
             return

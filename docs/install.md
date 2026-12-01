@@ -227,7 +227,9 @@ was erased, see [radar-ota.md](radar-ota.md).
 
 ## Going back to stock
 
-Write your full backup back over serial:
+Write your full backup back over serial (a unit migrated over the air, which
+kept Aqara's partition table, can also go back over Wi-Fi:
+[ota-migration.md](ota-migration.md#over-wi-fi)):
 
 ```bash
 esptool --chip esp32 --port /dev/ttyUSB0 --baud 460800 \

@@ -6,13 +6,18 @@ firmware, the bootstrap. You adopt the bootstrap in the ESPHome Device
 Builder, which installs the full esphome_fp2_ng config. The factory partition
 (`fctry`: calibration and HomeKit identity) is never touched.
 
+Not for you? `fp2-migrate restore-stock` puts Aqara's firmware back, over
+Wi-Fi too, so you can try ESPHome and go back
+([Going back to stock](#going-back-to-stock)).
+
 > **⚠ Three units so far.** The tool has migrated two units end to end and
 > its prototype a third, each at the first attempt. All three were ESP32 rev
 > 1.1 units on radar build 99, and the tool ran from one Fedora machine with
 > one USB Wi-Fi adapter; other distributions, adapters and stock versions
 > are untried ([Test status](#test-status)). Use it only if you could
-> recover a unit over serial ([Going back to stock](#going-back-to-stock)),
-> and read the whole page first.
+> recover a unit over serial if something went wrong, and read the whole
+> page first. Going back to stock works over Wi-Fi
+> ([Going back to stock](#going-back-to-stock)).
 
 It is for experienced Linux users. It drives a Wi-Fi adapter and the
 firewall, and replaces the FP2's firmware.
@@ -43,7 +48,8 @@ Then follow the prompts:
    `fp2-migrated-xxxxxx` and install it ([After the migration](#after-the-migration)).
 
 Keep the folder it creates (`fp2-migrate-<date>-<time>`): `backup/` is the
-only way back to stock.
+unit's exact flash, the way back over serial. `fp2-migrate restore-stock`
+goes back over Wi-Fi without it ([Going back to stock](#going-back-to-stock)).
 
 ## Test status
 
@@ -56,6 +62,7 @@ only way back to stock.
 | Wi-Fi layer: adapter detection, fresh scans, hotspot, firewalld ports, servers bound to the hotspot, cleanup (also after Ctrl-C and kill) | CONFIRMED on one machine (Fedora 44, NetworkManager, Realtek RTL8814AU USB dongle) |
 | The packaged tool migrating a unit end to end | CONFIRMED on two units (radar build 99, ESP32 rev 1.1), 2026-11-30: `fp2-migrate` 2.3.0 from the release, Fedora 44 with the RTL8814AU dongle. 3 min 10 s from the first scan to "Done" with `--no-wifi`; 3 min 34 s with the Wi-Fi step (below) |
 | The bootstrap on a unit, and its Wi-Fi step through the captive portal | CONFIRMED both ways, 2026-11-30: from a phone (`--no-wifi`), and by the tool itself (`--wifi-ssid`, password at its prompt), first time. The tool's step took 44 s, from starting to look for the bootstrap's hotspot to "The FP2 joined …" |
+| `restore-stock`: Aqara's app back over ESPHome's OTA | CONFIRMED on one unit (ESP32 rev 1.1, radar build 100), 2026-12-01: Aqara's CDN app 1.3.6 sent in 15 s, checked by the FP2 and booted; the unit came up on stock in setup mode, its hotspot visible without a button press. Finding the app in a 16 MB backup CONFIRMED on that unit's backup (offline). The round trip CONFIRMED the same day: `fp2-migrate run` then backed the restored unit up and installed the bootstrap, which joined the Wi-Fi ESPHome had saved, and the full config went on as usual (radar Ready, build 100). Not yet tried: adding a restored unit to the Aqara app; units with an OTA password |
 | Adoption in the ESPHome Device Builder | Not discovered on either run: the units were on another VLAN than the Device Builder (mDNS). The hand-written config ([After the migration](#after-the-migration), step 2) CONFIRMED, and Home Assistant's ESPHome integration then took the API key from the Device Builder. Adopt itself is OPEN |
 | `--aqara-login`: Aqara's key from the app your account is offered, instead of the CDN copy | CONFIRMED with a real Aqara account (EU), 2026-11-30, `fp2-migrate key`: the login, the account's FP2 list, the download of the app offered to one of them, and the key search, in about 1 s. The offered file was app 1.3.6, the same file as the CDN copy. It finds nothing when all your FP2s are on the latest app. The first try stopped after the key was found, on a cache left owned by root by an earlier run under sudo; fixed in the next release |
 | ufw, other distributions, other adapters, other stock versions | OPEN |
@@ -70,7 +77,8 @@ the servers and the signal handling (`python -m unittest discover -s tests`).
   `dnsmasq` to share a hotspot).
 - **A Wi-Fi adapter with AP mode.** The tool takes it over for the run. A USB
   dongle keeps your computer's own connection up; with a single adapter, that
-  connection drops for the run (about 10 minutes).
+  connection drops for the run (about 10 minutes). Which adapters work:
+  [Choosing a Wi-Fi adapter](#choosing-a-wi-fi-adapter).
 - **The FP2 within a few metres**, and its power lead.
 - **The Wi-Fi name and password** the FP2 should join. They go only to the FP2.
 - **An ESPHome Device Builder** (the Home Assistant add-on or standalone).
@@ -84,12 +92,65 @@ copy of app 1.3.6 from Aqara's CDN, or a stock image you give it
 Aqara account is offered (`--aqara-login`). The key is found by its SHA-256,
 so any stock build works.
 
+### Choosing a Wi-Fi adapter
+
+The adapter joins the FP2's setup hotspot, then runs the tool's own hotspot
+for the FP2 to join. So it needs:
+
+- **AP (access point) mode on 2.4 GHz.** The FP2's ESP32 has 2.4 GHz only,
+  and the tool's hotspot runs on channel 6. 5 GHz doesn't matter.
+- **A driver in the Linux kernel**, so NetworkManager can run a hotspot with
+  it. Drivers built from outside the kernel are where most AP mode trouble
+  comes from.
+
+**Check what you have.** `fp2-migrate doctor` lists every adapter with
+`hotspot OK` or `no AP mode`. By hand, `iw list` shows `* AP` under
+"Supported interface modes" for an adapter that can do it.
+
+**Which kind.**
+- **A USB dongle is best:** your computer stays on its own Wi-Fi.
+- **A laptop's built-in card** works if it has AP mode, but your Wi-Fi drops
+  for the run. Many Intel cards (`iwlwifi`) do: `doctor` reports
+  `hotspot OK` for the Intel card in the test laptop, though no run used it.
+
+Adapters with in-kernel drivers and AP mode:
+
+| Adapter (examples) | Chipset, driver | Status |
+|--------------------|-----------------|--------|
+| A USB dongle with Realtek RTL8814AU | RTL8814AU, `rtw88_8814au` | CONFIRMED: the runs of 2026-11-30 and 2026-12-01, Fedora 44 (kernel 7.3 on 2026-12-01). AP mode needs a recent kernel; older advice warns against this chip because of its out-of-kernel drivers |
+| ALFA AWUS036ACHM, Panda PAU0B, Asus USB-AC51 | MediaTek MT7610U, `mt76x0u` | Expected to work: listed as "outstanding for 2.4 GHz AP mode" |
+| ALFA AWUS036ACM, Panda PAU0D | MediaTek MT7612U, `mt76x2u` | Expected to work: in-kernel since Linux 4.19, with AP mode |
+| Brostrend AX9L, EDUP EP-AX1672, Panda PAU0F, ALFA AWUS036AXM | MediaTek MT7921AU, `mt7921u` | Expected to work: AP mode from Linux 5.19 (6.6 or later recommended) |
+| Panda PAU03, PAU04 (2.4 GHz only) | Ralink RT5370, `rt2800usb` | Expected to work: AP mode in the kernel's driver table |
+| ALFA AWUS036NHA (2.4 GHz only) | Atheros AR9271, `ath9k_htc` | Expected to work: AP mode in the kernel's driver table |
+
+"Expected to work" means the chipset's in-kernel driver supports AP mode,
+but no fp2-migrate run has used it yet. Please report how it went in an
+issue. The source for most of this is
+[morrownr's USB-WiFi list](https://github.com/morrownr/USB-WiFi), which keeps
+these adapters current, and the kernel's
+[driver table](https://wireless.docs.kernel.org/en/latest/en/users/drivers.html).
+
+Avoid:
+- **MediaTek MT7601U** sticks: client mode only, no AP mode.
+- **Adapters that need a driver from outside the kernel.**
+- **Listings that don't name the chipset.** Look-alike products often use
+  another one.
+
+A Raspberry Pi's built-in Wi-Fi (`brcmfmac`) has AP mode, and Raspberry Pi
+OS uses NetworkManager, so a Pi may do as the migration machine. That is
+untried.
+
+Going back to stock (`restore-stock`) needs no special adapter: it runs from
+any machine that can reach the FP2 on your network.
+
 ## What changes
 
 On the FP2:
 
-- **The stock firmware is replaced.** The backup is the way back, and
-  restoring it needs serial ([Going back to stock](#going-back-to-stock)).
+- **The stock firmware is replaced.** `fp2-migrate restore-stock` puts
+  Aqara's app back over Wi-Fi. The backup restores the exact flash, over
+  serial ([Going back to stock](#going-back-to-stock)).
 - **It leaves the Aqara app and HomeKit.** Setup mode needs a unit that isn't
   set up, so a unit in use is reset.
 - **The stock bootloader stays.** ESPHome runs on it, but it has no OTA
@@ -287,13 +348,14 @@ The ESPHome log of such an update is in
 ## Commands and options
 
 ```
-fp2-migrate [global options] [run | backup | doctor | key] [command options]
+fp2-migrate [global options] [run | backup | restore-stock HOST | doctor | key] [command options]
 ```
 
 | Command | What it does |
 |---------|--------------|
 | `run` (default) | Back up, then install the ESPHome bootstrap (or your image) |
 | `backup` | Back up the full flash, then return the FP2 to stock |
+| `restore-stock HOST` | Put Aqara's stock app back on a migrated FP2 that runs ESPHome at HOST, over Wi-Fi (no root needed) |
 | `doctor` | Check this machine: root, tools, adapters, ports, firewall, and that the payloads can be found |
 | `key` | Only find Aqara's key (no root needed) |
 
@@ -302,7 +364,7 @@ Global options:
 | Option | Default | What it does |
 |--------|---------|--------------|
 | `--interface`, `-i` IFACE | the only free adapter with AP mode | The Wi-Fi adapter to use |
-| `--stock-image FILE` | Aqara's CDN copy of app 1.3.6 | Read Aqara's key from a stock app image or a stock 16 MB flash backup |
+| `--stock-image FILE` | Aqara's CDN copy of app 1.3.6 | A stock app image or a stock 16 MB flash backup: Aqara's key is read from it, and `restore-stock` installs its app |
 | `--aqara-login` | | Get the stock app from your Aqara account (asks for the login; used once, not stored) |
 | `--region` | `EU` | Aqara account region: `AU`, `CN`, `EU`, `KR`, `RU`, `US` |
 | `--release TAG` | `v` + the tool's version | The esphome_fp2_ng release to download the payloads from |
@@ -315,7 +377,7 @@ Global options:
 
 | Option | What it does |
 |--------|--------------|
-| `--no-backup` | Skip the backup. Not recommended: the backup is the only way back |
+| `--no-backup` | Skip the backup. Not recommended: the backup is the only way back to the exact flash |
 | `--image FILE` | Install this ESPHome app image (`firmware.ota.bin`) instead of the bootstrap. It must be an ESP32 app for 16 MB flash, at most 2 MB; DIO 40 MHz matches the stock bootloader |
 | `--wifi-ssid NAME` | The FP2's Wi-Fi name (asked for if not given; the password is always asked for) |
 | `--no-wifi` | Skip the Wi-Fi step: join `fp2-migrate-setup` from a phone and pick the network in its captive portal |
@@ -392,6 +454,8 @@ The tool (`tools/fp2-migrate/fp2migrate`):
 | Module | Job |
 |--------|-----|
 | `keys.py` | Finds Aqara's key and IV in a stock image by SHA-256; the CDN download and cache |
+| `stock.py` | `restore-stock`: finds the stock app in an image or a flash backup (partition table, otadata), trims and checks it |
+| `esphome_ota.py` | `restore-stock`: sends an image over ESPHome's native OTA (TCP 3232, the plain protocol) |
 | `aqara.py` | `--aqara-login`: logs in as the Aqara Home app and downloads the app offered to one of your FP2s |
 | `pairing.py` | The pairing datagram (UDP 10008) |
 | `server.py`, `coap.py`, `crypto.py` | The fake dispatcher (TCP 5050, CoAP framing, AES-CBC) and the image/log HTTP server (TCP 8080) |
@@ -466,6 +530,8 @@ flash before boot, and reboot into stock.
   can be minutes old.
 - **"choose the adapter with --interface".** More than one adapter could be
   used, or none is free. `doctor` lists them.
+- **"no Wi-Fi adapter with AP mode".** None of your adapters can run a
+  hotspot. See [Choosing a Wi-Fi adapter](#choosing-a-wi-fi-adapter).
 - **The canary never reports in.** It pointed the boot back at stock before
   anything else, so the FP2 runs stock again: run the tool again.
   `canary.log` has what it sent.
@@ -484,9 +550,55 @@ flash before boot, and reboot into stock.
 
 ## Going back to stock
 
-Restoring needs serial: the bootloader can't be written over the air.
+### Over Wi-Fi
+
+A migrated unit still has Aqara's bootloader, partition table and `fctry`;
+only its app slots hold ESPHome. ESPHome's own OTA writes any valid ESP32
+app into the spare slot, checks it and boots it, so Aqara's app goes back
+the way ESPHome updates arrive:
+
+```bash
+fp2-migrate restore-stock 192.168.1.50        # the FP2's address under ESPHome
+```
+
+1. **Before:** set **Operating Mode** to Zone Detection. The radar keeps its
+   mode across restarts.
+2. The tool gets Aqara's app: its CDN copy of 1.3.6 by default, or the app
+   from `--stock-image` (a stock app image, or your backup's `flash.bin`: it
+   takes the slot that holds the stock app), or from `--aqara-login`. It
+   refuses anything that isn't the FP2's stock app (project `aqara`, with
+   Aqara's FP2 key inside) or doesn't pass the image check.
+3. It sends the app over ESPHome's native OTA (port 3232; it asks for the
+   OTA password if the device has one). The FP2 checks the image before it
+   switches: if it refuses, it stays on ESPHome.
+4. The FP2 restarts into the stock app, in setup mode: its hotspot
+   `lumi-motion-agl001_miap…` appears. If it doesn't within a few minutes,
+   hold the button for about 10 s. Add it in the Aqara Home app, or migrate
+   it again with `fp2-migrate`. Remove the old device from Home Assistant's
+   ESPHome integration.
+
+What comes back: the stock app (1.3.6 unless you give another), with the
+unit's own `fctry` (calibration, HomeKit identity, serial), so it can be
+added to the Aqara app and HomeKit again.
+
+**Migrating it again** works as the first time, with one difference. The
+Wi-Fi that ESPHome saved outlives the stock app, so the bootstrap joins that
+network at once and never shows `fp2-migrate-setup`. The tool stops at that
+step after 120 s, while the bootstrap is already on your network as
+`fp2-migrated-xxxxxx`: install your config to it as usual. The radar keeps the build it has
+(Aqara's own). ESPHome stays in the other app slot until the stock app's
+next update overwrites it.
+
+Only for units migrated over the air. A unit flashed over serial has
+ESPHome's own partition table and bootloader: use serial. A device with
+`ota: encryption:` refuses the plain protocol the tool speaks: send the
+stock app with `esphome upload --file <app>.bin --device <address>`.
+
+### Over serial: the exact flash
+
+The backup restores the unit's flash exactly as it was before the migration.
 Connect as in [install.md](install.md#3-connect-to-the-test-points), then
-write the backup's `flash.bin` back whole:
+write `flash.bin` back whole:
 
 ```bash
 esptool --chip esp32 --port /dev/ttyUSB0 write_flash 0x0 backup/flash.bin

@@ -17,7 +17,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import __version__, aqara, keys, payloads
+from . import __version__, aqara, esphome_ota, keys, payloads, stock
 from .espimage import ImageError, inspect
 from .flows import FlowError, Session
 from .net import NetError, Wifi, pick_device, sh, wifi_devices
@@ -217,8 +217,8 @@ def cmd_run(args) -> int:
         wifi_psk = getpass.getpass(f"Password for {wifi_ssid} (given to the FP2 only): ")
     steps = ([] if args.no_backup else ["back up the full flash"]) + [
         f"install {'your image ' + Path(args.image).name if own else 'the ESPHome bootstrap'}"]
-    _confirm(args, f"This will {', then '.join(steps)}. The stock firmware is replaced (the backup is the way "
-                   "back, by serial). Continue?")
+    _confirm(args, f"This will {', then '.join(steps)}. The stock firmware is replaced (restore-stock puts it "
+                   "back over Wi-Fi; the backup restores the exact flash, by serial). Continue?")
     say(RESET_HELP)
 
     def body(s: Session) -> None:
@@ -236,6 +236,73 @@ def cmd_run(args) -> int:
                 "config from the guide and install it wirelessly). See docs/ota-migration.md#after-the-migration.")
         say(f"Done. Logs{' and backup' if not args.no_backup else ''} are in {wd}")
     return _session(args, wd, say, dev, k, body)
+
+
+RESTORE_AFTER = (
+    "Next: the FP2 starts Aqara's stock firmware in setup mode, with its hotspot lumi-motion-agl001_miap… "
+    "(if it doesn't show within a few minutes, hold its button for about 10 s). Add it in the Aqara Home "
+    "app, or migrate it again with fp2-migrate. Remove the old device from Home Assistant's ESPHome "
+    "integration.")
+
+
+def get_stock_app(args, say) -> stock.StockApp:
+    """Aqara's stock app: --stock-image (an app image or a 16 MB backup), the app
+    the Aqara account offers (--aqara-login), or Aqara's CDN copy of 1.3.6."""
+    if args.stock_image:
+        return stock.from_bytes(Path(args.stock_image).read_bytes(), args.stock_image)
+    if args.aqara_login:
+        account = input("Aqara account (email or phone): ").strip()
+        password = getpass.getpass("Aqara password (used for this login only): ")
+        data, _ = aqara.download_offered_app(args.region, account, password, say)
+        return stock.from_bytes(data, "Aqara account")
+    return stock.from_bytes(*keys.cdn_app(_cache_dir(), say))
+
+
+def _ota_password() -> str:
+    pw = os.environ.get("FP2MIGRATE_OTA_PASSWORD")
+    return pw if pw is not None else getpass.getpass("The FP2's ESPHome OTA password: ")
+
+
+def _port_open(host: str, port: int) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=3):
+            return True
+    except OSError:
+        return False
+
+
+def cmd_restore_stock(args) -> int:
+    say = Log(None)
+    app = get_stock_app(args, say)
+    say(f"Stock app: {app.source}, version {app.info.version}, {len(app.image)} bytes")
+    version = esphome_ota.probe(args.host, args.port)
+    say(f"{args.host}:{args.port} runs ESPHome OTA version {version}")
+    _confirm(args, f"Replace ESPHome on {args.host} with Aqara's stock firmware? Only for FP2s migrated over "
+                   "the air with fp2-migrate: they still have Aqara's partition table (a unit flashed over "
+                   "serial with ESPHome's own table needs serial to go back). Set its Operating Mode to Zone "
+                   "Detection first. Continue?")
+    last = [-1]
+
+    def progress(frac: float) -> None:
+        pct = int(frac * 100)
+        if pct // 10 != last[0] // 10:
+            last[0] = pct
+            say(f"Sending: {pct}%")
+    start = time.monotonic()
+    esphome_ota.upload(args.host, app.image, args.port, _ota_password, progress)
+    say(f"Sent and checked by the FP2 in {time.monotonic() - start:.0f} s; it is rebooting into the stock app.")
+    for _ in range(30):  # the reboot closes the port within a few seconds
+        time.sleep(2)
+        if not _port_open(args.host, args.port):
+            break
+    time.sleep(30)  # had it come back up on ESPHome, boot and Wi-Fi would be done by now
+    if _port_open(args.host, args.port):
+        say(f"Warning: {args.host}:{args.port} still answers like ESPHome. Check the device's log: it may "
+            "not have switched.")
+        return 1
+    say(f"{args.host} no longer answers on ESPHome's OTA port: it has left ESPHome.")
+    say(RESTORE_AFTER)
+    return 0
 
 
 def _interrupt(signum, frame) -> None:
@@ -258,8 +325,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     src = p.add_mutually_exclusive_group()
     src.add_argument("--stock-image", metavar="FILE",
-                     help="stock FP2 app image or stock flash backup to read Aqara's key from "
-                          "(default: download app 1.3.6 from Aqara's CDN)")
+                     help="stock FP2 app image or stock flash backup: where Aqara's key is read from, and "
+                          "the app restore-stock installs (default: download app 1.3.6 from Aqara's CDN)")
     src.add_argument("--aqara-login", action="store_true",
                      help="get the stock app from your Aqara account instead")
     p.add_argument("--region", default="EU", choices=sorted(aqara.REGIONS), help="Aqara account region")
@@ -278,12 +345,17 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("backup", help="back up the full flash and return the FP2 to stock")
     sub.add_parser("doctor", help="check this machine can run a migration")
     sub.add_parser("key", help="only check that Aqara's key can be found")
+    rs = sub.add_parser("restore-stock", help="put Aqara's stock firmware back on a migrated FP2, over Wi-Fi")
+    rs.add_argument("host", help="the FP2's address while it runs ESPHome (IP or hostname)")
+    rs.add_argument("--port", type=int, default=esphome_ota.PORT, help="ESPHome OTA port")
     args = p.parse_args(argv)
     if args.cmd is None:
         args = p.parse_args([*(argv or sys.argv[1:]), "run"])
     try:
-        return {"run": cmd_run, "backup": cmd_backup, "doctor": cmd_doctor, "key": cmd_key}[args.cmd](args)
-    except (NetError, ImageError, payloads.PayloadError, keys.KeySourceError, aqara.AqaraError, OSError) as err:
+        return {"run": cmd_run, "backup": cmd_backup, "doctor": cmd_doctor, "key": cmd_key,
+                "restore-stock": cmd_restore_stock}[args.cmd](args)
+    except (NetError, ImageError, payloads.PayloadError, keys.KeySourceError, aqara.AqaraError,
+            stock.StockImageError, esphome_ota.OTAError, OSError) as err:
         print(f"Stopped: {err}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
