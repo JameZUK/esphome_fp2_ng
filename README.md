@@ -231,6 +231,13 @@ are described in [scripts/README.md](scripts/README.md).
   integration (with the card) installs from Settings → Marketplace, or from
   HACS before Home Assistant 2026.11.
 
+## Spread the word
+
+If esphome_fp2_ng is useful to you, please
+[star it on GitHub](https://github.com/JameZUK/esphome_fp2_ng). Stars help
+other FP2 owners find it. Telling people helps too: a post on the Home
+Assistant forum or Reddit, or a word to a friend with an FP2 in a drawer.
+
 ## Credits
 
 A massive thank you to [Hans Elias J. (hansihe)](https://github.com/hansihe)
