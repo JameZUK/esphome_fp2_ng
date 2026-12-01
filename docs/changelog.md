@@ -28,7 +28,12 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
-## Unreleased
+## 2026-12-01: v2.5.3
+
+Release v2.5.3.
+
+The card installs on its own again (Marketplace category Dashboard), and CI
+now checks every release for it. The sensor firmware is unchanged.
 
 **Fixed**
 
