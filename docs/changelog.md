@@ -30,8 +30,8 @@ Compared with upstream it:
 
 ## Unreleased
 
-Why two people can read as one, and zone types. Rebuild the sensor and reload
-the card to get zone types.
+Why two people can read as one, zone types and card tooltips. Rebuild the
+sensor and reload the card to get zone types.
 
 **Added**
 
@@ -49,6 +49,18 @@ the card to get zone types.
     at High, and never drops someone lying still there as a ghost.
   - `get_map_config` reports each zone's `type` and `yaml_type`, and
     `set_map_config` takes `type`. Export and import carry it.
+
+- **Card tooltips:** every icon button names what it does on hover, on
+  keyboard focus, or when pressed and held on a phone or tablet, where the
+  browser's own tooltips never show. Pressing and holding doesn't count as a
+  tap. The object palette has a name under each icon, objects on the map show
+  their names while the Objects tab is open and on hover elsewhere, and the
+  zone colours are named.
+
+**Fixed**
+
+- The card's Add a TV and Add another object tooltips ("Add a tv", "Add a
+  other"). Clear ghost targets now says it clears real people too.
 
 **Docs**
 
