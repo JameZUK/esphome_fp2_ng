@@ -59,6 +59,48 @@ static const char *posture_name(uint8_t raw) {
   }
 }
 
+// Zone types (0x0152). The stock app sends [zone << 8 | index], the index
+// being the position of the Aqara type ID ("1.2" = Sofa Area) in its 40-entry
+// table at DROM 0x3f40afa0 (writer 0x400e0ad0; IDs it doesn't know become 0).
+// The keys are the YAML / card names. The sensitivity is the zone sensitivity
+// Aqara's server recommends for the type (GET /app/tag/bottom/list?tagType=9),
+// which the app applies when the type is picked. FW1 builds 99 and 100 act on
+// one type only: 39 (Bed) gets a longer keep-alive for a person who walked in
+// at zone sensitivity high, and no "still for an hour, so a ghost" deletion
+// (b99 0x16d8, b100 0x2884). docs/protocol.md#zone-types-0x0152.
+struct ZoneTypeInfo {
+  uint8_t index;
+  const char *key;
+  uint8_t sensitivity;
+};
+static const ZoneTypeInfo ZONE_TYPES[] = {
+    {2, "television_area", 1},   {3, "sofa_area", 3},         {4, "fitness_area", 2},
+    {5, "entertainment_area", 2}, {6, "reading_area", 3},     {7, "storage_area", 1},
+    {9, "cloth_drying_area", 1}, {10, "green_plant_area", 1}, {11, "leisure_area", 1},
+    {13, "dressing_table", 3},   {14, "closet", 1},           {15, "desk", 3},
+    {16, "deck_chair", 3},       {17, "wardrobe", 1},         {39, "bed", 3},
+    {19, "dining_table", 3},     {20, "refrigerator", 2},     {21, "wine_cabinet", 2},
+    {23, "shower_area", 2},      {24, "bathtub_area", 3},     {25, "toilet_area", 3},
+    {27, "wash_basin", 2},       {28, "cooking_area", 1},     {30, "conference_table", 3},
+    {31, "negotiation_area", 3}, {33, "office_cubicle", 2},   {34, "rest_area", 3},
+    {36, "stairs", 1},           {37, "corridor", 1},         {38, "intersection", 1},
+};
+
+// "" for 0 (no type) or an index the table doesn't name.
+static const char *zone_type_key(uint8_t index) {
+  for (const auto &t : ZONE_TYPES)
+    if (t.index == index) return t.key;
+  return "";
+}
+
+// 0 for "" or "none", -1 for an unknown name.
+static int zone_type_index(const char *key) {
+  if (key == nullptr || key[0] == '\0' || strcmp(key, "none") == 0) return 0;
+  for (const auto &t : ZONE_TYPES)
+    if (strcmp(t.key, key) == 0) return t.index;
+  return -1;
+}
+
 static std::string proximity_event_name(uint8_t state) {
   switch (state) {
     case 0: return "present";
@@ -1231,6 +1273,10 @@ void FP2Component::check_initialization_() {
       // Structure: UINT16 (High=ID, Low=Sens)
       uint16_t sens_val = (zone->id << 8) | (zone->sensitivity & 0xFF);
       enqueue_command_(OpCode::WRITE, AttrId::ZONE_SENSITIVITY, sens_val);
+
+      // c. Zone type (0x0152), 0 for a zone without one: a type saved in the
+      // radar's flash by the stock app is cleared.
+      send_zone_type_(zone);
     }
 
     send_zone_activation_();
@@ -3263,6 +3309,9 @@ void FP2Component::json_get_map_data(JsonObject root) {
     zone_obj["label_overridden"] = zone->label_overridden;
     zone_obj["color"] = zone->id < 32 ? zone_colors_.color[zone->id] : 0;
     zone_obj["sensitivity"] = zone->sensitivity;
+    // Zone type key ("" = none); the card shows the type picker when present.
+    zone_obj["type"] = zone_type_key(zone->type);
+    zone_obj["yaml_type"] = zone_type_key(zone->yaml_type);
     zone_obj["grid"] = grid_to_hex_card_format(zone->grid);
     zone_obj["grid_full"] = grid_to_hex_full_format(zone->grid);
     zone_obj["overridden"] = zone->overridden;
@@ -3374,6 +3423,16 @@ void FP2Component::load_map_overrides_() {
   if (objects_.count) ESP_LOGI(TAG, "%u objects on the map (saved from the card)", (unsigned) objects_.count);
   zone_colors_pref_ = global_preferences->make_preference<MapZoneColorsPref>(fnv1_hash("fp2_map_zone_colors"));
   if (!zone_colors_pref_.load(&zone_colors_)) zone_colors_ = MapZoneColorsPref{};
+  zone_types_pref_ = global_preferences->make_preference<MapZoneTypesPref>(fnv1_hash("fp2_map_zone_types"));
+  if (!zone_types_pref_.load(&zone_types_)) zone_types_ = MapZoneTypesPref{};
+  for (FP2Zone *z : zones_) {
+    if (z->id >= 32 || zone_types_.type[z->id] == 0) continue;
+    const uint8_t t = zone_types_.type[z->id] - 1;
+    if (t == 0 || zone_type_key(t)[0] != '\0') {
+      z->type = t;
+      ESP_LOGI(TAG, "Zone %u: type %s (saved from the card)", z->id, t ? zone_type_key(t) : "none");
+    }
+  }
   yaml_settings_ = current_settings_();
   settings_pref_ = global_preferences->make_preference<MapSettingsPref>(fnv1_hash("fp2_map_settings"));
   MapSettingsPref saved_settings{};
@@ -3528,6 +3587,12 @@ void FP2Component::send_zone_activation_() {
   enqueue_command_blob2_(AttrId::ZONE_ACTIVATION_LIST, activations);
 }
 
+// 0x0152 [ID << 8 | type index], UINT16 as the stock app sends it. The
+// caller checks that the radar runs (init burst, or init_done_).
+void FP2Component::send_zone_type_(const FP2Zone *zone) {
+  enqueue_command_(OpCode::WRITE, AttrId::DETECT_ZONE_TYPE, static_cast<uint16_t>((zone->id << 8) | zone->type));
+}
+
 void FP2Component::send_zone_(FP2Zone *zone, bool send_activation) {
   if (init_done_) {
     const bool active = zone_active_(zone);
@@ -3538,6 +3603,7 @@ void FP2Component::send_zone_(FP2Zone *zone, bool send_activation) {
       enqueue_command_blob2_(AttrId::ZONE_MAP, payload);
       uint16_t sens_val = (zone->id << 8) | (zone->sensitivity & 0xFF);
       enqueue_command_(OpCode::WRITE, AttrId::ZONE_SENSITIVITY, sens_val);
+      send_zone_type_(zone);
     }
     // A spare zone comes and goes with its area: the zone list adds it, or
     // deletes it, before its approach setting (as at init).
@@ -3575,8 +3641,11 @@ void FP2Component::reset_map_to_yaml_() {
     z->label_overridden = false;
     MapZoneLabelPref no_label{};
     z->label_pref.save(&no_label);
+    z->type = z->yaml_type;
     send_zone_(z, false);
   }
+  zone_types_ = MapZoneTypesPref{};
+  zone_types_pref_.save(&zone_types_);
   if (init_done_ && std::any_of(zones_.begin(), zones_.end(), [](const FP2Zone *z) { return z->slot != 0; }))
     send_zone_activation_();  // the spare zones are empty again: deleted on the radar
   if (mount_overridden_ || mounting_position_ != yaml_mounting_position_ || left_right_reverse_ != yaml_left_right_reverse_)
@@ -3623,10 +3692,11 @@ static bool parse_card_hex_grid(const char *hex, GridMap &out, bool *is_full_20 
 }
 
 // set_map_config: {"edge_grid": hex, "exit_grid": hex, "interference_grid": hex,
-//   "zones": [{"index": 0, "grid": hex, "sensitivity": 1-3, "label": "Desk"}]}
+//   "zones": [{"index": 0, "grid": hex, "sensitivity": 1-3, "label": "Desk",
+//              "color": 0-10, "type": "sofa_area"}]}
 // or {"reset": true}. Grids may be 56 hex chars (14 rows) or 80 hex chars
 // (full 20x16 radar grid). Every zone field is optional; an empty label goes
-// back to the YAML name.
+// back to the YAML name, and a type of "" or "none" clears the type.
 // Everything is validated before anything changes. Responds with
 // {"success": bool, "error": "...", "map": <json_get_map_data>}.
 void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
@@ -3672,6 +3742,8 @@ void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
     std::string label;
     bool set_color;
     uint8_t color;
+    bool set_type;
+    uint8_t type;
   };
   std::vector<ZoneChange> zone_changes;
   JsonVariantConst zones_v = in["zones"];
@@ -3680,7 +3752,7 @@ void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
     for (JsonVariantConst z : zones_v.as<JsonArrayConst>()) {
       int idx = z["index"] | -1;
       if (idx < 0 || idx >= (int) zones_.size()) return fail("zone index out of range");
-      ZoneChange c{zones_[idx], false, false, {}, zones_[idx]->sensitivity, false, false, {}, false, 0};
+      ZoneChange c{zones_[idx], false, false, {}, zones_[idx]->sensitivity, false, false, {}, false, 0, false, 0};
       JsonVariantConst g = z["grid"];
       if (!g.isNull()) {
         if (!g.is<const char *>() || !parse_card_hex_grid(g.as<const char *>(), c.grid, &c.full_grid))
@@ -3712,6 +3784,13 @@ void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
         if (!col.is<int>() || v < 0 || v > 10) return fail("zone color must be 0 (automatic) to 10");
         c.color = (uint8_t) v;
         c.set_color = true;
+      }
+      JsonVariantConst ty = z["type"];
+      if (!ty.isNull()) {
+        const int t = ty.is<const char *>() ? zone_type_index(ty.as<const char *>()) : -1;
+        if (t < 0) return fail("unknown zone type");
+        c.type = (uint8_t) t;
+        c.set_type = true;
       }
       zone_changes.push_back(c);
     }
@@ -3869,6 +3948,15 @@ void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
     if (c.set_color && c.zone->id < 32) {
       zone_colors_.color[c.zone->id] = c.color;
       zone_colors_pref_.save(&zone_colors_);
+    }
+    if (c.set_type && c.zone->id < 32) {
+      // The YAML type again clears the saved one.
+      c.zone->type = c.type;
+      zone_types_.type[c.zone->id] = c.type == c.zone->yaml_type ? 0 : c.type + 1;
+      zone_types_pref_.save(&zone_types_);
+      ESP_LOGI(TAG, "Zone %u type set from Home Assistant: %s", c.zone->id, c.type ? zone_type_key(c.type) : "none");
+      // send_zone_ below sends it with the map; otherwise only the type.
+      if (!c.set_grid && !c.set_sensitivity && init_done_ && zone_active_(c.zone)) send_zone_type_(c.zone);
     }
     if (!c.set_grid && !c.set_sensitivity)
       continue;  // a rename only: the radar's map is unchanged

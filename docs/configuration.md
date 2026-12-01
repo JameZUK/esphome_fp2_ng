@@ -193,7 +193,7 @@ aqara_fp2:
 | `calibrate_interference` | 0x0139 → 0x0125 | Auto-detects interference into the interference grid. Leave the room empty while it runs. About 8 s | Calibrate Interference |
 | `clear_edge` | 0x0107 | Sends an empty edge grid | Clear Room Boundaries |
 | `clear_interference` | 0x0110 | Sends an empty interference grid | Clear Interference |
-| `delete_false_targets` | 0x0160 | Deletes every current track (IDs 0–9). Real people come back within a few frames | Delete False Targets |
+| `delete_false_targets` | 0x0160 | Deletes every current track (IDs 0–9), real people included. A person comes back once they move about 0.5 m; someone sitting still stays untracked until then | Delete False Targets |
 | `reset_absence` | 0x0113 | Forces the radar's presence state to empty. In Sleep Monitoring the radar also saves and restarts | Reset Absence |
 
 How the two auto-detections work (FW1, the Zone Detection radar image):
@@ -266,7 +266,8 @@ spaces are ignored (`. . X X` equals `..XX`).
 zones:
   - id: bed_zone
     name: Bed                      # label on the card's map
-    presence_sensitivity: high     # low | medium | high (default medium)
+    type: bed                      # what the zone is, as in the Aqara app (optional)
+    presence_sensitivity: high     # low | medium | high (default: the type's, else medium)
     grid: |-
       ..............
       ..XXXX........
@@ -291,6 +292,30 @@ zones:
 A zone's radar ID is its position in the list, from 1. `presence_sensitivity`
 is sent as 0x0151. `name` defaults to the presence entity's name without
 " Presence", then to the `id`, then to "Zone N".
+
+**Zone sensitivity decides how long a still person stays tracked in the
+zone.** The radar keeps a track that stops giving it points only inside a
+zone, and the higher the zone's sensitivity, the longer
+([Counting more than one person](#counting-more-than-one-person)). Use `high`
+for seats and beds, and `low` where moving things (curtains, a fan, a pet
+bed) make ghosts.
+
+`type` is what the zone is, from the Aqara app's list, sent as 0x0152. A zone
+with a `type` and no `presence_sensitivity` gets the sensitivity Aqara
+recommends for that type, as the app does. The radar itself acts only on
+`bed`: a person who walked into a Bed zone at `high` is kept longer, and the
+radar never deletes someone lying still in it as a ghost. The other types are
+labels, and the radar treats them as no type.
+
+| Sensitivity Aqara recommends | Types |
+|------------------------------|-------|
+| `high` | `sofa_area`, `bed`, `reading_area`, `desk`, `deck_chair`, `dressing_table`, `dining_table`, `bathtub_area`, `toilet_area`, `conference_table`, `negotiation_area`, `rest_area` |
+| `medium` | `fitness_area`, `entertainment_area`, `shower_area`, `wash_basin`, `refrigerator`, `wine_cabinet`, `office_cubicle` |
+| `low` | `television_area`, `storage_area`, `closet`, `wardrobe`, `cooking_area`, `cloth_drying_area`, `green_plant_area`, `leisure_area`, `stairs`, `corridor`, `intersection` |
+
+`none` (the default) sends no type, which also clears a type the stock app
+left in the radar. The card sets a zone's type too, and picking one there
+sets the recommended sensitivity.
 
 ### Zones added from the card
 
@@ -493,6 +518,39 @@ Unknown:
 
 [examples/fp2-dashboard.yaml](../examples/fp2-dashboard.yaml) shows these
 tiles without the Unknown line.
+
+### Counting more than one person
+
+Every count comes from the radar's own tracker: up to 10 people, and the
+component passes on every target the radar reports. When two people read as
+one, the radar didn't track the second. Its rules are fixed in its firmware
+and no setting changes them
+([firmware.md](firmware.md#fw1-tracking-zone-detection)), but the setup makes
+a big difference:
+
+- **Draw a zone over every seat and bed, at `high` sensitivity** (or with a
+  `type` such as `sofa_area` or `bed`). Outside every zone, a still person
+  who gives the radar no points for about 7.5 s (12 s when alone) is
+  dropped. In a zone at `high` they stay tracked while they move now and
+  then (points in 1% of the last minute).
+- **Arrive one at a time, and apart.** A second person is picked up only
+  more than about 1.2 m from someone already tracked, and only once they
+  have moved 0.5 m within about 2 s. Two people walking in together, or
+  side by side, often read as one. Someone who sits down right next to a
+  tracked person and loses their track isn't picked up again until they
+  get up and move away.
+- **Near the sensor, people at the same distance merge.** While a tracked
+  person is within 2 m to either side and 3 m out, the radar also gives that
+  person moving points at the same distance from the sensor (±0.5 m), even
+  well to the side.
+- **Someone behind another person,** as seen from the sensor, is hidden until
+  they step out of that line of sight and move 1 m. Radar build 100 doesn't
+  report a hidden person at all; build 99 did.
+- **After about an hour of sitting perfectly still** with nobody within
+  1 m, the radar treats the person as a ghost: it drops the track and learns
+  that spot as background. Points weaker than what it learned there can then
+  no longer start a track. A `bed` zone is exempt. Calibrate Interference
+  relearns that background, so run it with the room empty.
 
 ### Report enables
 

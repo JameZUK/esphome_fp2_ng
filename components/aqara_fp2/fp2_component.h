@@ -76,6 +76,12 @@ struct FP2Zone : public Component {
   void set_card_name(const std::string &name) { this->card_name = name; }
   // A spare zone from zone_slots (1..N), filled in from the card; 0 for a YAML zone.
   void set_slot(uint8_t slot) { this->slot = slot; }
+  // Zone type (0x0152): the YAML default, an index into the stock app's type
+  // table (see ZONE_TYPES in fp2_component.cpp); 0 = none.
+  void set_type(uint8_t type) {
+    this->type = type;
+    this->yaml_type = type;
+  }
   void set_posture_sensor(text_sensor::TextSensor *sensor) {
     this->posture_sensor = sensor;
   }
@@ -127,6 +133,8 @@ struct FP2Zone : public Component {
   uint8_t sensitivity; // 1=Low, 2=Med, 3=High
   GridMap yaml_grid;           // as compiled from YAML
   uint8_t yaml_sensitivity;
+  uint8_t type{0};             // zone type index sent as 0x0152 (0 = none)
+  uint8_t yaml_type{0};
   bool overridden{false};      // grid/sensitivity set at runtime and saved on the device
   ESPPreferenceObject map_pref;
 };
@@ -171,6 +179,11 @@ struct MapObjectsPref {
 // 1-10 = the card's palette.
 struct MapZoneColorsPref {
   uint8_t color[32];
+};
+// Zone types picked in the card, by radar zone ID: 0 = the YAML type,
+// otherwise the type index + 1.
+struct MapZoneTypesPref {
+  uint8_t type[32];
 };
 
 // Settings changed from the card (bits in mask say which). Tied to the YAML
@@ -853,6 +866,8 @@ protected:
   MapObjectsPref objects_{};
   ESPPreferenceObject objects_pref_;
   MapZoneColorsPref zone_colors_{};
+  MapZoneTypesPref zone_types_{};
+  ESPPreferenceObject zone_types_pref_;
   ESPPreferenceObject zone_colors_pref_;
   MapSettingsPref yaml_settings_{};
   uint8_t settings_mask_{0};
@@ -901,6 +916,7 @@ protected:
   // send_activation: also resend the zone list (0x0202) when a spare zone
   // changes; reset_map_to_yaml_ sends it once for all of them instead.
   void send_zone_(FP2Zone *zone, bool send_activation = true);
+  void send_zone_type_(const FP2Zone *zone);
   void send_zone_activation_();
   bool zone_active_(const FP2Zone *zone) const;
   void reset_map_to_yaml_();

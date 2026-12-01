@@ -300,6 +300,116 @@ never needs a radar OTA.
   0x0102 every few frames; FW3 every 15 frames at the top of its per-frame
   function (`0x6d66`–`0x6d7c`), whether or not anyone is in bed.
 
+## FW1 tracking (Zone Detection)
+
+Why two people can read as one. Read from FW1 build 99 (`fw1_mode3_mss`) on
+2026-12-01, with the changed functions checked in build 100: allocation
+(`0x4b4c`), association (`0x6834`) and the track update (`0x100`) are the
+same code in both; the track state machine (b99 `0x16d8`, b100 `0x2884`) and
+the report (b99 `0xb6e4`, b100 `0xbb24`) differ as noted. CONFIRMED in the
+code unless marked; the living-room history below fits it.
+
+FW1 runs Aqara's own build of TI's GTrack (`../mss/gtrack/src/gtrack.c`),
+created at boot by `0xc0c4` with fixed values: 10 tracks, 130 points. No
+SubID writes the tracker's values. 0x0111 goes only to the DSS
+(`0x22668`, message `0xfeed0006`), so it changes how many points are
+detected, not how they are tracked. Each frame `0x5b60` filters the points
+against the background map, then associates, updates, allocates and manages
+the tracks, and `0x7fa8` sends what comes out. 0x0117 is built (`0x12ff4`)
+from the tracker's full output, before the target filter (`0x20a98`), so a
+0x0117 with one record means the tracker had one track.
+
+### A new track
+
+- **Free points only.** Every point within 1.2 m of a track's predicted
+  position (tracker +0x64) is marked as taken and can't seed a new track,
+  and so are the points a track claims (below) and the points in a full
+  background cell.
+- **Not next to a confirmed person.** No track starts within 1.0 m of a
+  confirmed track (`0x215f4`).
+- **Enough points.** The seed needs, within 1 m, at least 2 moving and 4
+  still points (6 still when someone is already tracked and the seed is
+  within 2 m to the side and 7 m out, outside entrance and interference
+  cells). A frame with no still points allocates nothing.
+- **One per frame,** and none on every 10th frame.
+- **Proof in 15 frames (about 2.2 s, `0x14250`):** points in at least 3
+  frames (7 once it is 8 frames old), and a move of at least 0.5 m from where
+  it started, unless it starts at a spot remembered from an earlier track.
+  A new track that fails is deleted at frame 15.
+
+### Which points a track takes (`0x6834`)
+
+Points are first grouped into clusters of neighbouring 0.5 m cells. A track
+takes a point that is within its 1 m gate, or in the same cluster as the
+track, or, **while the track is within 2 m to either side and 3 m out from
+the sensor, any moving point at the same range from the sensor (±0.5 m)**.
+Each point then goes to the track it fits best, scored against the track's
+covariance (a χ² gate of 36). So while one person is tracked near the sensor,
+a second person moving at the same distance from it feeds the first track
+and never gets free points of their own.
+
+### Hidden behind someone (`0x1cd44`)
+
+A new track whose line of sight to the sensor passes within 0.5 m of a
+closer, confirmed and moving person is marked hidden (t+0x287 = 0). It
+becomes visible once its line of sight is clear of every confirmed person by
+1.0 m and it has moved 1 m since. **Build 100 never reports a hidden track;**
+build 99 still reported one in the normal track state. That is the
+"dying tracks need an extra flag" change noted in
+[radar-firmware-versions.md](radar-firmware-versions.md#build-100-compared-with-99).
+
+### When a track is dropped
+
+A track that gets no points (dynamic or still) for 50 frames, about 7.5 s,
+is due for deletion when two or more people are tracked, or after 80 frames,
+about 12 s, when it is alone. What saves it:
+
+- **Inside a zone,** a keep-alive based on how often it had points over a
+  long window, set by the zone's sensitivity (0x0151, cfg+0x5bc). The
+  windows and the share of frames that must have had points, for a person
+  who walked into the zone:
+
+  | Zone sensitivity | Window | Needs points in |
+  |------------------|--------|-----------------|
+  | 1 low | 80 frames (12 s) | 10% |
+  | 2 medium | 200 frames (30 s) | 5% |
+  | 3 high | 400 frames (60 s) | 1% |
+
+  A track born in the zone uses its own window (80 frames at the start,
+  growing toward 200, 400 or 2,000 frames by the zone's sensitivity) and
+  10%. With an entrance grid the thresholds shift
+  (0.5% over 2,000 frames at high).
+- **Zone type 39 (Bed, 0x0152)** at zone sensitivity 3 keeps a person who
+  walked in, whatever the window says.
+- **Outside every zone** nothing saves it, unless another confirmed person
+  in the same zone (zone 0 counts) is within 2 m.
+
+On 2026-12-01 every track lost in the living room was outside its one zone
+(Sofa, then at medium) when it went, 7–12 s after the person settled. The
+person tracked in the Sofa zone stayed tracked all evening.
+
+### Still for an hour (the background map)
+
+The tracker keeps a background map of 320 cells (`0x5b60`). It is learned
+for 80 frames after Calibrate Interference (`0x26a74`) and saved to flash;
+a cell seen in 64 of those frames becomes background. A point in a background
+cell weaker than the SNR learned there is dropped, and a point in a full
+background cell can't seed a track.
+
+A track that stays within 0.15 m for 24,000 frames (about an hour) is treated
+as a ghost: it is deleted, unless another confirmed person in the same zone
+is within 2 m, and, when nobody is within 1 m of it, its cell is added to the
+background map. A Bed zone (type 39) is exempt. So run Calibrate Interference
+with the room empty, and expect a person who sat perfectly still for an hour
+to drop out.
+
+### Delete False Targets
+
+0x0160 with a track slot deletes that track if it is a confirmed, visible
+person (`0x14638`). The component's button sends every slot, so it removes
+everyone tracked, real people included. They are picked up again when they
+move.
+
 ## FW3 sleep and vital signs
 
 ### Pipeline

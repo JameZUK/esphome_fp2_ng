@@ -178,7 +178,7 @@ presence comes from 0x0167, 0x0171 and 0x0159 (CONFIRMED).
 | 0x0116 | WORK_MODE | UINT8 | E↔R | Radar image: 3 Zone Detection (FW1), 8 Fall (FW2), 9 Sleep (FW3) | The radar ACKs, saves the mode in its boot parameters and restarts into that image ([firmware.md](firmware.md)). Stock `cloud_work_mode` (`0x400e4cb8`) sends 3, 5, 8 or 9 (cloud 1 becomes 3). Stock and FW1 (`0x13e44`) accept 5. `lazy_read_and_publish_state` (`0x400e5c50`) flags mode 3 on a face-down unit and mode 5 otherwise, so 5 is LIKELY a ceiling-mount zone mode. The component doesn't use 5. |
 | 0x0105 | MONITOR_MODE | UINT8 | E→R | Detection direction: 0 default, 1 left/right | Stock range 0–1. The component sends 0. |
 | 0x0106 | CLOSING_SETTING | UINT8 | E→R | Proximity: 0 far, 1 medium, 2 close | Stock range 0–2. Sets the 0x0103 6/7 distance. The component sends 1. |
-| 0x0111 | PRESENCE_DETECT_SENSITIVITY | UINT8 | E→R | Global sensitivity | Stock range 0–3; the component sends 1–3. In mode 3 with 0x0163 = 1, any value other than 3 gets status 1 (`0x22770`) and the sensitivity stays 3. |
+| 0x0111 | PRESENCE_DETECT_SENSITIVITY | UINT8 | E→R | Global sensitivity | Stock range 0–3; the component sends 1–3. In mode 3 with 0x0163 = 1, any value other than 3 gets status 1 (`0x22770`) and the sensitivity stays 3. FW1 passes it only to the DSS (`0x22668`, message `0xfeed0006`): it changes how many points are detected, not the tracker ([firmware.md](firmware.md#fw1-tracking-zone-detection)). |
 | 0x0122 | LEFT_RIGHT_REVERSE | UINT8 | E→R | Mirror X: 0 off, 1 always, 2 only when 0x0143 is SIDE_REV (4) or DOWN_TILT_REV (7) | CONFIRMED (FW1 `0x279e8`, FW3 `0x2dd50`). Stock range 0–2 (`0x400e2e50`). FW1 stores it at cfg+0x510 (`0x24d74`). The component sends 1 for `left_right_reverse: true`. Applies at runtime: written while running (2026-11-30, FW1, wall mount), the radar started a new track and the person's position flipped left to right on the card. |
 | 0x0170 | WALL_CORNER_POS | UINT8 | E→R | Mount: 1 wall, 2 left corner, 3 right corner | Stock range 0–3. Sets the valid area ([Coordinates](#coordinates)). A stock cloud setting (`cloud_wall_corner_mount_position`), so the stock firmware changes it at runtime. The component sends it at runtime too (2026-11-30); that the radar applies it then is not yet confirmed. |
 
@@ -190,8 +190,8 @@ presence comes from 0x0167, 0x0171 and 0x0159 (CONFIRMED).
 | 0x0109 | ENTRY_EXIT_MAP | BLOB2(40) | E↔R | Entrances | cfg+0xac (`0x1ad28`). Tracks are created and dropped preferentially here, and tracks born here get zone 0 (`0x4b4c`, `0x14638`). With no user grid, build 99 learns entrances itself (`0xce58`, `0x17a2c`) and sends them as a READ_RESPONSE BLOB2(40); build 100 has no learner, but a grid learned earlier stays in flash. cfg+0xbb4 is `e` for user-set, `f` for learned. An all-zero write is ignored unless the previous grid was user-set. The component shows the learned grid on the card and never writes it back. |
 | 0x0110 | INTERFERENCE_MAP | BLOB2(40) | E→R | Interference sources | cfg+0xb0 (`0x1da08`). |
 | 0x0114 | ZONE_MAP | BLOB2(41) | E→R | `[zone ID][grid 40]`, ID 1–30 | FW1 `0xca10`. ID above 30 gets status 1. **ID 0 deletes every zone and also clears the edge, entrance, interference and fall blind-zone grids.** |
-| 0x0151 | ZONE_SENSITIVITY | UINT16 | E→R | `[zone << 8 \| sensitivity]` | The component sends 1–3. |
-| 0x0152 | DETECT_ZONE_TYPE | UINT16 | E→R | `[zone << 8 \| type]` | Stored at cfg+0xae1+ID (FW1 `0x23a5c`). Stock sends `(zone << 8) \| index` into a 40-entry string table at `0x3f40afa0`. Type meanings unknown. The component doesn't send it. |
+| 0x0151 | ZONE_SENSITIVITY | UINT16 | E→R | `[zone << 8 \| sensitivity]` | The component sends 1–3. FW1 stores it at cfg+0x5bc+zone (`0x239ec`) and uses it only to decide how long a person who stops giving points stays tracked in that zone: about 12 s at 1, 30 s at 2, a minute or more at 3 ([firmware.md](firmware.md#when-a-track-is-dropped)). Outside zones there is no such keep-alive. |
+| 0x0152 | DETECT_ZONE_TYPE | UINT16 | E→R | `[zone << 8 \| type]` | Stored at cfg+0xae1+ID (FW1 `0x23a5c`). Stock (`0x400e0ad0`) sends `(zone << 8) \| index`, the index of the app's type ID in a 40-entry table at `0x3f40afa0`. See [Zone types](#zone-types-0x0152). FW1 acts only on 39 (Bed). The component sends it per zone (0 without a `type`). |
 | 0x0153 | ZONE_CLOSE_AWAY_ENABLE | UINT16 | E→R | `[zone << 8 \| enable]` | Non-zero turns on that zone's approach/away 0x0115 events (0x10 / 0x20); FW1 `0x22e70` stores `value == 0` at cfg+0xb01+zone and saves only on a change. A zone written while empty starts with them on (`0xca10`). Stock sends it per zone from the app's settings. The component sends 1 only for zones with `zone_approach` configured, and 0 for all other zones, at init and after each zone write. |
 | 0x0202 | ZONE_ACTIVATION_LIST | BLOB2(32) | E→R | One byte per zone ID; 0 deletes that zone | FW1 `0x17b88`. No stock registration entry, but stock sends it at startup. The component sets byte[ID] = ID for each zone. |
 
@@ -203,7 +203,7 @@ presence comes from 0x0167, 0x0171 and 0x0159 (CONFIRMED).
 | 0x0149 | EDGE_AUTO_SET | BLOB2(40) | R→E | Learned edge grid | Same encoding as 0x0107. From the visited cells' leftmost column (in columns 0–7), rightmost column (8–15) and furthest row: rows from the furthest one are set, and in the rows before it the columns left of the leftmost and from the rightmost. All zero when no cell was visited (CONFIRMED, 2026-11-30: a run with nobody in the room returned all zeros). LIKELY radar bug: the leftmost-column search starts at 0x7FFF, so if visited cells lie only in columns 8–15 the left-hand fill runs 0x7FFF cells and writes past the grid. Walking both side walls avoids it. |
 | 0x0139 | INTERFERENCE_AUTO_ENABLE | BOOL | E→R | Start interference auto-detection | Any value starts it. FW1 `0x26210` (its debug string says "reset unmanned status On") sets cfg+0x51d = 1 and a 50-frame countdown at cfg+0x51c. While it runs, the frame loop skips the rest of its work, location reports and edge counting included, and sends 0x0125 at 0. CONFIRMED on a device, 2026-11-30: 7.4 s. |
 | 0x0125 | INTERFERENCE_AUTO_SET | BLOB2(40) | R→E | Learned interference grid | |
-| 0x0160 | DELETE_FALSE_TARGETS | UINT8 | E→R | Track slot 0–9 to delete | Stock range < 10 (`0x400e272c`). FW1 `0x27aec` → `0x14638` deletes the track if it qualifies as a false target. The component's button sends 0–9 in turn. |
+| 0x0160 | DELETE_FALSE_TARGETS | UINT8 | E→R | Track slot 0–9 to delete | Stock range < 10 (`0x400e272c`). FW1 `0x27aec` → `0x14638` deletes the track in that slot if it is a confirmed, visible person, which is what the radar reports. The component's button sends 0–9 in turn, so it deletes everyone tracked; they are picked up again when they move. |
 | 0x0113 | RESET_ABSENT_STATUS | BOOL | E↔R | Force "room empty" | FW1 `0x29228` → `0x16bbc` drops every track and clears the people lists and counters (it isn't a noise-learning start), and makes the next frame send 0x0103 = 1 and 0x0104 = 0; the radar also reports it back. FW3 `0x2fc60` mutes reports for 200 frames, saves flash and soft-restarts (`0x2b8a8`). Stock writer `0x400e2ee8`. |
 
 ### Location tracking
@@ -325,7 +325,61 @@ The radar sends no heart-rate deviation. The component computes it as the
 population standard deviation of the last 10 non-zero heart rates from 0x0159
 (about 60 s).
 
-### Temperature and thermograph
+### Zone types (0x0152)
+
+The Aqara app's zone types, from the app's own list (`GET
+/app/tag/bottom/list?tagType=9`, fetched with an account on 2026-12-01). The
+app stores the type ID as cloud resource 4.(210 + zone).701, and the ESP32
+sends its position in the table at `0x3f40afa0` (the category IDs 1–9 and "0"
+fill the gaps; an ID it doesn't know becomes 0). Picking a type in the app also
+sets the zone's sensitivity to the one Aqara recommends for it. The YAML and
+card key is the component's name for it.
+
+| Index | Aqara ID | Name | Key | Sensitivity |
+|-------|----------|------|-----|-------------|
+| 2 | 1.1 | Television Area | `television_area` | 1 |
+| 3 | 1.2 | Sofa Area | `sofa_area` | 3 |
+| 4 | 1.3 | Fitness Area | `fitness_area` | 2 |
+| 5 | 1.4 | Entertainment Area | `entertainment_area` | 2 |
+| 6 | 1.5 | Reading Area | `reading_area` | 3 |
+| 7 | 1.6 | Storage Area | `storage_area` | 1 |
+| 9 | 2.1 | Cloth Drying Area | `cloth_drying_area` | 1 |
+| 10 | 2.2 | Green Plant Area | `green_plant_area` | 1 |
+| 11 | 2.3 | Leisure Area | `leisure_area` | 1 |
+| 13 | 3.1 | Dressing Table | `dressing_table` | 3 |
+| 14 | 3.2 | Closet | `closet` | 1 |
+| 15 | 3.3 | Desk | `desk` | 3 |
+| 16 | 3.4 | Deck Chair | `deck_chair` | 3 |
+| 17 | 3.5 | Wardrobe | `wardrobe` | 1 |
+| 39 | 3.6 | Bed | `bed` | 3 |
+| 19 | 4.1 | Dining table | `dining_table` | 3 |
+| 20 | 4.2 | Refrigerator | `refrigerator` | 2 |
+| 21 | 4.3 | Wine Cabinet | `wine_cabinet` | 2 |
+| 23 | 5.1 | Shower Area | `shower_area` | 2 |
+| 24 | 5.2 | Bathtub Area | `bathtub_area` | 3 |
+| 25 | 5.3 | Toilet Area | `toilet_area` | 3 |
+| 27 | 6.1 | Wash Basin | `wash_basin` | 2 |
+| 28 | 6.2 | Cooking Area | `cooking_area` | 1 |
+| 30 | 7.1 | Conference Table | `conference_table` | 3 |
+| 31 | 7.2 | Negotiation Area | `negotiation_area` | 3 |
+| 33 | 8.1 | Office Cubicle | `office_cubicle` | 2 |
+| 34 | 8.2 | Rest Area | `rest_area` | 3 |
+| 36 | 9.1 | Stairs | `stairs` | 1 |
+| 37 | 9.2 | Corridor | `corridor` | 1 |
+| 38 | 9.3 | Intersection | `intersection` | 1 |
+
+Index 0 is no type. 1, 8, 12, 18, 22, 26, 29, 32 and 35 are the category IDs
+1–9, which the app doesn't offer; what each category is called isn't in the
+list (the card groups them by room, LIKELY from the names).
+
+**What the radar does with them** (CONFIRMED in FW1 builds 99 and 100): it
+looks only for 39, Bed. In a Bed zone at zone sensitivity 3, a person who
+walked in is kept however long they give no points, and the "still for an
+hour, so a ghost" rule doesn't apply
+([firmware.md](firmware.md#fw1-tracking-zone-detection)). Every other type
+behaves as no type, so for them the zone sensitivity is what matters.
+
+## Temperature and thermograph
 
 | SubID | Name | Type | Dir | Meaning | Notes / evidence |
 |-------|------|------|-----|---------|------------------|
@@ -357,7 +411,10 @@ Outside mode 3 a 0x0111 sent after 0x0163 takes effect.
 
 ## Target records (0x0117)
 
-FW1 builds 0x0117 in `0x12ff4`. It sends it only while 0x0112 = 1, after more
+FW1 builds 0x0117 in `0x12ff4` from the tracker's whole output (up to 10
+tracks), before the target filter, so its count is the number of people the
+tracker has ([firmware.md](firmware.md#fw1-tracking-zone-detection) explains
+when a second person isn't tracked). It sends it only while 0x0112 = 1, after more
 than 4 frames or when the target count changes (`0x7fa8`). It sends nothing
 for an empty room. The only empty frames come from `0x27c84`: Reset Absence,
 deleting the last false target, and one GTrack free path (LIKELY).
@@ -629,7 +686,7 @@ for it. The component doesn't send it.
       configured. With `emulate_stock: true` this step is skipped in Sleep
       Monitoring.
    2. Grids: 0x0110, 0x0109, 0x0107 (empty unless configured).
-   3. Per zone 0x0114 and 0x0151, then 0x0202, then 0x0153 per zone.
+   3. Per zone 0x0114, 0x0151 and 0x0152, then 0x0202, then 0x0153 per zone.
    4. READs of 0x0102, 0x0116, 0x0128 and 0x0101.
 4. Publish "no occupancy" states, once per radar boot.
 5. When every command of the burst is done, log how long it took and set
