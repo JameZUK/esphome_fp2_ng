@@ -23,7 +23,7 @@
  * The DOM is built with createElement/textContent only (no HTML strings).
  */
 
-const CARD_VERSION = "2.5.3";
+const CARD_VERSION = "2.5.4";
 const GRID = 14; // user grid: 14 x 14 cells of 0.5 m
 const MAX_ZONES = 30; // the radar's limit
 // The mount, as set_map_config takes it, and the radar column of user

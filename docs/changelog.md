@@ -28,7 +28,13 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
-## Unreleased
+## 2026-12-01: v2.5.4
+
+Release v2.5.4.
+
+You can now go back to stock: `fp2-migrate restore-stock` puts Aqara's
+firmware back on a migrated FP2 over Wi-Fi. Radar State reaches Ready under a
+second after the radar starts. Rebuild the sensor to get the faster start.
 
 **Added**
 
