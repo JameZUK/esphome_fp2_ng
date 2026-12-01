@@ -28,10 +28,13 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
-## Unreleased
+## 2026-12-01: v2.5.5
 
-Why two people can read as one, zone types and card tooltips. Rebuild the
-sensor and reload the card to get zone types.
+Release v2.5.5.
+
+Zone types as in the Aqara app, why two people can read as one, and a name
+for every icon in the card. Rebuild the sensor to get zone types, and update
+the integration for the new card.
 
 **Added**
 
