@@ -30,6 +30,20 @@ Compared with upstream it:
 
 ## Unreleased
 
+**Added**
+
+- **`fp2-migrate restore-stock HOST`** puts Aqara's stock firmware back on a
+  migrated FP2, over Wi-Fi ([ota-migration.md](ota-migration.md#over-wi-fi)).
+  - A migrated unit keeps Aqara's bootloader, partition table and `fctry`,
+    so only the app has to go back. The tool sends Aqara's app (the CDN copy
+    of 1.3.6, or the app from your backup) through ESPHome's own OTA. The FP2
+    checks it before it switches, and a refused image leaves it on ESPHome.
+  - It refuses anything but the FP2's stock app.
+  - Tested on one unit on 2026-12-01: sent in 15 s, and the unit came up on
+    stock in setup mode.
+  - Serial is still the way back for units flashed over serial, and to
+    restore a backup's exact flash.
+
 **Changed**
 
 - **Radar State shows Ready under a second after the radar starts** (it took
