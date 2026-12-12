@@ -28,6 +28,18 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
+## Unreleased
+
+**Fixed**
+
+- **The card showed no zones or boundaries with a larger map** (several
+  zones, `zone_slots`, long entity names), and Home Assistant logged
+  "Invalid JSON response" for `get_map_config`. ESPHome 2026.3 and later cuts
+  a JSON action response at 5120 bytes. The sensor now leaves out the
+  80-character `*_full` grids when the map would not fit; the card reads
+  only the 56-character grids. A map that is still too big is logged as a
+  warning ([configuration.md](configuration.md#mounting)).
+
 ## 2026-12-01: v2.5.5
 
 Release v2.5.5.

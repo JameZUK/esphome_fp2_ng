@@ -3170,6 +3170,10 @@ const char* FP2Component::get_mounting_position_string_() {
 // Map data for the Lovelace card. Grids are 56 hex chars: the radar's row
 // words for rows 0-13 (bit 15 = radar column 0); user column c is radar
 // column c + grid_col_offset.
+// Largest get_map_config payload that still fits ESPHome's 5120-byte JSON
+// response limit, with room for set_map_config's {"success":true,"map":…}.
+static constexpr size_t MAP_JSON_BUDGET = 4992;
+
 void FP2Component::json_get_map_data(JsonObject root) {
   root["version"] = 2;
   root["mounting_position"] = get_mounting_position_string_();
@@ -3324,6 +3328,25 @@ void FP2Component::json_get_map_data(JsonObject root) {
     if (zone->motion_sensor != nullptr) ent["motion"] = zone->motion_name;
     if (zone->zone_people_count_sensor != nullptr) ent["people"] = zone->people_name;
     if (zone->posture_sensor != nullptr) ent["posture"] = zone->posture_name;
+  }
+
+  // ESPHome (2026.3 and later) cuts a JSON action response at 5120 bytes,
+  // and Home Assistant then fails on the cut-off JSON ("Invalid JSON
+  // response"), so the card gets no map at all. The 80-character *_full
+  // grids repeat the 56-character ones the card reads, with the far rows
+  // added. Leave them out when the map would not fit, so the response stays
+  // valid JSON. The budget leaves room for set_map_config's wrapper.
+  if (measureJson(root) > MAP_JSON_BUDGET) {
+    for (const char *key : FULL_KEYS) root.remove(key);
+    root.remove("learned_exit_grid_full");
+    for (JsonObject zone_obj : zones_array) zone_obj.remove("grid_full");
+    const size_t size = measureJson(root);
+    if (size > MAP_JSON_BUDGET) {
+      ESP_LOGW(TAG, "Map config is %u bytes even without the *_full grids; ESPHome cuts JSON responses at 5120. "
+               "Use fewer zones or zone_slots", (unsigned) size);
+    } else {
+      ESP_LOGD(TAG, "Map config without the *_full grids: %u bytes", (unsigned) size);
+    }
   }
 }
 

@@ -390,7 +390,10 @@ The card shows and edits only its 14 × 14 window. It keeps the cells outside
 the window when it saves a zone, but doesn't draw them, and its YAML export is
 14 × 14, so copying a grid out of the card drops them. `get_map_config` also
 returns each grid as 80 hex characters (`*_full`, `grid_full`), about 3 KB
-more with 30 zones.
+more with 30 zones. ESPHome 2026.3 and later cuts a JSON action response at
+5120 bytes, so the sensor leaves the `*_full` grids out when the map would not
+fit; the card reads only the 56-character grids. If the map is still too big,
+the log says so: use fewer zones or `zone_slots`.
 
 The offset applies to every 14 × 14 grid. The card draws the sensor and its field of
 view, so check YAML zones there. Zones written for builds before 2026-11-28
@@ -414,7 +417,8 @@ zone sensitivities on the sensor ([dashboard.md](dashboard.md#map-editor)).
 - The editor's **YAML** button shows a grid in YAML form for your config.
 - `get_map_config` keeps the 56-character (14-row) hex fields for the card
   and adds `full_rows: 20`, `full_cols: 16` and 80-character `*_full` hex
-  fields for full 20 × 16 consumers. `set_map_config` accepts either 56- or
+  fields for full 20 × 16 consumers, unless they would push the response
+  past ESPHome's 5120-byte JSON limit. `set_map_config` accepts either 56- or
   80-character hex strings (56-character updates preserve rows 14–19).
 
 ## Operating modes

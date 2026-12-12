@@ -514,8 +514,9 @@ radar column 0 = bit 15, row 0 nearest the sensor), covering the full
 The grid parser applies to every YAML grid: zones, `edge_grid`, `exit_grid`,
 `interference_grid` and `falldown_blind_zone`. The device reports the 14 × 14
 offset to the card as `grid_col_offset`, exposes both 56-character (14-row)
-and 80-character (`*_full`, 20-row) hex strings in `get_map_config`, and
-accepts either length in `set_map_config`.
+and 80-character (`*_full`, 20-row) hex strings in `get_map_config` (the
+`*_full` ones only while the response fits ESPHome's 5120-byte JSON limit),
+and accepts either length in `set_map_config`.
 
 ### Edge grid (0x0107)
 
