@@ -21,8 +21,8 @@ jobs:
   tests:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.13"
       - run: pip install cryptography
@@ -31,15 +31,20 @@ jobs:
         run: python -m unittest discover -s tests -v
 
   payloads:
+    # Builds with a read-only token; publish-payloads attaches the images to
+    # a release. The cache holds the PlatformIO toolchain, and any run on main
+    # can write it, so a release builds without it: the images people flash
+    # come from a toolchain fetched fresh by that run.
     runs-on: ubuntu-latest
-    permissions:
-      contents: write  # gh release upload
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.13"
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: github.event_name != 'release'
         with:
           path: |
             ~/.cache/esphome
@@ -59,19 +64,31 @@ jobs:
               print(f, i.project, i.version, i.size)
           espimage.patch_canary(open("payloads/out/fp2-backup-canary.bin", "rb").read(), "fp2-migrate-ci", "ci-password-123")
           PY
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: fp2-migrate-payloads
           path: |
             tools/fp2-migrate/payloads/out/fp2-backup-canary.bin
             tools/fp2-migrate/payloads/out/fp2-bootstrap.bin
             tools/fp2-migrate/payloads/out/payloads.json
+
+  publish-payloads:
+    needs: payloads
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # gh release upload
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: fp2-migrate-payloads
+          path: out
       - name: Attach to the release
-        if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}  # no checkout in this job
           TAG: ${{ github.event.release.tag_name }}
-        working-directory: tools/fp2-migrate/payloads/out
+        working-directory: out
         run: gh release upload "$TAG" fp2-backup-canary.bin fp2-bootstrap.bin payloads.json --clobber
 
   card:
@@ -83,7 +100,7 @@ jobs:
     permissions:
       contents: write  # gh release upload
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: The card is the integration's copy
         run: cmp card.js custom_components/aqara_fp2/frontend/aqara-fp2-card.js
       - name: Attach the card to the release
@@ -96,11 +113,11 @@ jobs:
     # The real release, after both uploads: what a Dashboard install and
     # fp2-migrate will find (scripts/check_release_assets.py; tests in
     # tests/test_release_packaging.py). Runs even if an upload failed.
-    needs: [payloads, card]
+    needs: [publish-payloads, card]
     if: always() && github.event_name == 'release'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Check the release assets
         env:
           GH_TOKEN: ${{ github.token }}
