@@ -28,7 +28,14 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
-## Unreleased
+## 2026-12-13: v2.5.6
+
+Release v2.5.6.
+
+Two fixes in the sensor: the card works again with a larger map, and
+Calibrate Room Boundaries no longer excludes the whole room. Rebuild the
+sensor to get them. The integration and card are unchanged apart from their
+version.
 
 **Fixed**
 
@@ -38,7 +45,8 @@ Compared with upstream it:
   a JSON action response at 5120 bytes. The sensor now leaves out the
   80-character `*_full` grids when the map would not fit; the card reads
   only the 56-character grids. A map that is still too big is logged as a
-  warning ([configuration.md](configuration.md#mounting)).
+  warning ([configuration.md](configuration.md#mounting)). Issue #53, fixed
+  by tomwellnitz in PR #54.
 
 - **Calibrate Room Boundaries could exclude the whole room** (issue #55). If
   the radar followed nobody in the left half of its grid, it returned a grid
@@ -51,6 +59,12 @@ Compared with upstream it:
   card shows the reason) and restarts the radar to clear its memory. Without
   `radar_reset_pin` it asks for a restart instead
   ([troubleshooting.md](troubleshooting.md#room-boundaries-no-usable-result)).
+
+**Changed**
+
+- Release builds: the fp2-migrate images are built without write access and
+  without the shared toolchain cache, and a separate release-only job attaches
+  them. Every GitHub Action is pinned to a commit (PR #52).
 
 ## 2026-12-01: v2.5.5
 
