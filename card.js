@@ -909,7 +909,9 @@ class AqaraFP2Card extends HTMLElement {
     }
     const r = this._resolve();
     try {
-      await this._hass.callService("esphome", `${r.servicePrefix}_set_map_config`, { config: JSON.stringify({ [c.key]: c.prevHex ?? "" }) }, undefined, false, true);
+      const res = await this._hass.callService("esphome", `${r.servicePrefix}_set_map_config`, { config: JSON.stringify({ [c.key]: c.prevHex ?? "" }) }, undefined, false, true);
+      const out = res?.response || {};
+      if (!out.success) throw new Error(out.error || "the sensor didn't accept the grid");
       this._toast("The previous grid is back on the sensor");
     } catch (err) {
       this._toast(`Couldn't put it back: ${err?.message || err}`);
