@@ -40,6 +40,18 @@ Compared with upstream it:
   only the 56-character grids. A map that is still too big is logged as a
   warning ([configuration.md](configuration.md#mounting)).
 
+- **Calibrate Room Boundaries could exclude the whole room** (issue #55). If
+  the radar followed nobody in the left half of its grid, it returned a grid
+  with every cell set. That half is the 8, 7 or 6 leftmost columns of the
+  card's map with `left_corner`, `wall` or `right_corner`. The sensor applied
+  that grid, so nobody was detected until the boundaries were cleared. The
+  radar's own loop also overwrites about 4 KB of its memory when this
+  happens. The sensor now never applies a grid with every cell set. It keeps
+  the boundaries it had, reports `Room boundaries: no usable result` (the
+  card shows the reason) and restarts the radar to clear its memory. Without
+  `radar_reset_pin` it asks for a restart instead
+  ([troubleshooting.md](troubleshooting.md#room-boundaries-no-usable-result)).
+
 ## 2026-12-01: v2.5.5
 
 Release v2.5.5.

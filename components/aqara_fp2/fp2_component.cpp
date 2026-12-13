@@ -711,6 +711,39 @@ void FP2Component::calibration_result_(CalibKind kind, const GridMap &grid) {
   publish_calibration_status_();
 }
 
+// The radar's room-boundary result had every cell set. FW1 builds it from the
+// cells it followed someone through (b99 0x13c44, b100 0x13734): the leftmost
+// one is searched only in columns 0-7, starting from 0x7FFF. With nobody
+// followed there, every row before the furthest one gets 0x7FFF columns set,
+// so the whole grid comes back set, and the same loop overwrites about 4 KB
+// of radar memory past its 320-byte buffer. (Someone followed only in row 0
+// also gives a full grid, without the overrun.) Either way the result would
+// exclude the whole room: keep the current boundaries, say why, and restart
+// the radar to clear what the loop overwrote; init sends every setting again.
+void FP2Component::edge_result_rejected_() {
+  CalibrationRun &c = calibrations_[(int) CalibKind::EDGE];
+  c.state = CalibState::NO_RESULT;
+  c.finished_ms = millis();
+  c.cells = 0;
+  c.cells_total = 0;
+  c.rejected = true;
+  ESP_LOGW(TAG, "Room boundary auto-detection: the radar marked every cell, which would exclude the whole room. "
+                "Kept the current boundaries. This happens when nobody was followed in the left half of the radar's "
+                "grid (columns 0-7), as with a corner mount in a narrow room");
+  if (reset_pin_ != nullptr) {
+    c.reason = "the radar marked every cell as outside the room (it does that when it followed nobody in the left "
+               "half of its grid). The room boundaries were kept, and the radar was restarted";
+    ESP_LOGW(TAG, "Resetting the radar: building that result overwrote radar memory");
+    // After this frame is handled, as the Reset Radar button does.
+    this->set_timeout("fp2_edge_overrun_reset", 100, [this]() { this->trigger_reset_radar(); });
+  } else {
+    c.reason = "the radar marked every cell as outside the room (it does that when it followed nobody in the left "
+               "half of its grid). The room boundaries were kept. Restart the sensor: no radar_reset_pin is set";
+    ESP_LOGW(TAG, "Building that result overwrote radar memory: restart the sensor (no radar_reset_pin to reset the radar)");
+  }
+  publish_calibration_status_();
+}
+
 // A run whose result is overdue gets no result. With a known length, three
 // heartbeats late; otherwise (or if the heartbeats stop) after 2 minutes.
 void FP2Component::calibration_check_() {
@@ -783,7 +816,7 @@ void FP2Component::publish_calibration_status_() {
         }
         break;
       default:
-        snprintf(buf, sizeof(buf), "%s: no result", NAMES[show]);
+        snprintf(buf, sizeof(buf), c.rejected ? "%s: no usable result" : "%s: no result", NAMES[show]);
         break;
     }
     text = buf;
@@ -2500,6 +2533,12 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
             uint16_t blob_len = (payload[3] << 8) | payload[4];
             if (blob_len == 40 && payload.size() >= 45) {
                 ESP_LOGI(TAG, "Received auto-calibrated edge grid (%d bytes)", blob_len);
+                // A grid with every cell set would exclude the whole room, so
+                // it is never applied (see edge_result_rejected_()).
+                if (std::all_of(payload.begin() + 5, payload.begin() + 45, [](uint8_t b) { return b == 0xFF; })) {
+                    edge_result_rejected_();
+                    break;
+                }
                 std::copy(payload.begin() + 5, payload.begin() + 45, edge_grid_.begin());
                 has_edge_grid_ = true;
                 calibration_result_(CalibKind::EDGE, edge_grid_);
