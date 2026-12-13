@@ -263,6 +263,12 @@ most 30 zones.
     previous grid back as an unsaved change; elsewhere it puts it back on the
     sensor.
   - **Nobody tracked:** if the sensor followed nobody, the panel says so.
+  - **No usable result:** if the radar marks every cell, the panel says so
+    and the room boundaries stay as they were; the sensor restarts the radar.
+    The radar does that when the person stays out of the left half of its
+    grid: the 6 to 8 leftmost columns of the map, depending on the mount.
+    Walk into those columns too, or draw the room with the Room tool
+    ([troubleshooting.md](troubleshooting.md#room-boundaries-no-usable-result)).
   - **Pressed elsewhere:** a press from Home Assistant shows the same panel
     on the card.
   - **Older firmware:** without progress reports, the panel waits for the

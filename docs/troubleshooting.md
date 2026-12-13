@@ -20,6 +20,24 @@ and open issues. Every option is described in [configuration.md](configuration.m
   `Presence`. After a flash or OTA, presence reports can take 2–5 minutes;
   a power cycle can be faster.
 
+### Room boundaries: "no usable result"
+Calibrate Room Boundaries (the editor's **Auto-detect** for Excluded) ended
+with the radar marking every cell as outside the room. That happens when the
+person it followed never entered the left half of the radar's grid (columns
+0–7, or only within 0.5 m of the sensor): the radar's leftmost-column search
+then overruns, sets the whole grid and overwrites part of its own memory
+([protocol.md](protocol.md#calibration-and-clean-up)).
+- **What the sensor does:** it keeps the room boundaries it had, says
+  `Room boundaries: no usable result`, and restarts the radar to clear the
+  overwritten memory. Before v2.5.6 it applied the result, so the whole room
+  was excluded: press **Clear Room Boundaries**.
+- **Where to walk:** that half is the 8 leftmost columns of the card's map
+  with `left_corner`, 7 with `wall` and 6 with `right_corner`. Walk into them
+  as well, along the far side wall and into its corner.
+- **A corner mount in a narrow room** may leave almost none of those columns
+  inside the room. Draw the room in the map editor instead (Excluded tab,
+  Room tool).
+
 ### A zone stays occupied after everyone left
 Before v2.1.1 the component read the radar's zone codes wrongly: the "zone
 empty" code (0x08) switched zone motion, and with it zone presence, back on.

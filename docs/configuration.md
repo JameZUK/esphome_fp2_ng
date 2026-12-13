@@ -207,6 +207,16 @@ How the two auto-detections work (FW1, the Zone Detection radar image):
   - So one person walks to the far wall and along both side walls, into the
     corners, and everyone else stays out.
   - An empty result means the radar followed nobody.
+  - **A result that excludes the whole room is never applied.** The radar
+    looks for the leftmost point only in the left half of its grid (columns
+    0–7). If the person never goes there, it marks every cell, and the same
+    loop overwrites part of the radar's memory. The sensor keeps the current
+    boundaries, reports `Room boundaries: no usable result` and restarts the
+    radar. On the card's map that half is the 8 leftmost columns with
+    `left_corner`, 7 with `wall` and 6 with `right_corner`. With a corner
+    mount in a narrow room it can be hard to reach: walk into those columns
+    along the far side wall, or draw the room in the map editor instead
+    ([troubleshooting.md](troubleshooting.md#room-boundaries-no-usable-result)).
 - **Interference** runs for 50 frames, about 8 s. The radar reports no
   people while it runs.
 - **No progress from the radar:** it sends only the result.
@@ -219,7 +229,8 @@ How the two auto-detections work (FW1, the Zone Detection radar image):
 - **Showing it:**
   - `calibration_status` (optional text sensor) says what Auto-detect is doing:
     `Idle`, `Room boundaries: 40%`, `Room boundaries: done, 52 cells`,
-    `Room boundaries: done, nobody tracked`, `Interference: done, 3 cells`,
+    `Room boundaries: done, nobody tracked`,
+    `Room boundaries: no usable result`, `Interference: done, 3 cells`,
     `Interference: no result`.
   - The card's editor shows the same with instructions, a progress bar and
     the time left ([dashboard.md](dashboard.md#map-editor)).
