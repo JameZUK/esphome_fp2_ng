@@ -557,6 +557,13 @@ class AqaraFP2Card extends HTMLElement {
   connectedCallback() {
     if (this._config.auto_tracking && this._hass) this._setTracking(true, true);
     if (this._edit) this._watchWindow(true);
+    // A view change detaches the card, which stops the Auto-detect timers:
+    // follow a run that is still going.
+    if (this._calib && !this._calib.finished) {
+      if (!this._calibPoll) this._calibPoll = setTimeout(() => this._pollCalibration(), 0);
+      if (!this._calibTick) this._calibTick = setInterval(() => this._renderCalib(), 1000);
+      this._renderCalib();
+    }
     // A scroll moves the page under the tooltip: hide it.
     this._onTipScroll ??= () => this._hideTip?.();
     window.addEventListener("scroll", this._onTipScroll, { capture: true, passive: true });
@@ -834,7 +841,8 @@ class AqaraFP2Card extends HTMLElement {
     } catch (err) {
       console.warn("[FP2 card] get_map_config during Auto-detect failed", err);
     }
-    if (this._calib !== c) return;
+    // Detached while the call was out: connectedCallback picks it up again.
+    if (this._calib !== c || !this.isConnected) return;
     const elapsed = Date.now() - c.startedAt;
     if (res) {
       const st = res.calibration?.[c.kind] || null;

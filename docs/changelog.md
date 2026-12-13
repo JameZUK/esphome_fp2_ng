@@ -28,6 +28,16 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
+## Unreleased
+
+**Fixed**
+
+- **Auto-detect stayed on "running" after a view change.** Leaving the
+  dashboard view while a run was going stopped the card's polling, and
+  coming back didn't start it again, so the panel showed the run as
+  running until the page was reloaded. The card now picks the run up
+  again when it is shown.
+
 ## 2026-12-13: v2.5.6
 
 Release v2.5.6.
