@@ -516,7 +516,7 @@ class AqaraFP2Card extends HTMLElement {
     this._draftZones = [];
     this._view = "live";
     this._heat = { range: "24h", filter: "all", tod: "all", days: "all", zone: "room", loading: false, error: null, data: null, key: null,
-      fetchedAt: 0, lastSeen: null, hover: null, source: null, rows: null, rowsKey: null };
+      fetchedAt: 0, failedAt: 0, lastSeen: null, hover: null, source: null, rows: null, rowsKey: null };
   }
 
   setConfig(config) {
@@ -1865,6 +1865,9 @@ class AqaraFP2Card extends HTMLElement {
   _maybeRefreshHeat() {
     const ent = this._state(this._resolve().roles.heatmap);
     if (!ent || this._heat.loading) return;
+    // After a failed load, wait as long as after a good one before trying
+    // again. A view or filter change still tries at once.
+    if (this._heat.error && Date.now() - this._heat.failedAt < 60000) return;
     if (!this._heat.data) return this._fetchHeat();
     if (ent.last_updated !== this._heat.lastSeen && Date.now() - this._heat.fetchedAt > 60000) this._fetchHeat(true);
   }
@@ -1920,7 +1923,7 @@ class AqaraFP2Card extends HTMLElement {
       if (token !== this._heat.token) return;
       Object.assign(this._heat, { data, key, fetchedAt: Date.now(), lastSeen: ent.last_updated, version: (this._heat.version || 0) + 1 });
     } catch (err) {
-      if (token === this._heat.token) this._heat.error = err?.message || String(err);
+      if (token === this._heat.token) Object.assign(this._heat, { error: err?.message || String(err), failedAt: Date.now() });
     } finally {
       if (token === this._heat.token) {
         this._heat.loading = false;
