@@ -28,7 +28,16 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
-## Unreleased
+## 2026-12-14: v2.5.7
+
+Release v2.5.7.
+
+Three card fixes and one sensor fix. Auto-detect keeps following a run
+after a view change and shows when the sensor refuses an Undo, the heat map
+no longer asks again on every update after a failed load, and the debug
+port's raw mode now holds the sensor's own commands. Update the integration
+(or the card) for the card fixes; rebuild the sensor only if you use the
+debug port's raw mode.
 
 **Fixed**
 
@@ -36,11 +45,12 @@ Compared with upstream it:
   dashboard view while a run was going stopped the card's polling, and
   coming back didn't start it again, so the panel showed the run as
   running until the page was reloaded. The card now picks the run up
-  again when it is shown.
+  again when it is shown, with one polling loop even if the card is moved
+  while a poll is out (PR #58 by tomwellnitz).
 - **Undo after Auto-detect reported success when the sensor refused it.**
   The card didn't read the `set_map_config` response, so a refusal (for
   example during a radar firmware update) still showed "The previous grid
-  is back on the sensor". It now shows the sensor's reason.
+  is back on the sensor". It now shows the sensor's reason (PR #58).
 - **Debug port raw mode: the sensor still sent its own commands to the
   radar** (issue #59). `MODE RAW` stopped the decoding but not the command
   queue, so a button, switch or select changed in Home Assistant, or a write
