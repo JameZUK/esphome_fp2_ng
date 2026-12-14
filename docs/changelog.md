@@ -41,6 +41,19 @@ Compared with upstream it:
   The card didn't read the `set_map_config` response, so a refusal (for
   example during a radar firmware update) still showed "The previous grid
   is back on the sensor". It now shows the sensor's reason.
+- **Debug port raw mode: the sensor still sent its own commands to the
+  radar** (issue #59). `MODE RAW` stopped the decoding but not the command
+  queue, so a button, switch or select changed in Home Assistant, or a write
+  from the card, went out in the middle of the client's traffic. Its ACK was
+  never decoded, so the sensor sent it three times in all, then dropped it
+  and counted it as lost. Queued commands now wait until `MODE NORMAL` or
+  the last client leaves (turning the Debug Port switch off drops every
+  client), and then go out as usual.
+- **The card asked for the heat-map history again on every update after a
+  failed load** (issue #60), several times a second while the heat-map view
+  was open, and the error banner flickered. After a failed load the card now
+  waits 60 s before it tries again, as it does after a good one. Changing the
+  view or a filter still tries at once.
 
 ## 2026-12-13: v2.5.6
 

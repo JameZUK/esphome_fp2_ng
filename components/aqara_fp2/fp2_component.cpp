@@ -1020,7 +1020,10 @@ void FP2Component::loop() {
   }
 
   check_initialization_();
-  process_command_queue_();
+  // In raw mode the send side waits too: queued commands (and a WRITE waiting
+  // for its ACK) are held until MODE NORMAL or the last client leaves.
+  if (!debug_raw_mode_)
+    process_command_queue_();
   calibration_check_();
   check_sleep_quiet_timeout_();
   publish_orientation_if_changed_();

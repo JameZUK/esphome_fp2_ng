@@ -642,8 +642,10 @@ aqara_fp2:
 - **Read-only unless you allow commands.** `STATUS`, `HELP`, `SUB` and `UNSUB`
   always work. `commands: true` adds `TX <hex>` (raw bytes to the radar),
   `MODE RAW` / `MODE NORMAL` (the client takes over the radar UART: the
-  component stops decoding it and the watchdog pauses, until `MODE NORMAL` or
-  the last client leaves), `RESET RADAR` and `REBOOT ESP`.
+  component stops decoding it, sends nothing of its own and the watchdog
+  pauses, until `MODE NORMAL` or the last client leaves), `RESET RADAR` and
+  `REBOOT ESP`. Commands made meanwhile, from Home Assistant or the card, wait
+  in the queue and go to the radar when raw mode ends.
 - **Channels.** A client starts with `targets` and `events`; `SUB raw,accel`
   and `UNSUB all` change that.
   - `targets`: every 0x0117 target frame, unthrottled.
