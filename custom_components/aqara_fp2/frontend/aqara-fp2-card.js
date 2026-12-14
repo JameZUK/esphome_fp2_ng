@@ -560,7 +560,7 @@ class AqaraFP2Card extends HTMLElement {
     // A view change detaches the card, which stops the Auto-detect timers:
     // follow a run that is still going.
     if (this._calib && !this._calib.finished) {
-      if (!this._calibPoll) this._calibPoll = setTimeout(() => this._pollCalibration(), 0);
+      if (!this._calibPoll && !this._calib.inFlight) this._calibPoll = setTimeout(() => this._pollCalibration(), 0);
       if (!this._calibTick) this._calibTick = setInterval(() => this._renderCalib(), 1000);
       this._renderCalib();
     }
@@ -836,13 +836,18 @@ class AqaraFP2Card extends HTMLElement {
     if (!c || c.finished || !this._hass) return;
     const r = this._resolve();
     let res = null;
+    // A poll in flight keeps the loop going if the card is attached again
+    // before it returns: connectedCallback starts no second one meanwhile.
+    c.inFlight = true;
     try {
       res = (await this._hass.callService("esphome", `${r.servicePrefix}_get_map_config`, {}, undefined, false, true))?.response || null;
     } catch (err) {
       console.warn("[FP2 card] get_map_config during Auto-detect failed", err);
+    } finally {
+      c.inFlight = false;
     }
     // Detached while the call was out: connectedCallback picks it up again.
-    if (this._calib !== c || !this.isConnected) return;
+    if (this._calib !== c || c.finished || !this.isConnected) return;
     const elapsed = Date.now() - c.startedAt;
     if (res) {
       const st = res.calibration?.[c.kind] || null;
