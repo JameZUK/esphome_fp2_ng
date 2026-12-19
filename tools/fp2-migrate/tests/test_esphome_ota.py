@@ -135,7 +135,11 @@ class UploadTest(unittest.TestCase):
         dev = FakeDevice()
         dev.start()
         self.assertEqual(ota.probe("127.0.0.1", dev.port, timeout=5), 2)
-        dev.srv.shutdown(socket.SHUT_RDWR)  # it waits for the upload that follows a probe
+        try:
+            dev.srv.shutdown(socket.SHUT_RDWR)  # it waits for the upload that follows a probe
+        except OSError:
+            pass
+        dev.srv.close()
         dev.join(5)
 
     def test_nothing_listening(self):
