@@ -1500,7 +1500,7 @@ class AqaraFP2Card extends HTMLElement {
       let c = this._layerCells("exit");
       // With no entrances drawn, show the ones the radar learned by itself.
       const learned = !editing && !countCells(c) && this._mapConfig?.learned_exit_grid;
-      if (learned) c = this._toCells(this._mapConfig.learned_exit_grid);
+      if (learned) c = this._toCells(this._layerHex(this._mapConfig, "learned_exit_grid"));
       const extra = learned ? " learned" : dim("exit");
       if (!heat) parts.push(sv("path", { class: `exit${extra}`, d: cellsPath(c) }));
       parts.push(sv("path", { class: `exit-line${extra}`, d: outlinePath(c) }));
@@ -2443,22 +2443,33 @@ class AqaraFP2Card extends HTMLElement {
   _setMount(mount) {
     const e = this._edit, m = this._mapConfig;
     if (!e || !MOUNT_OFFSETS.hasOwnProperty(mount) || mount === e.mount) return;
-    const fromOff = this._off;
+    const fromOff = this._off, fromFull = this._fullGrid;
     const hasFull = typeof m.edge_grid_full === "string" && m.edge_grid_full.length >= 80;
     const toFull = mount === "wall" && hasFull;
     const toOff = toFull ? 0 : MOUNT_OFFSETS[mount];
     const toCols = toFull ? 16 : GRID, toRows = toFull ? 20 : GRID;
-    const conv = (cells, base) => hexToCells(cellsToHex(cells, fromOff, base), toOff, toCols, toRows);
+    // A 14-row window can't hold rows 14-19 (7-10 m). Keep them from the full
+    // grid it left (or the sensor's), so they come back with the full grid
+    // and a Save doesn't clear them.
+    const far = e.far || (e.far = { layers: {}, zones: [] });
+    const conv = (holder, key, cells, base) => {
+      let hex = cellsToHex(cells, fromOff, holder[key] ?? base);
+      if (fromFull) holder[key] = hex;
+      const src = holder[key] ?? base;
+      if (typeof src === "string" && src.length > hex.length) hex += src.slice(hex.length);
+      return hexToCells(hex, toOff, toCols, toRows);
+    };
     for (const k of ["edge", "interference", "exit"]) {
       const base = m[`${LAYERS[k].key}_full`] ?? m[LAYERS[k].key];
-      e.layers[k] = conv(e.layers[k], base);
+      e.layers[k] = conv(far.layers, k, e.layers[k], base);
     }
     e.zones.forEach((z, i) => {
       const base = m.zones[i].grid_full ?? m.zones[i].grid;
-      z.cells = conv(z.cells, base);
-      if (z.beforeAdd) z.beforeAdd.cells = conv(z.beforeAdd.cells, base);
+      const held = far.zones[i] || (far.zones[i] = {});
+      z.cells = conv(held, "cells", z.cells, base);
+      if (z.beforeAdd) z.beforeAdd.cells = conv(held, "beforeAdd", z.beforeAdd.cells, base);
     });
-    e.drafts.forEach((d) => (d.cells = conv(d.cells, null)));
+    e.drafts.forEach((d) => (d.cells = conv(d, "farHex", d.cells, null)));
     e.mount = mount;
     this._rebaseOrig();
   }
@@ -2689,7 +2700,14 @@ class AqaraFP2Card extends HTMLElement {
     this._record();
     if (e.mount && d.mounting_position) this._setMount(mountName(d.mounting_position));
     if (e.mount && typeof d.left_right_reverse === "boolean") e.lr = d.left_right_reverse;
-    for (const k of ["edge", "interference", "exit"]) if (typeof d[LAYERS[k].key] === "string") e.layers[k] = this._toCells(d[LAYERS[k].key]);
+    // A file with 14-row grids (from an older card, or the JSON-size fallback)
+    // has no rows 14-19: those stay as they are, as set_map_config keeps them.
+    const fromFile = (hex, cur) => {
+      const cells = this._toCells(hex);
+      for (let y = Math.floor(hex.length / 4); y < cells.length; y++) cells[y] = cur[y].slice();
+      return cells;
+    };
+    for (const k of ["edge", "interference", "exit"]) if (typeof d[LAYERS[k].key] === "string") e.layers[k] = fromFile(d[LAYERS[k].key], e.layers[k]);
     let zones = 0, skipped = 0;
     for (const z of d.zones || []) {
       const ez = e.zones[z.index];
@@ -2697,7 +2715,7 @@ class AqaraFP2Card extends HTMLElement {
         if (typeof z.grid === "string" && countCells(this._toCells(z.grid))) skipped++;
         continue;
       }
-      ez.cells = this._toCells(z.grid);
+      ez.cells = fromFile(z.grid, ez.cells);
       if ([1, 2, 3].includes(z.sensitivity)) ez.sensitivity = z.sensitivity;
       // An empty name in the file means the zone's YAML name.
       if (ez.canRename && typeof z.label === "string") ez.label = z.label || ez.yamlLabel || ez.label;

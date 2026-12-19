@@ -13,6 +13,9 @@
       entities, two people walking around, and the get/set_map_config actions.
       It also answers the Aqara FP2 integration's commands; add ?standalone to
       the URL for the card on its own, without the integration.
+      Like the sensor, it keeps full 20-row grids (the room here ends at 9 m,
+      with an entrance at 8 m) and reports them as *_full; set
+      window.__noFull = true in the console for a sensor that leaves them out.
     -->
     <style>
       :root, body.light {
@@ -138,7 +141,13 @@
         { presence: "Zone Slot 1 Presence", motion: "Zone Slot 1 Motion", people: "Zone Slot 1 People Count", posture: "Zone Slot 1 Posture" },
         { presence: "Zone Slot 2 Presence", motion: "Zone Slot 2 Motion", people: "Zone Slot 2 People Count", posture: "Zone Slot 2 Posture" },
       ];
-      fw.live = { edge_grid: userHex(edge), exit_grid: userHex(exit), interference_grid: userHex(intf), zones: fw.yaml.zones.map(([g, s]) => ({ grid: g, sensitivity: s })) };
+      // Rows 14-19 (7-10 m), kept as the sensor keeps them: the room ends at
+      // 9 m, with an entrance at 8 m.
+      const Z24 = "0".repeat(24);
+      const FAR = { edge: "0000".repeat(4) + "ffff".repeat(2), exit: "0000".repeat(2) + "0180" + "0000".repeat(3), interference: Z24 };
+      for (const k of ["edge_grid", "exit_grid", "interference_grid"]) fw.yaml[k] += Z24;
+      fw.yaml.zones = fw.yaml.zones.map(([g, s]) => [g + Z24, s]);
+      fw.live = { edge_grid: userHex(edge) + FAR.edge, exit_grid: userHex(exit) + FAR.exit, interference_grid: userHex(intf) + Z24, zones: fw.yaml.zones.map(([g, s]) => ({ grid: g, sensitivity: s })) };
 
       // Auto-detect as FP2Component tracks it: 180 / 50 frames of 150 ms,
       // counted in heartbeats of 8 frames. window.__calibSpeed speeds it up.
@@ -161,7 +170,7 @@
             const frames = Math.floor(((now - c.t) * speed) / 150 / 8) * 8;
             if (frames >= CAL_FRAMES[kind]) {
               const g = calibResult[kind]();
-              fw.live[kind === "edge" ? "edge_grid" : "interference_grid"] = userHex(g);
+              fw.live[kind === "edge" ? "edge_grid" : "interference_grid"] = userHex(g) + (kind === "edge" ? "ffff".repeat(6) : Z24);
               fw.overrides[kind] = true;
               const n = g.join("").split("X").length - 1;
               fw.calib[kind] = { state: "done", t: now, cells: n, cells_total: n + (kind === "edge" ? 96 : 0) };
@@ -188,12 +197,13 @@
         objects_settable: true, objects_max: 16, objects: JSON.parse(JSON.stringify(fw.objects)),
         posture_reports: true, heatmap: true,
         ...(window.__noCalibJson ? {} : { calibration: calibJson() }),
-        edge_grid: fw.live.edge_grid, exit_grid: fw.live.exit_grid, interference_grid: fw.live.interference_grid,
+        edge_grid: fw.live.edge_grid.slice(0, 56), exit_grid: fw.live.exit_grid.slice(0, 56), interference_grid: fw.live.interference_grid.slice(0, 56),
+        ...(window.__noFull ? {} : { full_rows: 20, full_cols: 16, edge_grid_full: fw.live.edge_grid, exit_grid_full: fw.live.exit_grid, interference_grid_full: fw.live.interference_grid }),
         overrides: { ...fw.overrides },
         zones: fw.yamlLabels.map((yl, i) => ({
           index: i, id: i + 1, label: fw.labels[i] || yl, yaml_label: yl, label_overridden: !!fw.labels[i], color: fw.colors[i], sensitivity: fw.live.zones[i].sensitivity,
           type: fw.types[i], yaml_type: fw.yamlTypes[i],
-          grid: fw.live.zones[i].grid, overridden: fw.zoneOverride[i], name: zoneEntityNames[i].presence, entities: zoneEntityNames[i],
+          grid: fw.live.zones[i].grid.slice(0, 56), ...(window.__noFull ? {} : { grid_full: fw.live.zones[i].grid }), overridden: fw.zoneOverride[i], name: zoneEntityNames[i].presence, entities: zoneEntityNames[i],
           ...(i >= 2 ? { slot: i - 1 } : {}),
         })),
       });
@@ -217,7 +227,8 @@
           fw.settings = JSON.parse(JSON.stringify(fw.yamlSettings));
           return { success: true, map: mapJson() };
         }
-        const hexOk = (v) => typeof v === "string" && /^[0-9a-fA-F]{56}$/.test(v);
+        const hexOk = (v) => typeof v === "string" && /^([0-9a-fA-F]{56}|[0-9a-fA-F]{80})$/.test(v);
+        const keepFar = (v, cur) => (v.length === 80 ? v.toLowerCase() : v.toLowerCase() + cur.slice(56));
         if ("mounting_position" in cfg && !MOUNT_NAMES[cfg.mounting_position]) return { success: false, error: "mounting_position must be wall, left_corner or right_corner" };
         if ("left_right_reverse" in cfg && typeof cfg.left_right_reverse !== "boolean") return { success: false, error: "left_right_reverse must be true or false" };
         if ("mounting_position" in cfg) fw.mount = cfg.mounting_position.replace("_upper", "");
@@ -236,17 +247,17 @@
           fw.objects = cfg.objects.map((o) => ({ type: o.type, x: o.x, y: o.y, w: o.w, h: o.h, rot: o.rot || 0, label: (o.label || "").slice(0, 15) }));
         }
         for (const z of cfg.zones || []) if ("color" in z) fw.colors[z.index] = z.color;
-        for (const k of ["edge_grid", "exit_grid", "interference_grid"]) if (k in cfg && !hexOk(cfg[k])) return { success: false, error: "grids must be 56-character hex strings" };
+        for (const k of ["edge_grid", "exit_grid", "interference_grid"]) if (k in cfg && !hexOk(cfg[k])) return { success: false, error: "grids must be 56- or 80-character hex strings" };
         for (const z of cfg.zones || []) {
           if (!(z.index >= 0 && z.index < fw.yamlLabels.length)) return { success: false, error: "zone index out of range" };
-          if ("grid" in z && !hexOk(z.grid)) return { success: false, error: "zone grids must be 56-character hex strings" };
+          if ("grid" in z && !hexOk(z.grid)) return { success: false, error: "zone grids must be 56- or 80-character hex strings" };
           if ("sensitivity" in z && !(z.sensitivity >= 1 && z.sensitivity <= 3)) return { success: false, error: "zone sensitivity must be 1 (low), 2 (medium) or 3 (high)" };
           if ("label" in z && (typeof z.label !== "string" || new TextEncoder().encode(z.label.trim()).length > 31)) return { success: false, error: "zone labels can be at most 31 bytes" };
           if ("type" in z && !(typeof z.type === "string" && ZONE_TYPE_KEYS.includes(z.type))) return { success: false, error: "unknown zone type" };
         }
-        for (const k of ["edge_grid", "exit_grid", "interference_grid"]) if (k in cfg) { fw.live[k] = cfg[k]; fw.overrides[k.replace("_grid", "")] = true; }
+        for (const k of ["edge_grid", "exit_grid", "interference_grid"]) if (k in cfg) { fw.live[k] = keepFar(cfg[k], fw.live[k]); fw.overrides[k.replace("_grid", "")] = true; }
         for (const z of cfg.zones || []) {
-          if (z.grid) fw.live.zones[z.index].grid = z.grid;
+          if (z.grid) fw.live.zones[z.index].grid = keepFar(z.grid, fw.live.zones[z.index].grid);
           if (z.sensitivity) fw.live.zones[z.index].sensitivity = z.sensitivity;
           if ("label" in z) { const l = z.label.trim(); fw.labels[z.index] = l && l !== fw.yamlLabels[z.index] ? l : null; }
           if ("type" in z) fw.types[z.index] = z.type === "none" ? "" : z.type;
