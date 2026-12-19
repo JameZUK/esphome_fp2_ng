@@ -4,6 +4,7 @@ import struct
 import tempfile
 import unittest
 import urllib.request
+from unittest import mock
 from pathlib import Path
 
 from helpers import TEST_IV, TEST_KEY, app_desc, make_image
@@ -88,6 +89,32 @@ class ServersTest(unittest.TestCase):
     def test_offer_rejects_non_images(self):
         with self.assertRaises(ValueError):
             server.Offer(b"not an image", "x.bin")
+
+
+class NoReverseLookupTest(unittest.TestCase):
+    """The servers start without a DNS lookup (issue #63): once the only
+    Wi-Fi adapter runs the hotspot, the host's DNS servers can be out of reach
+    and a reverse lookup of the hotspot address blocks for minutes, so the FP2
+    finds no dispatcher and gives up."""
+
+    def test_no_lookup_at_start(self):
+        def blocked(*_args):
+            raise AssertionError("DNS lookup while starting the servers")
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch("socket.getfqdn", side_effect=blocked) as fqdn, \
+                mock.patch("socket.gethostbyaddr", side_effect=blocked) as byaddr:
+            srv = server.Servers(KEYS, advertise="127.0.0.1", host="127.0.0.1", dispatch_port=0, http_port=0,
+                                 log_path=Path(tmp, "canary.log"))
+            try:
+                self.assertFalse(fqdn.called)
+                self.assertFalse(byaddr.called)
+                # Still serving: the canary's log reaches it.
+                req = urllib.request.Request(f"http://127.0.0.1:{srv.http_port}/log", data=b"hi\n", method="POST")
+                urllib.request.urlopen(req, timeout=5).read()
+                self.assertIn("hi", srv.log_lines)
+            finally:
+                srv.close()
 
 
 class ParsingTest(unittest.TestCase):

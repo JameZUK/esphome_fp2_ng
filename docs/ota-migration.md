@@ -63,9 +63,10 @@ goes back over Wi-Fi without it ([Going back to stock](#going-back-to-stock)).
 | The packaged tool migrating a unit end to end | CONFIRMED on two units (radar build 99, ESP32 rev 1.1), 2026-11-30: `fp2-migrate` 2.3.0 from the release, Fedora 44 with the RTL8814AU dongle. 3 min 10 s from the first scan to "Done" with `--no-wifi`; 3 min 34 s with the Wi-Fi step (below) |
 | The bootstrap on a unit, and its Wi-Fi step through the captive portal | CONFIRMED both ways, 2026-11-30: from a phone (`--no-wifi`), and by the tool itself (`--wifi-ssid`, password at its prompt), first time. The tool's step took 44 s, from starting to look for the bootstrap's hotspot to "The FP2 joined …" |
 | `restore-stock`: Aqara's app back over ESPHome's OTA | CONFIRMED on one unit (ESP32 rev 1.1, radar build 100), 2026-12-01: Aqara's CDN app 1.3.6 sent in 15 s, checked by the FP2 and booted; the unit came up on stock in setup mode, its hotspot visible without a button press. Finding the app in a 16 MB backup CONFIRMED on that unit's backup (offline). The round trip CONFIRMED the same day: `fp2-migrate run` then backed the restored unit up and installed the bootstrap, which joined the Wi-Fi ESPHome had saved, and the full config went on as usual (radar Ready, build 100). Not yet tried: adding a restored unit to the Aqara app; units with an OTA password |
-| Adoption in the ESPHome Device Builder | Not discovered on either run: the units were on another VLAN than the Device Builder (mDNS). The hand-written config ([After the migration](#after-the-migration), step 2) CONFIRMED, and Home Assistant's ESPHome integration then took the API key from the Device Builder. Adopt itself is OPEN |
+| Adoption in the ESPHome Device Builder | CONFIRMED by a user (issue #63), 2026-12-18: on the same LAN the Device Builder (Home Assistant add-on, ESPHome 2026.12.1) discovered the unit over mDNS, adopted it and installed the full firmware from `examples/fp2-migrated.yaml@v2.5.7` wirelessly. Not discovered on our own runs, where the units were on another VLAN; the hand-written config ([After the migration](#after-the-migration), step 2) CONFIRMED there, and Home Assistant's ESPHome integration then took the API key from the Device Builder |
+| Another machine and stock version | CONFIRMED by a user (issue #63), 2026-12-18: Arch Linux, Python 3.14, one Intel adapter (iwlwifi) running the hotspot, NetworkManager with dnsmasq and systemd-resolved; stock app 1.3.6, radar build 100; `fp2-migrate` 2.5.7. Backup and bootstrap went through once the hotspot address resolved locally; the two runs before stalled on the DNS lookup fixed in the next release |
 | `--aqara-login`: Aqara's key from the app your account is offered, instead of the CDN copy | CONFIRMED with a real Aqara account (EU), 2026-11-30, `fp2-migrate key`: the login, the account's FP2 list, the download of the app offered to one of them, and the key search, in about 1 s. The offered file was app 1.3.6, the same file as the CDN copy. It finds nothing when all your FP2s are on the latest app. The first try stopped after the key was found, on a cache left owned by root by an earlier run under sudo; fixed in the next release |
-| ufw, other distributions, other adapters, other stock versions | OPEN |
+| ufw, other distributions, other adapters | ufw: the tool opened its ports on a user's run (issue #63), but that run stopped on the DNS stall, so a migration through ufw is OPEN. The rest OPEN |
 
 Unit tests cover the image checks and patching, the key search, the protocol,
 the servers and the signal handling (`python -m unittest discover -s tests`).
@@ -411,7 +412,10 @@ from the stock firmware, and differs.
    **Adopt**. The Device Builder writes a config that pulls in
    [examples/fp2-migrated.yaml](../examples/fp2-migrated.yaml) as a package,
    adds your Wi-Fi secrets and a new API encryption key, and installs it
-   wirelessly.
+   wirelessly. Check `wifi_ssid` and `wifi_password` in the Device Builder's
+   `secrets.yaml` first: with old ones the unit comes up as its
+   `<name> fallback` hotspot instead, whose captive portal (192.168.4.1)
+   takes the right ones.
 2. **Not discovered?** mDNS often doesn't cross VLANs. Copy
    [examples/fp2-migrated.yaml](../examples/fp2-migrated.yaml) into a new
    config, add `wifi:` (`ssid`, `password`, and `use_address:` with the unit's
@@ -524,7 +528,11 @@ flash before boot, and reboot into stock.
   minutes after power-up; unplug and replug for a new one.
 - **"Paired", then "the FP2 joined no dispatcher".** The hotspot's firewall
   is closed. The tool handles firewalld and ufw; with plain nftables, allow
-  TCP 5050 and 8080 in on the hotspot adapter for the run.
+  TCP 5050 and 8080 in on the hotspot adapter for the run. With 2.5.7 and
+  earlier, a gap of a minute or more between "Paired" and "Hotspot … is up"
+  is a different cause: the tool waited on a DNS lookup of the hotspot
+  address (issue #63). Update the tool, or add `10.42.0.1 fp2migrate` to
+  `/etc/hosts` for the run.
 - **"The scan didn't refresh".** NetworkManager refused the rescan. The tool
   needs root for real scans; without it NetworkManager returns a cache that
   can be minutes old.
