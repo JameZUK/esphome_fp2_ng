@@ -23,36 +23,75 @@ def _url(host: str, path: str) -> str:
     return f"http://{host}{path}"
 
 
-def get_status(host: str, timeout: float = 10) -> dict:
+def get_status(host: str, timeout: float = 10, http_connection=None) -> dict:
+    if http_connection is not None:
+        conn = http_connection(host, 80, timeout=timeout)
+        try:
+            conn.request("GET", "/status.json", headers={"Connection": "close"})
+            resp = conn.getresponse()
+            body = resp.read()
+            if resp.status != 200:
+                raise OSError(f"canary /status.json returned HTTP {resp.status}")
+            return json.loads(body)
+        finally:
+            conn.close()
     with urllib.request.urlopen(_url(host, "/status.json"), timeout=timeout) as r:
         return json.loads(r.read())
 
 
-def _write_private(path: Path, data: bytes) -> None:
+def _mkdir_private(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        os.chmod(path, 0o700)
+
+
+def _open_private_write(path: Path):
+    if os.name == "nt":
+        return open(path, "wb")
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "wb") as f:
+    return os.fdopen(fd, "wb")
+
+
+def _write_private(path: Path, data: bytes) -> None:
+    with _open_private_write(path) as f:
         f.write(data)
 
 
-def download_flash(host: str, dest: Path, size: int, progress=print) -> tuple[int, str]:
+def download_flash(host: str, dest: Path, size: int, progress=print, http_connection=None) -> tuple[int, str]:
     """Stream /flash.bin to dest; return (length, sha256 hex)."""
     h = hashlib.sha256()
     got = 0
     t0 = time.monotonic()
-    fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "wb") as f, urllib.request.urlopen(_url(host, "/flash.bin"), timeout=30) as r:
-        next_mark = 0
-        while True:
-            chunk = r.read(65536)
-            if not chunk:
-                break
-            f.write(chunk)
-            h.update(chunk)
-            got += len(chunk)
-            if got >= next_mark:
-                rate = got / max(time.monotonic() - t0, 1e-3) / 1e6
-                progress(f"  {got / 1048576:5.1f} / {size / 1048576:.1f} MB  ({rate:.2f} MB/s)")
-                next_mark += 1048576
+
+    def _stream(reader) -> None:
+        nonlocal got
+        with _open_private_write(dest) as f:
+            next_mark = 0
+            while True:
+                chunk = reader.read(65536)
+                if not chunk:
+                    break
+                f.write(chunk)
+                h.update(chunk)
+                got += len(chunk)
+                if got >= next_mark:
+                    rate = got / max(time.monotonic() - t0, 1e-3) / 1e6
+                    progress(f"  {got / 1048576:5.1f} / {size / 1048576:.1f} MB  ({rate:.2f} MB/s)")
+                    next_mark += 1048576
+
+    if http_connection is not None:
+        conn = http_connection(host, 80, timeout=60.0)
+        try:
+            conn.request("GET", "/flash.bin", headers={"Connection": "close"})
+            resp = conn.getresponse()
+            if resp.status != 200:
+                raise OSError(f"canary /flash.bin returned HTTP {resp.status}")
+            _stream(resp)
+        finally:
+            conn.close()
+    else:
+        with urllib.request.urlopen(_url(host, "/flash.bin"), timeout=30) as r:
+            _stream(r)
     return got, h.hexdigest()
 
 
@@ -72,7 +111,7 @@ def parse_partition_table(flash: bytes) -> list[dict]:
 
 def split_partitions(flash: bytes, outdir: Path) -> list[dict]:
     pdir = outdir / "partitions"
-    pdir.mkdir(mode=0o700, exist_ok=True)
+    _mkdir_private(pdir)
     parts = parse_partition_table(flash)
     regions = [("bootloader", 0x1000, TABLE_OFFSET - 0x1000), ("partition-table", TABLE_OFFSET, 0x1000)]
     regions += [(p["label"], p["offset"], p["size"]) for p in parts]
@@ -85,14 +124,22 @@ def split_partitions(flash: bytes, outdir: Path) -> list[dict]:
     return out
 
 
-def reboot(host: str) -> str:
+def reboot(host: str, http_connection=None) -> str:
+    if http_connection is not None:
+        conn = http_connection(host, 80, timeout=15.0)
+        try:
+            conn.request("POST", "/reboot", body=b"", headers={"Content-Length": "0", "Connection": "close"})
+            resp = conn.getresponse()
+            return resp.read().decode("ascii", "replace").strip()
+        finally:
+            conn.close()
     req = urllib.request.Request(_url(host, "/reboot"), data=b"", method="POST")
     with urllib.request.urlopen(req, timeout=10) as r:
         return r.read().decode("ascii", "replace").strip()
 
 
-def run(host: str, outdir: Path, do_reboot: bool, say=print) -> int:
-    st = get_status(host)
+def run(host: str, outdir: Path, do_reboot: bool, say=print, http_connection=None) -> int:
+    st = get_status(host, http_connection=http_connection)
     if "error" in st:
         say(f"Canary status error: {st['error']}")
         return 1
@@ -104,12 +151,11 @@ def run(host: str, outdir: Path, do_reboot: bool, say=print) -> int:
     if not st["sha256"] or len(st["sha256"]) != 64:
         say(f"Canary has no flash hash: {st['sha256']}")
         return 1
-    outdir.mkdir(parents=True, exist_ok=True)
-    os.chmod(outdir, 0o700)
+    _mkdir_private(outdir)
     _write_private(outdir / "status.json", json.dumps(st, indent=2).encode())
     dest = outdir / "flash.bin"
     say(f"Downloading {size} bytes to {dest}")
-    got, sha = download_flash(host, dest, size, progress=say)
+    got, sha = download_flash(host, dest, size, progress=say, http_connection=http_connection)
     ok = got == size and sha == st["sha256"]
     say(f"Received {got} bytes, sha256 {sha}: {'MATCHES the canary' if ok else 'DOES NOT MATCH ' + st['sha256']}")
     if not ok:
@@ -123,5 +169,5 @@ def run(host: str, outdir: Path, do_reboot: bool, say=print) -> int:
         say(f"  {p['offset']:#09x} {p['size']:#09x} {p['label']:<16} {'blank' if p['blank'] else p['sha256'][:16]}")
     say(f"Backup verified and saved in {outdir}")
     if do_reboot:
-        say(f"Reboot: {reboot(host)}")
+        say(f"Reboot: {reboot(host, http_connection=http_connection)}")
     return 0
