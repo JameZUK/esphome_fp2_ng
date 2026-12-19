@@ -1,0 +1,20 @@
+idf_component_register(
+    SRCS
+        "main.c"
+        "bridge_proto.c"
+        "bridge_flow.c"
+        "serial_io.c"
+        "wifi_mgr.c"
+        "net_mux.c"
+    INCLUDE_DIRS "."
+    REQUIRES
+        esp_wifi
+        esp_netif
+        esp_event
+        esp_timer
+        esp_system
+        esp_hw_support
+        nvs_flash
+        driver
+        lwip
+)

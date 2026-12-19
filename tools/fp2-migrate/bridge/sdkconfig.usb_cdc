@@ -1,0 +1,4 @@
+# Overlay for ESP32-S2 / ESP32-S3 boards connected via their native USB-OTG
+# CDC port (pass via: idf.py -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.usb_cdc").
+CONFIG_ESP_CONSOLE_USB_CDC=y
+CONFIG_BRIDGE_TRANSPORT_USB_CDC=y
