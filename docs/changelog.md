@@ -28,6 +28,19 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
+## Unreleased
+
+**Fixed**
+
+- **fp2-migrate: the hotspot step could stall for about 2 minutes, so the
+  FP2 gave up** (issue #63, reported by chrisby4563). Starting the image
+  server did a reverse DNS lookup of the hotspot address. With the only
+  Wi-Fi adapter running the hotspot, the host's DNS servers can be out of
+  reach, and the lookup waited for the resolver to give up. The FP2 joined
+  in seconds, found no dispatcher, and went back to setup mode, and the run
+  stopped with "the FP2 joined no dispatcher within 150 s". The servers now
+  start without any lookup.
+
 ## 2026-12-14: v2.5.7
 
 Release v2.5.7.
