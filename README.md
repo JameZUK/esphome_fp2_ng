@@ -252,6 +252,47 @@ simply would not exist without that foundational work.
   [hardware documentation](https://github.com/niceboygithub/AqaraPresenceSensorFP2)
 - [simmsb](https://github.com/simmsb): ESP-IDF 5.5+ I2C migration patch
 
+Thank you as well to everyone who has sent code or a good bug report here.
+Each of these made the project better:
+
+- [mcuelenaere](https://github.com/mcuelenaere): the ESP32 USB bridge that
+  lets `fp2-migrate` run from macOS, Windows and Linux without root
+  ([#64](https://github.com/JameZUK/esphome_fp2_ng/pull/64)), and the card's
+  full 20 × 16 wall grid
+  ([#65](https://github.com/JameZUK/esphome_fp2_ng/pull/65))
+- [Syazvinski](https://github.com/Syazvinski): accelerometer and radar
+  telemetry and their streams, per-zone approach, the pet filter switch, the
+  light sensor pausing while the LEDs are lit, and full 20 × 16 grids in YAML
+  and the map API
+  ([#23](https://github.com/JameZUK/esphome_fp2_ng/pull/23)–[#27](https://github.com/JameZUK/esphome_fp2_ng/pull/27))
+- [tomwellnitz](https://github.com/tomwellnitz): keeping the map under
+  ESPHome's 5120-byte JSON limit
+  ([#54](https://github.com/JameZUK/esphome_fp2_ng/pull/54)) and Auto-detect
+  after a view change
+  ([#58](https://github.com/JameZUK/esphome_fp2_ng/pull/58)), plus sharp bug
+  reports ([#53](https://github.com/JameZUK/esphome_fp2_ng/issues/53),
+  [#55](https://github.com/JameZUK/esphome_fp2_ng/issues/55),
+  [#59](https://github.com/JameZUK/esphome_fp2_ng/issues/59),
+  [#60](https://github.com/JameZUK/esphome_fp2_ng/issues/60))
+- [jan-kiszka](https://github.com/jan-kiszka): a code clean-up
+  ([#14](https://github.com/JameZUK/esphome_fp2_ng/pull/14)) and early
+  reports on radar firmware extraction, zone detection and card scaling
+  ([#2](https://github.com/JameZUK/esphome_fp2_ng/issues/2),
+  [#12](https://github.com/JameZUK/esphome_fp2_ng/issues/12),
+  [#13](https://github.com/JameZUK/esphome_fp2_ng/issues/13))
+- [chrisby4563](https://github.com/chrisby4563): the `fp2-migrate` hotspot
+  stall, traced to the exact call
+  ([#63](https://github.com/JameZUK/esphome_fp2_ng/issues/63)), and the
+  first user-confirmed Adopt in the ESPHome Device Builder
+- [nobodypb](https://github.com/nobodypb): radar UART command findings
+  ([#1](https://github.com/JameZUK/esphome_fp2_ng/issues/1))
+- [virtualben89](https://github.com/virtualben89): the Marketplace install
+  that failed without `card.js`
+  ([#42](https://github.com/JameZUK/esphome_fp2_ng/issues/42))
+- [h3n3b0sch](https://github.com/h3n3b0sch): `fp2-migrate` asking for a
+  release that didn't exist yet
+  ([#28](https://github.com/JameZUK/esphome_fp2_ng/issues/28))
+
 ## Licence
 
 esphome_fp2_ng's own work is released under the [MIT License](LICENSE). It
