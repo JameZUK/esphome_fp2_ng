@@ -91,6 +91,22 @@ def read_frame(sock: socket.socket) -> bytes:
     return exactly(length)
 
 
+class _HTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer without the reverse DNS lookup at bind.
+
+    HTTPServer.server_bind() sets server_name from socket.getfqdn(host), a
+    reverse lookup of the hotspot address. Once the only Wi-Fi adapter runs
+    the hotspot, the host's DNS servers can be out of reach and that lookup
+    blocks until the resolver gives up (about 2 minutes on some hosts), so
+    the FP2 joins, finds no dispatcher serving and gives up (issue #63).
+    Nothing here reads server_name.
+    """
+
+    def server_bind(self) -> None:
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 class Servers:
     """Dispatcher + HTTP, in background threads, for one run."""
 
@@ -172,8 +188,7 @@ class Servers:
         socketserver.ThreadingTCPServer.allow_reuse_address = True
         self._dispatch = socketserver.ThreadingTCPServer((host, dispatch_port), Dispatch)
         self._dispatch.daemon_threads = True
-        ThreadingHTTPServer.allow_reuse_address = True
-        self._http = ThreadingHTTPServer((host, http_port), Http)
+        self._http = _HTTPServer((host, http_port), Http)  # reuses the address, as HTTPServer does
         self._http.daemon_threads = True
         self.dispatch_port = self._dispatch.server_address[1]
         self.http_port = self._http.server_address[1]
