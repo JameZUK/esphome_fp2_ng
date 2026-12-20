@@ -28,7 +28,17 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
-## Unreleased
+## 2026-12-20: v2.6.1
+
+Release v2.6.1.
+
+fp2-migrate fixes and a rewritten migration guide. fp2-migrate's hints now
+name options that work as typed, it points macOS and Windows users to a
+spare ESP32 board, and it no longer misreads a quick canary as the FP2
+never leaving the hotspot. The migration guide is easier to follow and
+says up front that a spare ESP32 board is all you need. Reinstall
+fp2-migrate for the fixes. Nothing changes on the sensor, in the
+integration or in the card.
 
 **Fixed**
 
