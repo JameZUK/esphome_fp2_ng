@@ -28,7 +28,16 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
-## Unreleased
+## 2026-12-20: v2.6.0
+
+Release v2.6.0.
+
+Two new features from mcuelenaere and one fp2-migrate fix. fp2-migrate can
+now run from macOS, Windows or Linux without root, with a spare ESP32 board
+as its radio. The card shows and edits the sensor's full 20 × 16 grid on a
+wall mount. The hotspot step no longer stalls on a DNS lookup. Update the
+integration (or the card) for the full grid, and fp2-migrate for the bridge
+and the fix. Nothing changes on the sensor, so a rebuild is optional.
 
 **Added**
 
