@@ -140,7 +140,14 @@ def encode_frame(msg_type: int, seq: int, payload: bytes = b"") -> bytes:
 
 
 class FrameParser:
-    """Streaming, resynchronizing binary frame parser matching bridge_proto.c."""
+    """Streaming, resynchronizing binary frame parser matching bridge_proto.c.
+
+    Note: on CRC failure, resynchronization advances one byte and scans forward
+    for the next magic + header + CRC32 match. If a corrupted outer frame's
+    payload happened to embed a valid-looking frame (magic, version, length,
+    and matching CRC32), resync would deliver those inner bytes as a frame
+    (unlikely by accident given the 32-bit CRC).
+    """
 
     def __init__(self) -> None:
         self._buf = bytearray()

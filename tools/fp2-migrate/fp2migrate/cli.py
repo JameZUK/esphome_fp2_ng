@@ -164,7 +164,7 @@ def cmd_flash_bridge(args) -> int:
     res = subprocess.run(cmd)
     if res.returncode != 0:
         print(
-            'Flashing failed. Install esptool with `pip install "fp2-migrate[flash]"` '
+            "Flashing failed. Install esptool (`pipx inject fp2-migrate esptool` or `pip install esptool`) "
             "and check --chip / --esp32-port.",
             file=sys.stderr,
         )

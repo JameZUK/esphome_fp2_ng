@@ -50,7 +50,10 @@ def list_serial_ports() -> list[SerialPortInfo]:
     try:
         from serial.tools import list_ports
     except ImportError as err:
-        raise NetError('ESP32 bridge mode requires pyserial: pip install "fp2-migrate[esp32]"') from err
+        raise NetError(
+            "ESP32 bridge mode requires pyserial "
+            "(install with `pipx inject fp2-migrate pyserial` or `pip install pyserial`)"
+        ) from err
 
     out: list[SerialPortInfo] = []
     for p in list_ports.comports():
@@ -138,7 +141,7 @@ class ESP32Wifi:
 
     def __exit__(self, *exc: object) -> None:
         try:
-            self.transport.reset(timeout=3.0)
+            self.transport.reset(timeout=1.5, best_effort=True)
         except Exception:
             pass
         if self._own_transport:

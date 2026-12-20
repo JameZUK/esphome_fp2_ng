@@ -47,10 +47,12 @@ class SerialLike(Protocol):
 
 
 class _PendingRPC:
-    def __init__(self) -> None:
+    def __init__(self, on_ok: Callable[[bytes], Any] | None = None) -> None:
         self.event = threading.Event()
         self.ok = False
         self.payload = b""
+        self.result: Any = None
+        self.on_ok = on_ok
         self.err_code: int | None = None
         self.err_msg = ""
 
@@ -154,7 +156,7 @@ class BridgeStream:
                     win_delta = self._rx_consumed_unacked
                     self._rx_consumed_unacked = 0
             elif self._peer_rst and not self._local_fin:
-                out = b""
+                raise ConnectionResetError("ESP32 bridge stream reset by peer")
             else:
                 out = b""
         if win_delta > 0:
@@ -310,6 +312,7 @@ class BridgeTransport:
         self._streams: dict[int, BridgeStream] = {}
         self._listeners: dict[int, tuple[queue.Queue[BridgeStream | None], int]] = {}
         self._closed = False
+        self._unresponsive = False
         self._pause_rx = threading.Event()
         self._rx_paused = threading.Event()
         self._parser = proto.FrameParser()
@@ -328,7 +331,10 @@ class BridgeTransport:
         try:
             import serial  # pyserial
         except ImportError as err:
-            raise BridgeError('ESP32 bridge mode requires pyserial: pip install "fp2-migrate[esp32]"') from err
+            raise BridgeError(
+                "ESP32 bridge mode requires pyserial "
+                "(install with `pipx inject fp2-migrate pyserial` or `pip install pyserial`)"
+            ) from err
 
         ser = serial.Serial(
             port=port,
@@ -399,9 +405,15 @@ class BridgeTransport:
             self._next_seq = (self._next_seq % 0xFFFE) + 1
             return seq
 
-    def call(self, msg_type: int, payload: bytes = b"", timeout: float = 15.0) -> bytes:
+    def call(
+        self,
+        msg_type: int,
+        payload: bytes = b"",
+        timeout: float = 15.0,
+        on_ok: Callable[[bytes], Any] | None = None,
+    ) -> Any:
         seq = self._alloc_seq()
-        rpc = _PendingRPC()
+        rpc = _PendingRPC(on_ok=on_ok)
         with self._state_lock:
             if self._closed:
                 raise BridgeError("serial bridge transport is closed")
@@ -417,7 +429,18 @@ class BridgeTransport:
             if rpc.err_code == proto.ErrCode.TIMEOUT:
                 raise BridgeTimeoutError(rpc.err_msg or "bridge timeout", code=rpc.err_code)
             raise BridgeError(rpc.err_msg or f"bridge error {rpc.err_code}", code=rpc.err_code)
-        return rpc.payload
+        return rpc.result if on_ok is not None else rpc.payload
+
+    def _call_teardown(self, msg_type: int, payload: bytes = b"", timeout: float = 1.5) -> None:
+        """Best-effort teardown RPC that short-circuits once the bridge stops responding."""
+        if self._unresponsive or self._closed:
+            return
+        try:
+            self.call(msg_type, payload, timeout=timeout)
+        except BridgeTimeoutError:
+            self._unresponsive = True
+        except BridgeError:
+            pass
 
     # --- High-level bridge commands -------------------------------------------
 
@@ -511,8 +534,11 @@ class BridgeTransport:
         self._switch_local_baud(old_baud)
         return False
 
-    def reset(self, timeout: float = 5.0) -> None:
-        self.call(proto.MsgType.CMD_RESET, timeout=timeout)
+    def reset(self, timeout: float = 5.0, *, best_effort: bool = False) -> None:
+        if best_effort:
+            self._call_teardown(proto.MsgType.CMD_RESET, timeout=timeout)
+        else:
+            self.call(proto.MsgType.CMD_RESET, timeout=timeout)
         with self._state_lock:
             streams = list(self._streams.values())
             self._streams.clear()
@@ -535,8 +561,8 @@ class BridgeTransport:
         )
         return proto.decode_sta_connect(raw)
 
-    def sta_disconnect(self) -> None:
-        self.call(proto.MsgType.CMD_STA_DISCONNECT, timeout=10.0)
+    def sta_disconnect(self, timeout: float = 2.0) -> None:
+        self._call_teardown(proto.MsgType.CMD_STA_DISCONNECT, timeout=timeout)
 
     def ap_start(
         self,
@@ -554,8 +580,8 @@ class BridgeTransport:
             timeout=15.0,
         )
 
-    def ap_stop(self) -> None:
-        self.call(proto.MsgType.CMD_AP_STOP, timeout=10.0)
+    def ap_stop(self, timeout: float = 2.0) -> None:
+        self._call_teardown(proto.MsgType.CMD_AP_STOP, timeout=timeout)
 
     def ap_stations(self) -> list[proto.StationInfo]:
         return proto.decode_ap_stations(self.call(proto.MsgType.CMD_AP_STATIONS, timeout=5.0))
@@ -575,26 +601,26 @@ class BridgeTransport:
         backlog: int = 4,
         host_rx_window: int = DEFAULT_HOST_RX_WINDOW,
     ) -> tuple[int, int, queue.Queue[BridgeStream | None]]:
-        raw = self.call(
+        def _register_listener(payload: bytes) -> tuple[int, int, queue.Queue[BridgeStream | None]]:
+            lid, actual_port = proto.decode_tcp_listen(payload)
+            q: queue.Queue[BridgeStream | None] = queue.Queue()
+            with self._state_lock:
+                self._listeners[lid] = (q, host_rx_window)
+            return lid, actual_port, q
+
+        return self.call(
             proto.MsgType.CMD_TCP_LISTEN,
             proto.encode_tcp_listen(bind_ip, port, backlog=backlog, initial_host_window=host_rx_window),
             timeout=10.0,
+            on_ok=_register_listener,
         )
-        lid, actual_port = proto.decode_tcp_listen(raw)
-        q: queue.Queue[BridgeStream | None] = queue.Queue()
-        with self._state_lock:
-            self._listeners[lid] = (q, host_rx_window)
-        return lid, actual_port, q
 
-    def tcp_unlisten(self, listener_id: int) -> None:
+    def tcp_unlisten(self, listener_id: int, timeout: float = 1.5) -> None:
         with self._state_lock:
             entry = self._listeners.pop(listener_id, None)
         if entry is not None:
             entry[0].put(None)
-        try:
-            self.call(proto.MsgType.CMD_TCP_UNLISTEN, struct.pack("<H", listener_id), timeout=5.0)
-        except BridgeError:
-            pass
+        self._call_teardown(proto.MsgType.CMD_TCP_UNLISTEN, struct.pack("<H", listener_id), timeout=timeout)
 
     def tcp_connect(
         self,
@@ -604,16 +630,22 @@ class BridgeTransport:
         host_rx_window: int = DEFAULT_HOST_RX_WINDOW,
     ) -> BridgeStream:
         timeout_ms = max(500, min(60000, int(timeout * 1000)))
-        raw = self.call(
+
+        def _register_stream(payload: bytes) -> BridgeStream:
+            sid, esp_win = proto.decode_tcp_connect(payload)
+            stream = BridgeStream(
+                self, sid, (dst_ip, dst_port), esp_rx_window=esp_win, host_rx_window=host_rx_window
+            )
+            with self._state_lock:
+                self._streams[sid] = stream
+            return stream
+
+        return self.call(
             proto.MsgType.CMD_TCP_CONNECT,
             proto.encode_tcp_connect(dst_ip, dst_port, timeout_ms=timeout_ms, host_rx_window=host_rx_window),
             timeout=(timeout_ms / 1000.0) + 5.0,
+            on_ok=_register_stream,
         )
-        sid, esp_win = proto.decode_tcp_connect(raw)
-        stream = BridgeStream(self, sid, (dst_ip, dst_port), esp_rx_window=esp_win, host_rx_window=host_rx_window)
-        with self._state_lock:
-            self._streams[sid] = stream
-        return stream
 
     # --- Internal stream frame senders ---
     def _send_stream_data(self, stream_id: int, data: bytes) -> None:
@@ -652,7 +684,14 @@ class BridgeTransport:
                 continue
             prev_bad = self._parser.bad_crc_count
             for frame in self._parser.feed(chunk):
-                self._dispatch_frame(frame)
+                try:
+                    self._dispatch_frame(frame)
+                except Exception:
+                    _LOG.exception(
+                        "Unhandled error dispatching ESP32 bridge frame type=0x%02x seq=%d",
+                        frame.msg_type,
+                        frame.seq,
+                    )
             if self._parser.bad_crc_count > prev_bad:
                 _LOG.warning(
                     "ESP32 serial CRC error (total=%d, dropped_bytes=%d) — try a lower --baud",
@@ -661,6 +700,7 @@ class BridgeTransport:
                 )
 
     def _dispatch_frame(self, frame: proto.Frame) -> None:
+        self._unresponsive = False
         mt = frame.msg_type
         p = frame.payload
 
@@ -668,8 +708,18 @@ class BridgeTransport:
             with self._state_lock:
                 rpc = self._pending.get(frame.seq)
             if rpc is not None:
-                rpc.ok = True
-                rpc.payload = p
+                if rpc.on_ok is not None:
+                    try:
+                        rpc.result = rpc.on_ok(p)
+                        rpc.ok = True
+                        rpc.payload = p
+                    except Exception as err:
+                        rpc.ok = False
+                        rpc.err_code = proto.ErrCode.UNKNOWN
+                        rpc.err_msg = str(err)
+                else:
+                    rpc.ok = True
+                    rpc.payload = p
                 rpc.event.set()
             return
 
@@ -713,17 +763,27 @@ class BridgeTransport:
             (peer_port, esp_win) = struct.unpack_from("<HI", p, 8)
             with self._state_lock:
                 listener = self._listeners.get(lid)
-                if listener is None:
-                    return
-                q, host_win = listener
-                stream = BridgeStream(
-                    self,
-                    sid,
-                    (peer_ip, peer_port),
-                    esp_rx_window=esp_win,
-                    host_rx_window=host_win,
-                )
-                self._streams[sid] = stream
+                if listener is not None:
+                    q, host_win = listener
+                    stream = BridgeStream(
+                        self,
+                        sid,
+                        (peer_ip, peer_port),
+                        esp_rx_window=esp_win,
+                        host_rx_window=host_win,
+                    )
+                    self._streams[sid] = stream
+                else:
+                    q = None
+                    stream = None
+            if stream is None:
+                # Unknown/closed listener: reset immediately so the ESP32 frees its stream slot.
+                try:
+                    self._send_stream_close(sid, proto.CLOSE_RST)
+                except (BridgeError, OSError):
+                    pass
+                return
+            assert q is not None
             q.put(stream)
             return
 
