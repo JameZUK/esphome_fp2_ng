@@ -132,3 +132,56 @@ class RestoreStockTest(unittest.TestCase):
             img = Path(d, "firmware.ota.bin")
             img.write_bytes(other_app(b"esphome"))
             self.assertEqual(cli.main(["--yes", "--stock-image", str(img), "restore-stock", "127.0.0.1"]), 1)
+
+
+class OptionPlacementTest(unittest.TestCase):
+    """Global options work before or after the command, as the tool's own hints suggest them."""
+
+    def parse(self, argv):
+        from fp2migrate import cli
+        return cli.build_parser().parse_args(argv)
+
+    def test_global_options_after_the_command(self):
+        ns = self.parse(["restore-stock", "192.168.1.50", "--stock-image", "app.bin", "--yes"])
+        self.assertEqual((ns.cmd, ns.host, ns.stock_image, ns.yes), ("restore-stock", "192.168.1.50", "app.bin", True))
+        ns = self.parse(["run", "--interface", "wlan1", "-v", "--wifi-ssid", "Home"])
+        self.assertEqual((ns.interface, ns.verbose, ns.wifi_ssid), ("wlan1", True, "Home"))
+        ns = self.parse(["doctor", "--release", "v9.9.9", "--payload-dir", "out"])
+        self.assertEqual((ns.release, ns.payload_dir), ("v9.9.9", "out"))
+        ns = self.parse(["key", "--aqara-login", "--region", "US"])
+        self.assertEqual((ns.aqara_login, ns.region), (True, "US"))
+
+    def test_before_the_command_unchanged(self):
+        from fp2migrate import __version__
+        ns = self.parse(["--stock-image", "app.bin", "-y", "restore-stock", "h"])
+        self.assertEqual((ns.stock_image, ns.yes, ns.port), ("app.bin", True, 3232))
+        ns = self.parse(["--esp32-port", "auto", "run"])
+        self.assertEqual((ns.esp32_port, ns.esp32_baud, ns.release), ("auto", 460800, f"v{__version__}"))
+        ns = self.parse(["run"])
+        self.assertEqual((ns.stock_image, ns.aqara_login, ns.interface, ns.yes, ns.verbose, ns.region),
+                         (None, False, None, False, False, "EU"))
+
+    def test_after_wins_over_before(self):
+        ns = self.parse(["--esp32-baud", "115200", "run", "--esp32-baud", "230400"])
+        self.assertEqual(ns.esp32_baud, 230400)
+
+    def test_stock_image_and_aqara_login_still_exclusive_across_positions(self):
+        from fp2migrate import cli
+        with mock.patch("sys.stderr"), self.assertRaises(SystemExit) as cm:
+            cli.main(["--stock-image", "app.bin", "key", "--aqara-login"])
+        self.assertEqual(cm.exception.code, 2)
+
+
+class NotLinuxTest(unittest.TestCase):
+    """Without --esp32-port on macOS or Windows, say to use an ESP32 board (not "root for NetworkManager")."""
+
+    def test_points_to_esp32_port(self):
+        from fp2migrate import cli
+        for plat in ("darwin", "win32"):
+            with self.subTest(plat):
+                with mock.patch.object(cli.sys, "platform", plat), \
+                        mock.patch.object(cli.os, "execvp") as execvp, self.assertRaises(SystemExit) as cm:
+                    cli.main(["doctor"])
+                self.assertIn("--esp32-port", str(cm.exception.code))
+                execvp.assert_not_called()
+

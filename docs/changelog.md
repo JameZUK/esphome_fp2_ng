@@ -30,6 +30,25 @@ Compared with upstream it:
 
 ## Unreleased
 
+**Fixed**
+
+- **fp2-migrate's hints name options that work as typed.**
+  - The ESP32 bridge's CRC warning suggested `--baud`, which doesn't exist.
+    It now suggests a lower `--esp32-baud` with a `uart0` image, and a
+    shorter cable or another USB port on native USB, where the baud rate
+    doesn't apply.
+  - Global options such as `--stock-image`, `--interface` and `--yes` also
+    work after the command, as the tool's hints suggest them:
+    `fp2-migrate restore-stock HOST --stock-image FILE` used to stop with
+    "unrecognized arguments".
+  - Without `--esp32-port` on macOS or Windows, the tool said it needed root
+    for NetworkManager and asked for `sudo` (on Windows it would crash). It
+    now says to use a spare ESP32 board with `--esp32-port auto`.
+  - With no Wi-Fi adapter that can run a hotspot, `run` asked to choose one
+    with `--interface`. It now says none can, and suggests an ESP32 board,
+    as `doctor` does. When the bridge doesn't answer, the message says how
+    to check the port, the firmware and the image.
+
 **Docs**
 
 - The over-the-air migration guide

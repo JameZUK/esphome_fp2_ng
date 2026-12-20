@@ -293,9 +293,10 @@ firmware copy come back with it.
   and the USB port you're using: a `usb_jtag` or `usb_cdc` image needs the
   chip's own USB port, and a `uart0` image needs the board's USB-to-serial
   port ([Which bridge image](#which-bridge-image)).
-- **"ESP32 serial CRC error" warnings** with a `uart0` image. The serial
-  link is losing bytes. Try a lower `--esp32-baud` (230400 or 115200) and a
-  shorter cable. Native USB images don't use a baud rate.
+- **"ESP32 serial CRC error" warnings.** The serial link is losing bytes.
+  With a `uart0` image, try a lower `--esp32-baud` (230400 or 115200) and a
+  shorter cable. Native USB images don't use a baud rate: try a shorter USB
+  data cable, or another USB port without a hub.
 
 **Linux with a Wi-Fi adapter**
 
@@ -303,7 +304,8 @@ firmware copy come back with it.
   needs root for real scans; without it NetworkManager returns a cache that
   can be minutes old.
 - **"choose the adapter with --interface".** More than one adapter could be
-  used, or none is free. `doctor` lists them.
+  used, or the one that can run a hotspot is your active connection. `doctor`
+  lists them.
 - **"no Wi-Fi adapter with AP mode".** None of your adapters can run a
   hotspot. See [Choosing a Wi-Fi adapter](#choosing-a-wi-fi-adapter), or use
   an ESP32 board.
@@ -442,7 +444,9 @@ fp2-migrate [global options] [run | backup | restore-stock HOST | doctor | key |
 | `ports` | List USB serial ports, marking the likely ESP32 boards |
 | `flash-bridge FILE` | Flash a bridge image to the board with `esptool` (`--chip`, default `auto`; `--flash-baud`, default 460800) |
 
-Global options:
+Global options. They go before or after the command: `fp2-migrate
+--stock-image FILE restore-stock HOST` and `fp2-migrate restore-stock HOST
+--stock-image FILE` are the same.
 
 | Option | Default | What it does |
 |--------|---------|--------------|

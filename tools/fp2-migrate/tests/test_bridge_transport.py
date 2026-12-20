@@ -307,5 +307,40 @@ class BridgeTransportTest(unittest.TestCase):
             transport.close()
 
 
+class CrcHintTest(unittest.TestCase):
+    """The CRC warning names the real option, and only suggests a baud rate where one applies."""
+
+    def _warning_after_bad_frame(self, transport_type: int) -> str:
+        bridge = FakeESP32SerialBridge(KEYS, b"\xff" * 4096,
+                                       transport_type=transport_type, inject_boot_noise=False)
+        transport = BridgeTransport(bridge.serial_handle)
+        try:
+            transport.handshake(target_baud=None)
+            bad = bytearray(proto.encode_frame(proto.MsgType.RESP_OK, 0, b"x" * 16))
+            bad[-1] ^= 0xFF
+            with self.assertLogs("fp2migrate.bridge_transport", "WARNING") as logs:
+                bridge._esp_to_host.write(bytes(bad))
+                deadline = time.monotonic() + 2.0
+                while transport._parser.bad_crc_count == 0 and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                time.sleep(0.05)
+            return "\n".join(logs.output)
+        finally:
+            transport.close()
+            bridge.stop()
+
+    def test_uart_suggests_a_lower_esp32_baud(self):
+        msg = self._warning_after_bad_frame(proto.TRANSPORT_UART0)
+        self.assertIn("CRC error", msg)
+        self.assertIn("--esp32-baud", msg)
+        self.assertNotIn("--baud ", msg)
+
+    def test_native_usb_suggests_the_cable_not_a_baud_rate(self):
+        msg = self._warning_after_bad_frame(proto.TRANSPORT_USB_SERIAL_JTAG)
+        self.assertIn("CRC error", msg)
+        self.assertNotIn("baud", msg)
+        self.assertIn("cable", msg)
+
+
 if __name__ == "__main__":
     unittest.main()
