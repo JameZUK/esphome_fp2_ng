@@ -27,9 +27,19 @@ def pairing_request(ssid: str, password: str, server: str) -> dict:
 
 
 def send_pairing(keys: SharedKeys, request: dict, ap_ip: str = SETUP_AP_IP, timeout: float = 5.0,
-                 tries: int = 3) -> dict | None:
+                 tries: int = 3, udp_send_recv=None) -> dict | None:
     """Send the pairing datagram; return the unit's decrypted reply, or None."""
     payload = encrypt(keys, json.dumps(request, separators=(",", ":")).encode())
+    if udp_send_recv is not None:
+        for _ in range(tries):
+            try:
+                data = udp_send_recv(ap_ip, PAIR_PORT, payload, timeout=timeout)
+                return json.loads(decrypt(keys, data))
+            except (TimeoutError, OSError):
+                continue
+            except ValueError:
+                return {"result": "unreadable reply"}
+        return None
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.settimeout(timeout)
         for _ in range(tries):

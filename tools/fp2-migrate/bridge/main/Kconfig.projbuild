@@ -1,0 +1,38 @@
+menu "FP2 Migrate USB Wi-Fi Bridge"
+
+choice BRIDGE_TRANSPORT
+    prompt "Host serial transport"
+    default BRIDGE_TRANSPORT_UART0
+    help
+        Select the USB/serial transport used to exchange binary bridge frames
+        with the host Python CLI.
+
+config BRIDGE_TRANSPORT_UART0
+    bool "UART0 (CP2102 / CH340 / FTDI USB-UART bridge — works on all ESP32 boards)"
+
+config BRIDGE_TRANSPORT_USB_SERIAL_JTAG
+    bool "Native USB-Serial-JTAG (ESP32-C3 / ESP32-C6 / ESP32-S3 native USB port)"
+    depends on SOC_USB_SERIAL_JTAG_SUPPORTED
+
+config BRIDGE_TRANSPORT_USB_CDC
+    bool "Native USB-OTG CDC console (ESP32-S2 / ESP32-S3 with CONFIG_ESP_CONSOLE_USB_CDC)"
+    depends on ESP_CONSOLE_USB_CDC
+
+endchoice
+
+config BRIDGE_UART_INITIAL_BAUD
+    int "Initial UART0 baud rate"
+    depends on BRIDGE_TRANSPORT_UART0
+    default 115200
+    help
+        Initial UART0 baud rate at boot before the host upgrades speed via CMD_SET_BAUD.
+
+config BRIDGE_FORWARD_IDF_LOGS
+    bool "Forward ESP-IDF warning/error logs to host via EVT_LOG binary frames"
+    default y
+    help
+        Redirects esp_log output into framed EVT_LOG packets so raw ASCII logs
+        can never corrupt the binary protocol while keeping bridge diagnostics
+        visible in run.log.
+
+endmenu

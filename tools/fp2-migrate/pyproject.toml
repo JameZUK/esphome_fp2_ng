@@ -11,6 +11,10 @@ license = "MIT"
 requires-python = ">=3.10"
 dependencies = ["cryptography>=41"]
 
+[project.optional-dependencies]
+esp32 = ["pyserial>=3.5"]
+flash = ["pyserial>=3.5", "esptool>=4.7"]
+
 [project.scripts]
 fp2-migrate = "fp2migrate.cli:main"
 

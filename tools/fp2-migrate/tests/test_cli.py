@@ -11,6 +11,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@unittest.skipIf(os.name == "nt", "POSIX signals only")
 class SignalTest(unittest.TestCase):
     def _run(self, sig: int) -> str:
         code = textwrap.dedent(f"""
@@ -77,6 +78,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
+@unittest.skipIf(os.name == "nt", "POSIX ownership only")
 class GiveBackCacheTest(unittest.TestCase):
     def test_cache_goes_back_to_the_sudo_user(self):
         from fp2migrate import cli

@@ -40,6 +40,17 @@ Compared with upstream it:
   window, and so does a sensor whose map is too large to include the full
   grids. The heat map still covers the first 7 m. Update the integration
   (or the card); sensors have sent the full grids since v2.3.0.
+- **fp2-migrate: run it from macOS, Windows or Linux without root, with a
+  spare ESP32 as the radio** (PR #64 by mcuelenaere). `--esp32-port` uses a
+  USB-connected ESP32 board, flashed with the new bridge firmware in
+  `tools/fp2-migrate/bridge/`, to run the hotspot and carry the FP2's
+  connections over USB. No AP-mode Wi-Fi adapter, NetworkManager, firewall
+  rules or `sudo` are needed. `fp2-migrate ports` lists the boards it sees,
+  and `fp2-migrate flash-bridge` flashes one. Prebuilt images for the
+  ESP32, S2, S3, C3 and C6 are attached to releases from this one on.
+  Migrations have run end to end with an ESP32-C3 from macOS; the other
+  chips build but haven't done a full migration yet. The Linux
+  `--interface` path is unchanged.
 
 **Fixed**
 

@@ -22,6 +22,21 @@ Wi-Fi too, so you can try ESPHome and go back
 It is for experienced Linux users. It drives a Wi-Fi adapter and the
 firewall, and replaces the FP2's firmware.
 
+> **On macOS, Windows, or Linux without root / an AP-mode Wi-Fi dongle?**
+> Pass `--esp32-port <device>` (or `--esp32-port auto`) to `fp2-migrate` to use
+> a spare USB-connected ESP32 board (ESP32, S2, S3, C3 or C6) flashed with the
+> `tools/fp2-migrate/bridge/` firmware as a 2.4 GHz radio bridge. No Linux, no
+> `sudo`, and no AP-mode USB dongle are needed. Install from git and add
+> `pyserial` (and `esptool` for `fp2-migrate flash-bridge`) with
+> `pipx install "git+https://github.com/JameZUK/esphome_fp2_ng#subdirectory=tools/fp2-migrate"`
+> followed by `pipx inject fp2-migrate pyserial esptool`. Prebuilt
+> `fp2-bridge-<chip>-<variant>.bin` images (and `SHA256SUMS.txt`) are attached
+> to each [GitHub Release](https://github.com/JameZUK/esphome_fp2_ng/releases),
+> or can be built locally from `tools/fp2-migrate/bridge/` with ESP-IDF 5.5.
+> Status: **CONFIRMED** end to end on three units (ESP32-C3 USB-Serial-JTAG
+> bridge, macOS host: 16 MB backup + bootstrap + Wi-Fi setup); other chips are
+> OPEN ([Test status](#test-status)).
+
 ## Quick start
 
 ```bash
@@ -66,6 +81,7 @@ goes back over Wi-Fi without it ([Going back to stock](#going-back-to-stock)).
 | Adoption in the ESPHome Device Builder | CONFIRMED by a user (issue #63), 2026-12-18: on the same LAN the Device Builder (Home Assistant add-on, ESPHome 2026.12.1) discovered the unit over mDNS, adopted it and installed the full firmware from `examples/fp2-migrated.yaml@v2.5.7` wirelessly. Not discovered on our own runs, where the units were on another VLAN; the hand-written config ([After the migration](#after-the-migration), step 2) CONFIRMED there, and Home Assistant's ESPHome integration then took the API key from the Device Builder |
 | Another machine and stock version | CONFIRMED by a user (issue #63), 2026-12-18: Arch Linux, Python 3.14, one Intel adapter (iwlwifi) running the hotspot, NetworkManager with dnsmasq and systemd-resolved; stock app 1.3.6, radar build 100; `fp2-migrate` 2.5.7. Backup and bootstrap went through once the hotspot address resolved locally; the two runs before stalled on the DNS lookup fixed in the next release |
 | `--aqara-login`: Aqara's key from the app your account is offered, instead of the CDN copy | CONFIRMED with a real Aqara account (EU), 2026-11-30, `fp2-migrate key`: the login, the account's FP2 list, the download of the app offered to one of them, and the key search, in about 1 s. The offered file was app 1.3.6, the same file as the CDN copy. It finds nothing when all your FP2s are on the latest app. The first try stopped after the key was found, on a cache left owned by root by an earlier run under sudo; fixed in the next release |
+| `--esp32-port`: USB ESP32 radio bridge (macOS, Windows, rootless Linux) | CONFIRMED on three units (ESP32-C3 USB-Serial-JTAG bridge, macOS host, 2026-12-19): `doctor`, full 16 MB flash backup verified by SHA-256 (46–57 s at ~0.30–0.36 MB/s), bootstrap install, and captive-portal Wi-Fi setup (~3 min 16 s end-to-end). Classic ESP32 CP2102 UART0 verified for `doctor` and pairing/canary; other ESP32 chips (S2, S3, C6) are OPEN (covered by host C ASan/UBSan and Python `fake_bridge.py` simulated 16 MB end-to-end tests) |
 | ufw, other distributions, other adapters | ufw: the tool opened its ports on a user's run (issue #63), but that run stopped on the DNS stall, so a migration through ufw is OPEN. The rest OPEN |
 
 Unit tests cover the image checks and patching, the key search, the protocol,

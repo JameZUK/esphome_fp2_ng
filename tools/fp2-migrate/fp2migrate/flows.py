@@ -49,32 +49,47 @@ def _wait(event, seconds: float, what: str) -> None:
 
 
 class Session:
-    def __init__(self, wifi: Wifi, keys: SharedKeys, workdir: Path, say=print):
+    def __init__(self, wifi: Wifi, keys: SharedKeys, workdir: Path, say=print,
+                 post_leave_delay: float = 15.0, station_poll_interval: float = 1.0):
         self.wifi, self.keys, self.workdir, self.say = wifi, keys, workdir, say
+        self._post_leave_delay = post_leave_delay
+        self._station_poll_interval = station_poll_interval
         self.hotspot_ssid = f"fp2-migrate-{_token(4).lower()}"
         self.hotspot_psk = _token(16)
-        self._servers: Servers | None = None
+        self._servers = None
         self.hotspot_up = False
 
     @property
-    def servers(self) -> Servers:
+    def servers(self):
         """Started once the hotspot is up, bound to its address only, so nothing
         on your other networks can reach the dispatcher or post a canary log."""
         if self._servers is None:
-            self._servers = Servers(self.keys, advertise=HOTSPOT_IP, host=HOTSPOT_IP,
-                                    log_path=self.workdir / "canary.log")
+            if hasattr(self.wifi, "create_servers"):
+                self._servers = self.wifi.create_servers(self.keys, advertise=HOTSPOT_IP,
+                                                         log_path=self.workdir / "canary.log")
+            else:
+                self._servers = Servers(self.keys, advertise=HOTSPOT_IP, host=HOTSPOT_IP,
+                                        log_path=self.workdir / "canary.log")
         return self._servers
+
+    def _stop_hotspot(self) -> None:
+        if self._servers is not None and hasattr(self.wifi, "create_servers"):
+            self._servers.close()
+            self._servers = None
+        if self.hotspot_up:
+            self.wifi.down("hotspot")
+            self.hotspot_up = False
 
     def close(self) -> None:
         if self._servers is not None:
             self._servers.close()
+            self._servers = None
         self.wifi.down("hotspot")
+        self.hotspot_up = False
 
     # --- steps --------------------------------------------------------------------
     def wait_setup(self, timeout: float = SETUP_WAIT) -> str:
-        if self.hotspot_up:
-            self.wifi.down("hotspot")
-            self.hotspot_up = False
+        self._stop_hotspot()
         self.say("Waiting for the FP2's setup hotspot (scanning every few seconds)...")
         last = [0.0]
 
@@ -93,7 +108,7 @@ class Session:
             raise FlowError(f"couldn't join {setup_ssid}: {err}") from err
         self.say(f"Joined it as {ip}; sending the pairing message")
         reply = send_pairing(self.keys, pairing_request(self.hotspot_ssid, self.hotspot_psk, HOTSPOT_IP),
-                             gw or SETUP_AP_IP)
+                             gw or SETUP_AP_IP, udp_send_recv=getattr(self.wifi, "udp_send_recv", None))
         self.wifi.down("setup")
         if not reply or reply.get("result") != "ok":
             raise FlowError(f"the FP2 didn't accept the pairing message (reply: {reply})")
@@ -112,11 +127,12 @@ class Session:
         self.say("Downloaded. Keeping the hotspot up while the FP2 installs it...")
         end = time.monotonic() + 180
         while time.monotonic() < end and self.wifi.stations():
-            time.sleep(1)
+            time.sleep(self._station_poll_interval)
         if self.wifi.stations():
             raise FlowError("the FP2 is still on the hotspot 3 minutes after the download")
         self.say("The FP2 left the hotspot: it is rebooting into the new image")
-        time.sleep(15)
+        if self._post_leave_delay > 0:
+            time.sleep(self._post_leave_delay)
 
     def backup(self, canary: bytes, outdir: Path) -> None:
         image = patch_canary(canary, self.hotspot_ssid, self.hotspot_psk)
@@ -132,15 +148,15 @@ class Session:
             raise FlowError("the backup canary never reported in. It points the boot back at stock "
                             "before anything else, so the FP2 is on stock firmware again; see canary.log")
         self.say(f"Backup canary is online at {self.servers.canary_ip}")
-        if backup_mod.run(self.servers.canary_ip, outdir, do_reboot=True, say=self.say) != 0:
+        if backup_mod.run(self.servers.canary_ip, outdir, do_reboot=True, say=self.say,
+                          http_connection=getattr(self.wifi, "http_connection", None)) != 0:
             raise FlowError("the backup didn't verify; the FP2 reboots into stock after 30 idle minutes, "
                             "or unplug it and plug it back in")
 
     def migrate(self, image: bytes, name: str, wifi_ssid: str | None, wifi_psk: str | None,
                 bootstrap: bool) -> None:
         self.deliver(Offer(image, name))
-        self.wifi.down("hotspot")
-        self.hotspot_up = False
+        self._stop_hotspot()
         if not bootstrap:
             self.say("Your image is installed; the FP2 boots it now.")
             return
@@ -162,7 +178,19 @@ class Session:
         self.wifi.join(BOOTSTRAP_AP_SSID, name="bootstrap")
         q = urllib.parse.urlencode({"ssid": wifi_ssid, "psk": wifi_psk or ""})
         try:
-            urllib.request.urlopen(f"http://{BOOTSTRAP_AP_IP}/wifisave?{q}", timeout=15).read()
+            http_conn = getattr(self.wifi, "http_connection", None)
+            if http_conn is not None:
+                conn = http_conn(BOOTSTRAP_AP_IP, 80, timeout=15.0)
+                try:
+                    conn.request("GET", f"/wifisave?{q}", headers={"Connection": "close"})
+                    resp = conn.getresponse()
+                    resp.read()
+                    if resp.status >= 400:
+                        raise OSError(f"captive portal returned HTTP {resp.status}")
+                finally:
+                    conn.close()
+            else:
+                urllib.request.urlopen(f"http://{BOOTSTRAP_AP_IP}/wifisave?{q}", timeout=15).read()
         except OSError as err:
             raise FlowError(f"couldn't give the bootstrap your Wi-Fi details: {err}") from err
         self.wifi.down("bootstrap")
