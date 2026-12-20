@@ -407,8 +407,9 @@ esp_err_t wifi_mgr_ap_start(uint8_t channel, uint8_t max_conn,
     } else {
         cfg.ap.authmode = WIFI_AUTH_OPEN;
     }
-    /* Match upstream net.py (pmf disable) so stock IDF 4.4.6 FP2 associates cleanly. */
-    cfg.ap.pmf_cfg.capable = false;
+    /* Keep PMF optional (required = false) so stock IDF 4.4.6 FP2 clients without
+     * PMF support can associate. Note: pmf_cfg.capable is deprecated and ignored
+     * in ESP-IDF 5.5, so SoftAP may still negotiate PMF with capable clients. */
     cfg.ap.pmf_cfg.required = false;
 
     err = esp_wifi_set_mode(WIFI_MODE_AP);

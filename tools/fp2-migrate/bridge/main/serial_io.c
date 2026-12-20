@@ -15,11 +15,14 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include "esp_vfs_cdcacm.h"
 #else
 #include "driver/uart.h"
 #endif
 
-#define SERIAL_RX_BUF_SIZE 8192
+/* Keep RX buffer >= 2x BRIDGE_FLOW_RING_SIZE so a full stream window burst
+ * never overflows the serial driver ring while frames are being drained. */
+#define SERIAL_RX_BUF_SIZE 16384
 #define SERIAL_TX_BUF_SIZE 8192
 
 static SemaphoreHandle_t s_tx_mutex;
@@ -113,6 +116,9 @@ void serial_io_init(void)
     ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&cfg));
 #elif CONFIG_BRIDGE_TRANSPORT_USB_CDC
     s_current_baud = 0;
+    /* Force LF line endings on CDC-ACM VFS so 0x0A/0x0D bytes in binary frames are never translated. */
+    esp_vfs_dev_cdcacm_set_tx_line_endings(ESP_LINE_ENDINGS_LF);
+    esp_vfs_dev_cdcacm_set_rx_line_endings(ESP_LINE_ENDINGS_LF);
     int flags = fcntl(STDIN_FILENO, F_GETFL, 0);
     if (flags >= 0) {
         fcntl(STDIN_FILENO, F_SETFL, flags | O_NONBLOCK);

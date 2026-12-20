@@ -25,15 +25,17 @@ extern "C" {
 
 void net_mux_init(void);
 
-/* Start a TCP listener. Returns BRIDGE_ERR_* (0 on success). */
+/* Start a TCP listener (created paused until net_mux_listener_activate). Returns BRIDGE_ERR_* (0 on success). */
 int net_mux_listen(const uint8_t bind_ip[4], uint16_t port, uint8_t backlog,
                    uint32_t initial_host_window, uint16_t *out_listener_id, uint16_t *out_port);
+void net_mux_listener_activate(uint16_t listener_id);
 
 int net_mux_unlisten(uint16_t listener_id);
 
-/* Open an outbound TCP connection. Returns 0 on success, or bridge_err_code_t. */
+/* Open an outbound TCP connection (created paused until net_mux_stream_activate). Returns 0 or bridge_err_code_t. */
 int net_mux_connect(const uint8_t dst_ip[4], uint16_t dst_port, uint16_t timeout_ms,
                     uint32_t initial_host_window, uint16_t *out_stream_id, uint32_t *out_esp_rx_window);
+void net_mux_stream_activate(uint16_t stream_id);
 
 /* Host -> ESP32 stream data / window / close handlers (called from serial RX loop). */
 void net_mux_on_stream_data(uint16_t stream_id, const uint8_t *data, uint16_t len);

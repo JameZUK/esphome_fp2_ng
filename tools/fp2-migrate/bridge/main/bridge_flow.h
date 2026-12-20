@@ -28,14 +28,15 @@
 extern "C" {
 #endif
 
-#define BRIDGE_FLOW_RING_SIZE 12288u
+#define BRIDGE_FLOW_RING_SIZE 8192u
 #define BRIDGE_FLOW_ACK_THRESHOLD 4096u
 
 typedef struct {
-    uint8_t ring[BRIDGE_FLOW_RING_SIZE];
-    uint32_t head;  /* next read index */
-    uint32_t tail;  /* next write index */
-    uint32_t count; /* bytes currently buffered for peer send */
+    uint8_t *ring;     /* caller-owned ring buffer (heap-allocated per active stream on ESP32) */
+    uint32_t ring_cap; /* ring capacity in bytes */
+    uint32_t head;     /* next read index */
+    uint32_t tail;     /* next write index */
+    uint32_t count;    /* bytes currently buffered for peer send */
 
     uint32_t pending_window_ack; /* bytes consumed by peer send, not yet ACKed to host */
     uint32_t tx_credit;          /* bytes ESP32 is allowed to send to host */
@@ -44,7 +45,7 @@ typedef struct {
     bool peer_eof;  /* remote TCP peer sent FIN */
 } bridge_flow_t;
 
-void bridge_flow_init(bridge_flow_t *f, uint32_t initial_tx_credit);
+void bridge_flow_init(bridge_flow_t *f, uint8_t *ring_buf, uint32_t ring_cap, uint32_t initial_tx_credit);
 
 /* Host -> ESP32 ring operations */
 uint32_t bridge_flow_ring_free(const bridge_flow_t *f);

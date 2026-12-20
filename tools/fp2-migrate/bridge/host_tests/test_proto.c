@@ -125,8 +125,9 @@ static void test_max_payload_frame(void)
 
 static void test_flow_control_ring_wrap_and_credits(void)
 {
+    uint8_t ring_buf[BRIDGE_FLOW_RING_SIZE];
     bridge_flow_t flow;
-    bridge_flow_init(&flow, 32768u);
+    bridge_flow_init(&flow, ring_buf, sizeof(ring_buf), 32768u);
 
     assert(bridge_flow_ring_free(&flow) == BRIDGE_FLOW_RING_SIZE);
     assert(bridge_flow_ring_used(&flow) == 0);
@@ -142,7 +143,7 @@ static void test_flow_control_ring_wrap_and_credits(void)
         }
         assert(bridge_flow_ring_push(&flow, in, sizeof(in)));
 
-        /* Drain 2800 bytes per round (leaves +200 B/round to force ring wrap within 12288 B) */
+        /* Drain 2800 bytes per round (leaves +200 B/round to force ring wrap within 8192 B) */
         uint32_t need = 2800;
         while (need > 0) {
             const uint8_t *ptr = NULL;
@@ -191,12 +192,48 @@ static void test_flow_control_ring_wrap_and_credits(void)
     assert(bridge_flow_can_read_peer(&flow, 4000) == 0);
 }
 
+static void test_dropped_and_truncated_frames_resync(void)
+{
+    uint8_t f1[BRIDGE_MAX_FRAME], f2[BRIDGE_MAX_FRAME], f3[BRIDGE_MAX_FRAME];
+    const uint8_t p1[] = "frame-one";
+    const uint8_t p2[] = "frame-two-dropped";
+    const uint8_t p3[] = "frame-three-ok";
+
+    size_t l1 = bridge_encode_frame(f1, sizeof(f1), BRIDGE_CMD_PING, 1, p1, sizeof(p1) - 1);
+    size_t l2 = bridge_encode_frame(f2, sizeof(f2), BRIDGE_MSG_STREAM_DATA, 2, p2, sizeof(p2) - 1);
+    size_t l3 = bridge_encode_frame(f3, sizeof(f3), BRIDGE_CMD_PING, 3, p3, sizeof(p3) - 1);
+
+    /* Concatenate f1 + truncated half of f2 + f3 (simulates serial RX drop mid-frame) */
+    uint8_t wire[256];
+    size_t pos = 0;
+    memcpy(wire + pos, f1, l1);
+    pos += l1;
+    memcpy(wire + pos, f2, l2 / 2);
+    pos += l2 / 2;
+    memcpy(wire + pos, f3, l3);
+    pos += l3;
+
+    bridge_parser_t parser;
+    bridge_parser_init(&parser);
+    capture_t cap = {0};
+    bridge_parser_feed(&parser, wire, pos, on_test_frame, &cap);
+
+    assert(cap.count == 2);
+    assert(cap.seqs[0] == 1 && cap.lens[0] == sizeof(p1) - 1);
+    assert(memcmp(cap.payloads[0], p1, sizeof(p1) - 1) == 0);
+    assert(cap.seqs[1] == 3 && cap.lens[1] == sizeof(p3) - 1);
+    assert(memcmp(cap.payloads[1], p3, sizeof(p3) - 1) == 0);
+    assert(parser.bad_crc_count >= 1);
+    assert(parser.dropped_bytes >= l2 / 2);
+}
+
 int main(int argc, char **argv)
 {
     test_crc32_known_vectors();
     test_roundtrip_and_noise_resync();
     test_max_payload_frame();
     test_flow_control_ring_wrap_and_credits();
+    test_dropped_and_truncated_frames_resync();
 
     /* Optional golden-vector dump mode for Python cross-verification */
     if (argc == 2 && strcmp(argv[1], "--golden") == 0) {

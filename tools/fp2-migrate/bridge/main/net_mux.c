@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/select.h>
 #include <unistd.h>
@@ -16,6 +17,8 @@
 
 typedef struct {
     bool active;
+    bool ready;   /* true once RESP_OK has been emitted to host */
+    bool closing; /* close requested by another task; closed solely by net_mux_task */
     uint16_t id;
     int fd;
     uint32_t initial_host_window;
@@ -23,9 +26,13 @@ typedef struct {
 
 typedef struct {
     bool active;
+    bool ready;         /* true once RESP_OK / EVT_TCP_ACCEPT has been emitted to host */
+    bool rst_requested; /* close requested by another task; closed solely by net_mux_task */
+    bool send_rst_evt;  /* emit STREAM_CLOSE(RST) to host when closing */
     uint16_t id;
     int fd;
     bool shut_wr_done;
+    uint8_t *ring_buf; /* heap-allocated on open, freed solely by net_mux_task on close */
     bridge_flow_t flow;
 } stream_slot_t;
 
@@ -65,29 +72,69 @@ static stream_slot_t *find_stream_locked(uint16_t id)
     return NULL;
 }
 
-static stream_slot_t *alloc_stream_locked(int fd, uint32_t initial_tx_credit)
+static stream_slot_t *alloc_stream_locked(int fd, uint32_t initial_tx_credit, bool ready, int *err_out)
 {
     for (size_t i = 0; i < NET_MUX_MAX_STREAMS; i++) {
         if (!s_streams[i].active) {
+            uint8_t *ring = (uint8_t *) malloc(BRIDGE_FLOW_RING_SIZE);
+            if (ring == NULL) {
+                if (err_out != NULL) {
+                    *err_out = BRIDGE_ERR_NO_MEM;
+                }
+                return NULL;
+            }
             s_streams[i].active = true;
+            s_streams[i].ready = ready;
+            s_streams[i].rst_requested = false;
+            s_streams[i].send_rst_evt = false;
             s_streams[i].id = alloc_id_locked();
             s_streams[i].fd = fd;
             s_streams[i].shut_wr_done = false;
-            bridge_flow_init(&s_streams[i].flow, initial_tx_credit);
+            s_streams[i].ring_buf = ring;
+            bridge_flow_init(&s_streams[i].flow, ring, BRIDGE_FLOW_RING_SIZE, initial_tx_credit);
+            if (err_out != NULL) {
+                *err_out = 0;
+            }
             return &s_streams[i];
         }
+    }
+    if (err_out != NULL) {
+        *err_out = BRIDGE_ERR_BUSY;
     }
     return NULL;
 }
 
+/* Must only be called from net_mux_task while holding s_mux.
+ * Keeping every close() of active listener/stream fds inside net_mux_task
+ * prevents dual-core lwIP fd-reuse races between select/recv/accept and close. */
 static void close_stream_locked(stream_slot_t *s)
 {
     if (s->active) {
         if (s->fd >= 0) {
             close(s->fd);
         }
+        free(s->ring_buf);
+        s->ring_buf = NULL;
+        s->flow.ring = NULL;
+        s->flow.ring_cap = 0;
         s->fd = -1;
         s->active = false;
+        s->ready = false;
+        s->rst_requested = false;
+        s->send_rst_evt = false;
+    }
+}
+
+static void close_listener_locked(listener_slot_t *l)
+{
+    if (l->active) {
+        if (l->fd >= 0) {
+            close(l->fd);
+        }
+        l->fd = -1;
+        l->active = false;
+        l->ready = false;
+        l->closing = false;
     }
 }
 
@@ -126,10 +173,17 @@ static void net_mux_task(void *arg)
         bool s_want_r[NET_MUX_MAX_STREAMS];
         bool s_want_w[NET_MUX_MAX_STREAMS];
 
+        uint16_t rst_notify_ids[NET_MUX_MAX_STREAMS];
+        size_t rst_notify_count = 0;
+
         xSemaphoreTake(s_mux, portMAX_DELAY);
         for (size_t i = 0; i < NET_MUX_MAX_LISTENERS; i++) {
             l_fds[i] = -1;
-            if (s_listeners[i].active && s_listeners[i].fd >= 0) {
+            if (s_listeners[i].active && s_listeners[i].closing) {
+                close_listener_locked(&s_listeners[i]);
+                continue;
+            }
+            if (s_listeners[i].active && s_listeners[i].ready && s_listeners[i].fd >= 0) {
                 l_fds[i] = s_listeners[i].fd;
                 l_ids[i] = s_listeners[i].id;
                 l_wins[i] = s_listeners[i].initial_host_window;
@@ -143,9 +197,19 @@ static void net_mux_task(void *arg)
             s_fds[i] = -1;
             s_want_r[i] = false;
             s_want_w[i] = false;
-            if (s_streams[i].active && s_streams[i].fd >= 0) {
-                stream_slot_t *s = &s_streams[i];
-                /* Finalize fully-closed streams */
+            if (!s_streams[i].active) {
+                continue;
+            }
+            stream_slot_t *s = &s_streams[i];
+            if (s->rst_requested) {
+                if (s->send_rst_evt) {
+                    rst_notify_ids[rst_notify_count++] = s->id;
+                }
+                close_stream_locked(s);
+                continue;
+            }
+            if (s->fd >= 0) {
+                /* Finalize half-closed / fully-closed streams */
                 if (s->flow.host_fin && bridge_flow_ring_used(&s->flow) == 0 && !s->shut_wr_done) {
                     shutdown(s->fd, SHUT_WR);
                     s->shut_wr_done = true;
@@ -156,7 +220,7 @@ static void net_mux_task(void *arg)
                 }
                 s_fds[i] = s->fd;
                 s_ids[i] = s->id;
-                if (bridge_flow_can_read_peer(&s->flow, BRIDGE_MAX_STREAM_CHUNK) > 0) {
+                if (s->ready && bridge_flow_can_read_peer(&s->flow, BRIDGE_MAX_STREAM_CHUNK) > 0) {
                     FD_SET(s->fd, &rfds);
                     s_want_r[i] = true;
                 }
@@ -171,8 +235,12 @@ static void net_mux_task(void *arg)
         }
         xSemaphoreGive(s_mux);
 
+        for (size_t i = 0; i < rst_notify_count; i++) {
+            send_stream_close(rst_notify_ids[i], BRIDGE_CLOSE_RST);
+        }
+
         if (maxfd < 0) {
-            vTaskDelay(pdMS_TO_TICKS(5));
+            vTaskDelay(pdMS_TO_TICKS(2));
             continue;
         }
 
@@ -196,14 +264,19 @@ static void net_mux_task(void *arg)
             set_nonblock_and_nodelay(cfd);
 
             uint16_t sid = 0;
+            bool listener_alive = false;
             xSemaphoreTake(s_mux, portMAX_DELAY);
-            stream_slot_t *s = alloc_stream_locked(cfd, l_wins[i]);
-            if (s != NULL) {
-                sid = s->id;
+            if (s_listeners[i].active && s_listeners[i].id == l_ids[i] && !s_listeners[i].closing) {
+                listener_alive = true;
+                /* Start paused until EVT_TCP_ACCEPT is transmitted on the wire. */
+                stream_slot_t *s = alloc_stream_locked(cfd, l_wins[i], false, NULL);
+                if (s != NULL) {
+                    sid = s->id;
+                }
             }
             xSemaphoreGive(s_mux);
 
-            if (sid == 0) {
+            if (!listener_alive || sid == 0) {
                 close(cfd);
                 continue;
             }
@@ -215,6 +288,13 @@ static void net_mux_task(void *arg)
             bridge_put_u16_le(evt + 8, ntohs(peer.sin_port));
             bridge_put_u32_le(evt + 10, BRIDGE_FLOW_RING_SIZE);
             serial_io_send_frame(BRIDGE_EVT_TCP_ACCEPT, 0, evt, sizeof(evt));
+
+            xSemaphoreTake(s_mux, portMAX_DELAY);
+            stream_slot_t *s_act = find_stream_locked(sid);
+            if (s_act != NULL && !s_act->rst_requested) {
+                s_act->ready = true;
+            }
+            xSemaphoreGive(s_mux);
             has_work = true;
         }
 
@@ -230,7 +310,7 @@ static void net_mux_task(void *arg)
                 uint8_t close_flag = 0;
                 xSemaphoreTake(s_mux, portMAX_DELAY);
                 stream_slot_t *s = find_stream_locked(s_ids[i]);
-                if (s != NULL && s->fd == s_fds[i]) {
+                if (s != NULL && s->fd == s_fds[i] && !s->rst_requested) {
                     const uint8_t *ptr = NULL;
                     uint32_t avail = bridge_flow_ring_peek(&s->flow, &ptr);
                     if (avail > 0) {
@@ -269,7 +349,7 @@ static void net_mux_task(void *arg)
                 uint32_t to_read = 0;
                 xSemaphoreTake(s_mux, portMAX_DELAY);
                 stream_slot_t *s = find_stream_locked(s_ids[i]);
-                if (s != NULL && s->fd == s_fds[i]) {
+                if (s != NULL && s->fd == s_fds[i] && s->ready && !s->rst_requested) {
                     to_read = bridge_flow_can_read_peer(&s->flow, BRIDGE_MAX_STREAM_CHUNK);
                 }
                 xSemaphoreGive(s_mux);
@@ -279,35 +359,47 @@ static void net_mux_task(void *arg)
                 }
                 ssize_t n = recv(s_fds[i], s_rx_scratch + 2, to_read, 0);
                 if (n > 0) {
+                    bool still_open = false;
                     xSemaphoreTake(s_mux, portMAX_DELAY);
                     stream_slot_t *s2 = find_stream_locked(s_ids[i]);
-                    if (s2 != NULL) {
+                    if (s2 != NULL && !s2->rst_requested) {
                         bridge_flow_consume_tx_credit(&s2->flow, (uint32_t) n);
+                        still_open = true;
                     }
                     xSemaphoreGive(s_mux);
 
-                    bridge_put_u16_le(s_rx_scratch, s_ids[i]);
-                    serial_io_send_frame(BRIDGE_MSG_STREAM_DATA, 0, s_rx_scratch, (uint16_t) (2 + n));
+                    if (still_open) {
+                        bridge_put_u16_le(s_rx_scratch, s_ids[i]);
+                        serial_io_send_frame(BRIDGE_MSG_STREAM_DATA, 0, s_rx_scratch, (uint16_t) (2 + n));
+                    }
                     has_work = true;
                 } else if (n == 0) {
+                    bool notify_fin = false;
                     xSemaphoreTake(s_mux, portMAX_DELAY);
                     stream_slot_t *s2 = find_stream_locked(s_ids[i]);
-                    if (s2 != NULL) {
+                    if (s2 != NULL && !s2->rst_requested) {
                         s2->flow.peer_eof = true;
+                        notify_fin = true;
                         if (s2->shut_wr_done) {
                             close_stream_locked(s2);
                         }
                     }
                     xSemaphoreGive(s_mux);
-                    send_stream_close(s_ids[i], BRIDGE_CLOSE_FIN);
+                    if (notify_fin) {
+                        send_stream_close(s_ids[i], BRIDGE_CLOSE_FIN);
+                    }
                 } else if (errno != EAGAIN && errno != EWOULDBLOCK) {
+                    bool notify_rst = false;
                     xSemaphoreTake(s_mux, portMAX_DELAY);
                     stream_slot_t *s2 = find_stream_locked(s_ids[i]);
                     if (s2 != NULL) {
+                        notify_rst = !s2->rst_requested || s2->send_rst_evt;
                         close_stream_locked(s2);
                     }
                     xSemaphoreGive(s_mux);
-                    send_stream_close(s_ids[i], BRIDGE_CLOSE_RST);
+                    if (notify_rst) {
+                        send_stream_close(s_ids[i], BRIDGE_CLOSE_RST);
+                    }
                 }
             }
         }
@@ -365,7 +457,7 @@ int net_mux_listen(const uint8_t bind_ip[4], uint16_t port, uint8_t backlog,
         *out_port = port;
     }
 
-    uint32_t win = (initial_host_window > 0) ? initial_host_window : 32768u;
+    uint32_t win = (initial_host_window > 0) ? initial_host_window : 16384u;
     xSemaphoreTake(s_mux, portMAX_DELAY);
     int slot = -1;
     for (size_t i = 0; i < NET_MUX_MAX_LISTENERS; i++) {
@@ -380,6 +472,8 @@ int net_mux_listen(const uint8_t bind_ip[4], uint16_t port, uint8_t backlog,
         return BRIDGE_ERR_BUSY;
     }
     s_listeners[slot].active = true;
+    s_listeners[slot].ready = false;
+    s_listeners[slot].closing = false;
     s_listeners[slot].id = alloc_id_locked();
     s_listeners[slot].fd = fd;
     s_listeners[slot].initial_host_window = win;
@@ -388,22 +482,51 @@ int net_mux_listen(const uint8_t bind_ip[4], uint16_t port, uint8_t backlog,
     return 0;
 }
 
-int net_mux_unlisten(uint16_t listener_id)
+void net_mux_listener_activate(uint16_t listener_id)
 {
     xSemaphoreTake(s_mux, portMAX_DELAY);
     for (size_t i = 0; i < NET_MUX_MAX_LISTENERS; i++) {
-        if (s_listeners[i].active && s_listeners[i].id == listener_id) {
-            if (s_listeners[i].fd >= 0) {
-                close(s_listeners[i].fd);
-            }
-            s_listeners[i].fd = -1;
-            s_listeners[i].active = false;
-            xSemaphoreGive(s_mux);
-            return 0;
+        if (s_listeners[i].active && s_listeners[i].id == listener_id && !s_listeners[i].closing) {
+            s_listeners[i].ready = true;
+            break;
         }
     }
     xSemaphoreGive(s_mux);
-    return BRIDGE_ERR_NOT_FOUND;
+}
+
+int net_mux_unlisten(uint16_t listener_id)
+{
+    bool found = false;
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    for (size_t i = 0; i < NET_MUX_MAX_LISTENERS; i++) {
+        if (s_listeners[i].active && s_listeners[i].id == listener_id) {
+            s_listeners[i].closing = true;
+            found = true;
+            break;
+        }
+    }
+    xSemaphoreGive(s_mux);
+    if (!found) {
+        return BRIDGE_ERR_NOT_FOUND;
+    }
+
+    /* Wait briefly for net_mux_task to close the listening socket synchronously. */
+    for (int tries = 0; tries < 50; tries++) {
+        bool still_active = false;
+        xSemaphoreTake(s_mux, portMAX_DELAY);
+        for (size_t i = 0; i < NET_MUX_MAX_LISTENERS; i++) {
+            if (s_listeners[i].active && s_listeners[i].id == listener_id) {
+                still_active = true;
+                break;
+            }
+        }
+        xSemaphoreGive(s_mux);
+        if (!still_active) {
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(2));
+    }
+    return 0;
 }
 
 int net_mux_connect(const uint8_t dst_ip[4], uint16_t dst_port, uint16_t timeout_ms,
@@ -444,13 +567,15 @@ int net_mux_connect(const uint8_t dst_ip[4], uint16_t dst_port, uint16_t timeout
         }
     }
 
-    uint32_t win = (initial_host_window > 0) ? initial_host_window : 32768u;
+    uint32_t win = (initial_host_window > 0) ? initial_host_window : 16384u;
+    int err = BRIDGE_ERR_BUSY;
     xSemaphoreTake(s_mux, portMAX_DELAY);
-    stream_slot_t *s = alloc_stream_locked(fd, win);
+    /* Start paused until RESP_OK is emitted on the wire so server-first data cannot precede it. */
+    stream_slot_t *s = alloc_stream_locked(fd, win, false, &err);
     if (s == NULL) {
         xSemaphoreGive(s_mux);
         close(fd);
-        return BRIDGE_ERR_BUSY;
+        return err;
     }
     *out_stream_id = s->id;
     *out_esp_rx_window = BRIDGE_FLOW_RING_SIZE;
@@ -458,29 +583,35 @@ int net_mux_connect(const uint8_t dst_ip[4], uint16_t dst_port, uint16_t timeout
     return 0;
 }
 
-void net_mux_on_stream_data(uint16_t stream_id, const uint8_t *data, uint16_t len)
+void net_mux_stream_activate(uint16_t stream_id)
 {
-    uint8_t rst = 0;
     xSemaphoreTake(s_mux, portMAX_DELAY);
     stream_slot_t *s = find_stream_locked(stream_id);
-    if (s != NULL && !s->flow.host_fin) {
+    if (s != NULL && !s->rst_requested) {
+        s->ready = true;
+    }
+    xSemaphoreGive(s_mux);
+}
+
+void net_mux_on_stream_data(uint16_t stream_id, const uint8_t *data, uint16_t len)
+{
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    stream_slot_t *s = find_stream_locked(stream_id);
+    if (s != NULL && !s->rst_requested && !s->flow.host_fin) {
         if (!bridge_flow_ring_push(&s->flow, data, len)) {
-            /* Host violated advertised rx_window -> reset stream rather than corrupting. */
-            close_stream_locked(s);
-            rst = BRIDGE_CLOSE_RST;
+            /* Host violated advertised rx_window -> request reset from net_mux_task. */
+            s->rst_requested = true;
+            s->send_rst_evt = true;
         }
     }
     xSemaphoreGive(s_mux);
-    if (rst != 0) {
-        send_stream_close(stream_id, rst);
-    }
 }
 
 void net_mux_on_stream_window(uint16_t stream_id, uint32_t delta)
 {
     xSemaphoreTake(s_mux, portMAX_DELAY);
     stream_slot_t *s = find_stream_locked(stream_id);
-    if (s != NULL) {
+    if (s != NULL && !s->rst_requested) {
         bridge_flow_add_tx_credit(&s->flow, delta);
     }
     xSemaphoreGive(s_mux);
@@ -490,18 +621,12 @@ void net_mux_on_stream_close(uint16_t stream_id, uint8_t flags)
 {
     xSemaphoreTake(s_mux, portMAX_DELAY);
     stream_slot_t *s = find_stream_locked(stream_id);
-    if (s != NULL) {
+    if (s != NULL && !s->rst_requested) {
         if (flags & BRIDGE_CLOSE_RST) {
-            close_stream_locked(s);
+            s->rst_requested = true;
+            s->send_rst_evt = false;
         } else {
             s->flow.host_fin = true;
-            if (bridge_flow_ring_used(&s->flow) == 0 && !s->shut_wr_done) {
-                shutdown(s->fd, SHUT_WR);
-                s->shut_wr_done = true;
-                if (s->flow.peer_eof) {
-                    close_stream_locked(s);
-                }
-            }
         }
     }
     xSemaphoreGive(s_mux);
@@ -558,15 +683,39 @@ void net_mux_close_all(void)
     xSemaphoreTake(s_mux, portMAX_DELAY);
     for (size_t i = 0; i < NET_MUX_MAX_LISTENERS; i++) {
         if (s_listeners[i].active) {
-            if (s_listeners[i].fd >= 0) {
-                close(s_listeners[i].fd);
-            }
-            s_listeners[i].fd = -1;
-            s_listeners[i].active = false;
+            s_listeners[i].closing = true;
         }
     }
     for (size_t i = 0; i < NET_MUX_MAX_STREAMS; i++) {
-        close_stream_locked(&s_streams[i]);
+        if (s_streams[i].active) {
+            s_streams[i].rst_requested = true;
+            s_streams[i].send_rst_evt = false;
+        }
     }
     xSemaphoreGive(s_mux);
+
+    /* Wait for net_mux_task to close all sockets and free all stream rings. */
+    for (int tries = 0; tries < 50; tries++) {
+        bool any_active = false;
+        xSemaphoreTake(s_mux, portMAX_DELAY);
+        for (size_t i = 0; i < NET_MUX_MAX_LISTENERS; i++) {
+            if (s_listeners[i].active) {
+                any_active = true;
+                break;
+            }
+        }
+        if (!any_active) {
+            for (size_t i = 0; i < NET_MUX_MAX_STREAMS; i++) {
+                if (s_streams[i].active) {
+                    any_active = true;
+                    break;
+                }
+            }
+        }
+        xSemaphoreGive(s_mux);
+        if (!any_active) {
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(2));
+    }
 }

@@ -17,4 +17,6 @@ idf_component_register(
         nvs_flash
         driver
         lwip
+    PRIV_REQUIRES
+        esp_vfs_console
 )

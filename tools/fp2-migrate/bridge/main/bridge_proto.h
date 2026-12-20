@@ -149,7 +149,11 @@ size_t bridge_encode_frame(uint8_t *out, size_t out_cap, uint8_t msg_type, uint1
 void bridge_parser_init(bridge_parser_t *p);
 
 /* Feed bytes into parser; invokes cb for each valid frame found.
- * Safely skips stray log bytes and recovers from bad CRCs or invalid headers. */
+ * Safely skips stray log bytes and recovers from bad CRCs or invalid headers.
+ * Note: on CRC failure the parser advances 1 byte and scans forward for the next
+ * magic+header+CRC match. If a corrupted outer frame's payload itself contained a
+ * valid-looking frame (magic, version, length, and matching CRC32), resync would
+ * deliver those inner bytes as a frame (unlikely by accident given the 32-bit CRC). */
 typedef void (*bridge_frame_cb_t)(const bridge_frame_t *frame, void *ctx);
 void bridge_parser_feed(bridge_parser_t *p, const uint8_t *data, size_t len,
                         bridge_frame_cb_t cb, void *ctx);

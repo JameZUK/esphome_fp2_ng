@@ -2,3 +2,6 @@
 # CDC port (pass via: idf.py -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.usb_cdc").
 CONFIG_ESP_CONSOLE_USB_CDC=y
 CONFIG_BRIDGE_TRANSPORT_USB_CDC=y
+# Disable CR/LF translation in the CDC-ACM console VFS so binary frames pass verbatim.
+CONFIG_LIBC_STDOUT_LINE_ENDING_LF=y
+CONFIG_LIBC_STDIN_LINE_ENDING_LF=y
