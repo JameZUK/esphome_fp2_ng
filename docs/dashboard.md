@@ -41,7 +41,7 @@ editor. The YAML options are:
 | `show_grid` | `true` | Grid lines |
 | `show_zone_labels` | `true` | Zone name tags on the map |
 | `show_zone_list` | `true` | Zone list under the map |
-| `display_mode` | `full` | How the map starts: `full`, the whole 7 m × 7 m grid; `zoomed`, cropped to the cells that aren't excluded. The zoom button in the header changes it, and each browser remembers that per sensor |
+| `display_mode` | `full` | How the map starts: `full`, the whole grid (7 m × 7 m, or 8 m × 10 m on a wall mount, see Map below); `zoomed`, cropped to the cells that aren't excluded. The zoom button in the header changes it, and each browser remembers that per sensor |
 | `heatmap_range` | `24h` | The heat map's first range: `1h`, `24h`, `7d`, `30d`, `90d`, `1y` or `all` |
 | `service_prefix` | found automatically | ESPHome node name for the map actions, e.g. `fp2_bedroom` |
 | `entities` | found automatically | Entity IDs by role, e.g. `{targets: sensor.x_targets}` |
@@ -121,8 +121,11 @@ zones can have any names. The map actions are named after the node name,
     [radar firmware update entity](radar-ota.md#update-entity) has a newer
     build; during an update it shows the progress. Tapping it opens Home
     Assistant's update dialog.
-- **Map:** 14 × 14 cells of 0.5 m, with the sensor at the top, its field of
-  view and 1 m distance rings. Tap a legend item to hide or show a layer.
+- **Map:** 14 × 14 cells of 0.5 m (7 m × 7 m), with the sensor at the top,
+  its field of view and 1 m distance rings. On a wall mount the card shows
+  the radar's whole field instead, 16 × 20 cells (8 m wide, 10 m deep), when
+  the sensor reports the full grids (`*_full` in `get_map_config`); the heat
+  map still covers the first 7 m. Tap a legend item to hide or show a layer.
   - **Zones** are outlined, fill when occupied and show their people count.
     Tap a zone to open its presence entity's details in Home Assistant, as
     its row in the zone list does.
@@ -447,11 +450,13 @@ condition on the `operating_mode` select.
 
 ## Map API reference
 
-**Grid format.** Every grid is 56 hex characters: 14 big-endian 16-bit words
+**Grid format.** A grid is 56 hex characters: 14 big-endian 16-bit words
 for rows 0–13 (0–7 m), row 0 first. Bit 15 of each word is radar column 0,
 and user column `c` is radar column `c + grid_col_offset`. With offset 0, a
 row with user columns 2–5 set is `3c00`. The card keeps bits outside the
-user's 14 columns as they were.
+user's 14 columns as they were. A full grid (`*_full`, `grid_full`) is 80
+hex characters: all 20 rows (0–10 m), every radar column, no offset. The card
+sends full grids when it shows the whole field (a wall mount).
 
 ### `get_map_config` response
 
@@ -537,7 +542,8 @@ The response is `{"success": true, "map": {...}}`, with `map` as in
 
 - **All or nothing:** the whole request is checked before anything changes.
   It is refused while a radar firmware update runs.
-- **Far rows kept:** rows 14–19 (7–10 m) of the current grid survive.
+- **Far rows kept:** with a 56-character grid, rows 14–19 (7–10 m) of the
+  current grid survive. An 80-character grid replaces all 20 rows.
 - **Applied and saved at once:** grids go to the radar (0x0107, 0x0109,
   0x0110; 0x0114 and 0x0151 for zones), or at the next init if it isn't
   initialised yet. They are saved in ESPHome preferences and replace the

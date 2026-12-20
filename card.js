@@ -302,9 +302,9 @@ const slugify = (v) =>
 
 // ---------- grid helpers ----------
 
-const emptyCells = () => Array.from({ length: GRID }, () => Array(GRID).fill(false));
+const emptyCells = (cols = GRID, rows = GRID) => Array.from({ length: rows }, () => Array(cols).fill(false));
 const cloneCells = (c) => c.map((r) => r.slice());
-const sameCells = (a, b) => a.every((r, y) => r.every((v, x) => v === b[y][x]));
+const sameCells = (a, b) => a.length === b.length && a.every((r, y) => r.length === b[y].length && r.every((v, x) => v === b[y][x]));
 const countCells = (c) => c.reduce((n, r) => n + r.filter(Boolean).length, 0);
 // Copies b into a in place: the editor keeps references to its grids.
 const copyCellsInto = (a, b) => a.forEach((r, y) => r.forEach((_, x) => (r[x] = b[y][x])));
@@ -318,40 +318,43 @@ const rectCells = (base, [x0, y0], [x1, y1], value) => {
 // base moved by (dx, dy) cells, held back so nothing painted leaves the grid
 // (the Move tool).
 const shiftCells = (base, dx, dy) => {
-  let minX = GRID, maxX = -1, minY = GRID, maxY = -1;
+  const rows = base.length, cols = base[0]?.length || GRID;
+  let minX = cols, maxX = -1, minY = rows, maxY = -1;
   base.forEach((r, y) => r.forEach((v, x) => {
     if (v) { minX = Math.min(minX, x); maxX = Math.max(maxX, x); minY = Math.min(minY, y); maxY = Math.max(maxY, y); }
   }));
   if (maxX < 0) return cloneCells(base);
-  dx = Math.max(-minX, Math.min(GRID - 1 - maxX, dx));
-  dy = Math.max(-minY, Math.min(GRID - 1 - maxY, dy));
-  const out = emptyCells();
+  dx = Math.max(-minX, Math.min(cols - 1 - maxX, dx));
+  dy = Math.max(-minY, Math.min(rows - 1 - maxY, dy));
+  const out = emptyCells(cols, rows);
   base.forEach((r, y) => r.forEach((v, x) => { if (v) out[y + dy][x + dx] = true; }));
   return out;
 };
 // " · 2 people" for a zone's live occupancy, or "".
 const liveText = (z) => (z.people ? ` · ${z.people} ${z.people === 1 ? "person" : "people"}` : z.occupied ? " · occupied" : "");
 
-// 56-hex card format (radar row words 0-13, bit 15 = radar column 0) <-> user cells.
-function hexToCells(hex, off) {
-  const cells = emptyCells();
-  if (typeof hex !== "string" || hex.length < GRID * 4) return cells;
-  for (let y = 0; y < GRID; y++) {
+// 56-hex (14x14) or 80-hex (20x16) radar row words (bit 15 = radar column 0) <-> user cells.
+function hexToCells(hex, off, cols = GRID, rows = GRID) {
+  const cells = emptyCells(cols, rows);
+  if (typeof hex !== "string" || hex.length < 4) return cells;
+  const maxY = Math.min(rows, Math.floor(hex.length / 4));
+  for (let y = 0; y < maxY; y++) {
     const word = parseInt(hex.substr(y * 4, 4), 16) || 0;
-    for (let x = 0; x < GRID; x++) cells[y][x] = ((word >> (15 - (x + off))) & 1) === 1;
+    for (let x = 0; x < cols; x++) cells[y][x] = ((word >> (15 - (x + off))) & 1) === 1;
   }
   return cells;
 }
 
 // Keeps the radar columns outside the user window as they were in `orig`.
 function cellsToHex(cells, off, orig) {
+  const rows = cells.length, cols = cells[0]?.length || GRID;
   let windowMask = 0;
-  for (let x = 0; x < GRID; x++) windowMask |= 1 << (15 - (x + off));
+  for (let x = 0; x < cols; x++) windowMask |= 1 << (15 - (x + off));
   let out = "";
-  for (let y = 0; y < GRID; y++) {
-    const prev = typeof orig === "string" && orig.length >= GRID * 4 ? parseInt(orig.substr(y * 4, 4), 16) || 0 : 0;
+  for (let y = 0; y < rows; y++) {
+    const prev = typeof orig === "string" && orig.length >= (y + 1) * 4 ? parseInt(orig.substr(y * 4, 4), 16) || 0 : 0;
     let word = prev & ~windowMask & 0xffff;
-    for (let x = 0; x < GRID; x++) if (cells[y][x]) word |= 1 << (15 - (x + off));
+    for (let x = 0; x < cols; x++) if (cells[y][x]) word |= 1 << (15 - (x + off));
     out += word.toString(16).padStart(4, "0");
   }
   return out;
@@ -389,15 +392,17 @@ function zoneYaml(label, cells, sensitivity, type) {
 // Path of unit squares for every set cell, the outline between set and unset
 // cells, and an X in every set cell.
 function cellsPath(cells) {
+  const rows = cells.length, cols = cells[0]?.length || GRID;
   let d = "";
-  for (let y = 0; y < GRID; y++) for (let x = 0; x < GRID; x++) if (cells[y][x]) d += `M${x} ${y}h1v1h-1z`;
+  for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) if (cells[y][x]) d += `M${x} ${y}h1v1h-1z`;
   return d;
 }
 function outlinePath(cells) {
-  const on = (x, y) => x >= 0 && y >= 0 && x < GRID && y < GRID && cells[y][x];
+  const rows = cells.length, cols = cells[0]?.length || GRID;
+  const on = (x, y) => x >= 0 && y >= 0 && x < cols && y < rows && cells[y][x];
   let d = "";
-  for (let y = 0; y < GRID; y++)
-    for (let x = 0; x < GRID; x++) {
+  for (let y = 0; y < rows; y++)
+    for (let x = 0; x < cols; x++) {
       if (!cells[y][x]) continue;
       if (!on(x, y - 1)) d += `M${x} ${y}h1`;
       if (!on(x, y + 1)) d += `M${x} ${y + 1}h1`;
@@ -410,10 +415,11 @@ function outlinePath(cells) {
 // them: the sides of open cells that meet an excluded one. The grid's own
 // edge is not a wall.
 function wallsPath(edge) {
-  const ex = (x, y) => x >= 0 && y >= 0 && x < GRID && y < GRID && edge[y][x];
+  const rows = edge.length, cols = edge[0]?.length || GRID;
+  const ex = (x, y) => x >= 0 && y >= 0 && x < cols && y < rows && edge[y][x];
   let d = "";
-  for (let y = 0; y < GRID; y++)
-    for (let x = 0; x < GRID; x++) {
+  for (let y = 0; y < rows; y++)
+    for (let x = 0; x < cols; x++) {
       if (edge[y][x]) continue;
       if (ex(x, y - 1)) d += `M${x} ${y}h1`;
       if (ex(x, y + 1)) d += `M${x} ${y + 1}h1`;
@@ -423,9 +429,10 @@ function wallsPath(edge) {
   return d;
 }
 function crossPath(cells) {
+  const rows = cells.length, cols = cells[0]?.length || GRID;
   let d = "";
-  for (let y = 0; y < GRID; y++)
-    for (let x = 0; x < GRID; x++) if (cells[y][x]) d += `M${x + 0.25} ${y + 0.25}l0.5 0.5M${x + 0.75} ${y + 0.25}l-0.5 0.5`;
+  for (let y = 0; y < rows; y++)
+    for (let x = 0; x < cols; x++) if (cells[y][x]) d += `M${x + 0.25} ${y + 0.25}l0.5 0.5M${x + 0.75} ${y + 0.25}l-0.5 0.5`;
   return d;
 }
 
@@ -815,7 +822,7 @@ class AqaraFP2Card extends HTMLElement {
     const r = this._resolve();
     const key = LAYERS[kind].key;
     this._stopCalibTimers();
-    this._calib = { kind, key, prevHex: this._mapConfig?.[key] ?? null, startedAt: Date.now(), status: null, polledAt: 0, finished: false, result: null, legacy: false };
+    this._calib = { kind, key, prevHex: this._layerHex(this._mapConfig, key) ?? null, startedAt: Date.now(), status: null, polledAt: 0, finished: false, result: null, legacy: false };
     if (press) {
       const id = r.roles[kind === "edge" ? "calibrate_edge" : "calibrate_interference"];
       if (id) this._hass.callService("button", "press", { entity_id: id });
@@ -858,7 +865,7 @@ class AqaraFP2Card extends HTMLElement {
       // A result from this run: done after it started (not an earlier run's).
       const thisRun = st && (st.state === "done" || st.state === "no_result") && (st.age_ms ?? Infinity) < elapsed + 1000;
       if (thisRun) return this._finishCalibration(res, st);
-      if (c.legacy && (res[c.key] ?? null) !== c.prevHex) return this._finishCalibration(res, { state: "done" });
+      if (c.legacy && (this._layerHex(res, c.key) ?? null) !== c.prevHex) return this._finishCalibration(res, { state: "done" });
       if (c.legacy && elapsed > (c.kind === "edge" ? 60000 : 30000)) return this._finishCalibration(res, { state: "done", unchanged: true });
     }
     if (elapsed > 150000) return this._finishCalibration(res, { state: "no_result", reason: "no answer from the sensor" });
@@ -871,9 +878,9 @@ class AqaraFP2Card extends HTMLElement {
     this._stopCalibTimers();
     c.finished = true;
     c.status = st;
-    const off = this._off;
     if (st.state === "done" && res) {
-      const fresh = hexToCells(res[c.key], off), prev = hexToCells(c.prevHex, off);
+      const freshHex = this._layerHex(res, c.key);
+      const fresh = this._toCells(freshHex), prev = this._toCells(c.prevHex);
       const added = fresh.map((row, y) => row.map((v, x) => v && !prev[y][x]));
       c.result = { cells: st.cells ?? countCells(fresh), total: st.cells_total, added: countCells(added) ? added : null, addedCount: countCells(added), unchanged: !!st.unchanged };
       const e = this._edit;
@@ -882,8 +889,10 @@ class AqaraFP2Card extends HTMLElement {
         // point, so Save doesn't see it as a change made elsewhere. Edits
         // made to that layer meanwhile are kept.
         const untouched = sameCells(e.layers[c.kind], e.orig.layers[c.kind]);
-        e.baseMap = { ...e.baseMap, [c.key]: res[c.key] };
-        this._mapConfig = { ...this._mapConfig, [c.key]: res[c.key] };
+        const patch = { [c.key]: res[c.key] };
+        if (typeof res[`${c.key}_full`] === "string") patch[`${c.key}_full`] = res[`${c.key}_full`];
+        e.baseMap = { ...e.baseMap, ...patch };
+        this._mapConfig = { ...this._mapConfig, ...patch };
         e.orig.layers[c.kind] = cloneCells(fresh);
         if (untouched) e.layers[c.kind] = cloneCells(fresh);
         e.rev++;
@@ -903,7 +912,7 @@ class AqaraFP2Card extends HTMLElement {
     const e = this._edit;
     if (e) {
       this._record();
-      e.layers[c.kind] = hexToCells(c.prevHex, this._off);
+      e.layers[c.kind] = this._toCells(c.prevHex);
       e.rev++;
       this._calib = null;
       this._renderStatic(true);
@@ -989,10 +998,45 @@ class AqaraFP2Card extends HTMLElement {
 
   // ---------- model ----------
 
+  get _mount() {
+    if (this._edit?.mount) return this._edit.mount;
+    return mountName(this._mapConfig?.mounting_position);
+  }
+
+  get _fullGrid() {
+    const m = this._mapConfig;
+    return !!(m && this._mount === "wall" && typeof m.edge_grid_full === "string" && m.edge_grid_full.length >= 80);
+  }
+
+  get _gridCols() {
+    return this._fullGrid ? 16 : GRID;
+  }
+
+  get _gridRows() {
+    return this._fullGrid ? 20 : GRID;
+  }
+
   get _off() {
+    if (this._fullGrid) return 0;
     if (this._edit?.mount) return MOUNT_OFFSETS[this._edit.mount];
     const o = this._mapConfig?.grid_col_offset;
     return typeof o === "number" ? o : 1;
+  }
+
+  _layerHex(map, key) {
+    return this._fullGrid ? (map?.[`${key}_full`] ?? map?.[key]) : map?.[key];
+  }
+
+  _zoneHex(z) {
+    return this._fullGrid ? (z?.grid_full ?? z?.grid) : z?.grid;
+  }
+
+  _toCells(hex) {
+    return hexToCells(hex, this._off, this._gridCols, this._gridRows);
+  }
+
+  _emptyCells() {
+    return emptyCells(this._gridCols, this._gridRows);
   }
 
   _objects() {
@@ -1009,10 +1053,10 @@ class AqaraFP2Card extends HTMLElement {
   // each way, or all of the object's own width or depth where it is thinner
   // than half a cell (a door, a window).
   _objCells(o) {
-    const b = this._objBox(o), cells = emptyCells();
+    const b = this._objBox(o), cols = this._gridCols, rows = this._gridRows, cells = emptyCells(cols, rows);
     const need = (size) => Math.min(0.5, size) - 1e-6;
-    for (let y = 0; y < GRID; y++)
-      for (let x = 0; x < GRID; x++) {
+    for (let y = 0; y < rows; y++)
+      for (let x = 0; x < cols; x++) {
         const ox = Math.min(x + 1, b.x + b.w) - Math.max(x, b.x), oy = Math.min(y + 1, b.y + b.h) - Math.max(y, b.y);
         if (ox > 0 && oy > 0 && ox >= need(b.w) && oy >= need(b.h)) cells[y][x] = true;
       }
@@ -1021,7 +1065,7 @@ class AqaraFP2Card extends HTMLElement {
 
   _layerCells(layer) {
     if (this._edit) return this._edit.layers[layer];
-    return hexToCells(this._mapConfig?.[LAYERS[layer].key], this._off);
+    return this._toCells(this._layerHex(this._mapConfig, LAYERS[layer].key));
   }
 
   // withDrafts: also the editor's new zones, after the sensor's (the map and
@@ -1033,7 +1077,7 @@ class AqaraFP2Card extends HTMLElement {
     return src.map((z, i) => {
       const ents = r.zones[i] || {};
       const ez = this._edit?.zones[i];
-      const zcells = ez ? ez.cells : hexToCells(z.grid, this._off);
+      const zcells = ez ? ez.cells : this._toCells(this._zoneHex(z));
       // An unused spare zone: hidden everywhere until Add zone takes it.
       const unused = !!z.slot && (ez ? !this._slotInUse(ez) : !countCells(zcells) && !z.label_overridden);
       const presence = this._state(ents.presence);
@@ -1291,19 +1335,20 @@ class AqaraFP2Card extends HTMLElement {
   }
 
   _viewBox() {
-    let minX = 0, maxX = GRID - 1, minY = 0, maxY = GRID - 1;
+    const cols = this._gridCols, rows = this._gridRows;
+    let minX = 0, maxX = cols - 1, minY = 0, maxY = rows - 1;
     if (this._zoomed() && !this._edit) {
       const edge = this._layerCells("edge");
       let found = false;
-      minX = GRID; maxX = -1; minY = GRID; maxY = -1;
-      for (let y = 0; y < GRID; y++)
-        for (let x = 0; x < GRID; x++)
+      minX = cols; maxX = -1; minY = rows; maxY = -1;
+      for (let y = 0; y < rows; y++)
+        for (let x = 0; x < cols; x++)
           if (!edge[y][x]) {
             found = true;
             minX = Math.min(minX, x); maxX = Math.max(maxX, x);
             minY = Math.min(minY, y); maxY = Math.max(maxY, y);
           }
-      if (!found) { minX = 0; maxX = GRID - 1; minY = 0; maxY = GRID - 1; }
+      if (!found) { minX = 0; maxX = cols - 1; minY = 0; maxY = rows - 1; }
     }
     const padL = 0.75, padT = 0.95, padR = 0.25, padB = 0.25;
     const top = Math.min(minY, 0);
@@ -1411,13 +1456,14 @@ class AqaraFP2Card extends HTMLElement {
     const dim = (layer) => (editing && active !== "sensor" && active !== layer ? " dimmed" : "");
     const parts = [];
 
+    const cols = this._gridCols, rows = this._gridRows;
     parts.push(
       sv("defs", {},
-        sv("clipPath", { id: "grid-clip" }, sv("rect", { x: 0, y: 0, width: GRID, height: GRID })),
+        sv("clipPath", { id: "grid-clip" }, sv("rect", { x: 0, y: 0, width: cols, height: rows })),
         sv("pattern", { id: "hatch", width: 0.25, height: 0.25, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" },
           sv("rect", { width: 0.25, height: 0.25, class: "hatch-bg" }),
           sv("line", { x1: 0, y1: 0, x2: 0, y2: 0.25, class: "hatch-line" }))),
-      sv("rect", { class: "floor", x: 0, y: 0, width: GRID, height: GRID, rx: 0.15 }),
+      sv("rect", { class: "floor", x: 0, y: 0, width: cols, height: rows, rx: 0.15 }),
     );
 
     // field of view and 1 m distance rings (the radar looks down the grid)
@@ -1429,11 +1475,12 @@ class AqaraFP2Card extends HTMLElement {
 
     if (this._config.show_grid !== false) {
       let d = "";
-      for (let i = 1; i < GRID; i++) d += `M${i} 0V${GRID}M0 ${i}H${GRID}`;
+      for (let i = 1; i < cols; i++) d += `M${i} 0V${rows}`;
+      for (let i = 1; i < rows; i++) d += `M0 ${i}H${cols}`;
       parts.push(sv("path", { class: "gridline", d }));
     }
     // Distances along the left edge of what is shown (the room, when zoomed).
-    for (let m = 1; m <= GRID / 2; m++) parts.push(sv("text", { class: "tick", x: vb.x + 0.63, y: m * 2 + 0.14, "text-anchor": "end", text: `${m}m` }));
+    for (let m = 1; m <= rows / 2; m++) parts.push(sv("text", { class: "tick", x: vb.x + 0.63, y: m * 2 + 0.14, "text-anchor": "end", text: `${m}m` }));
     // In heat view the heat cells go under the room overlays, which are
     // drawn as outlines so the colours stay readable.
     if (heat) parts.push(this._heatLayer());
@@ -1453,7 +1500,7 @@ class AqaraFP2Card extends HTMLElement {
       let c = this._layerCells("exit");
       // With no entrances drawn, show the ones the radar learned by itself.
       const learned = !editing && !countCells(c) && this._mapConfig?.learned_exit_grid;
-      if (learned) c = hexToCells(this._mapConfig.learned_exit_grid, this._off);
+      if (learned) c = this._toCells(this._layerHex(this._mapConfig, "learned_exit_grid"));
       const extra = learned ? " learned" : dim("exit");
       if (!heat) parts.push(sv("path", { class: `exit${extra}`, d: cellsPath(c) }));
       parts.push(sv("path", { class: `exit-line${extra}`, d: outlinePath(c) }));
@@ -1517,7 +1564,7 @@ class AqaraFP2Card extends HTMLElement {
       sv("text", { y: 0.14, "text-anchor": "middle", text: "FP2" })));
     const cr = this._calib?.result;
     if (cr?.added && !heat) parts.push(sv("path", { class: "calib-new", d: cellsPath(cr.added) }));
-    if (editing) parts.push(sv("rect", { class: "hit", x: 0, y: 0, width: GRID, height: GRID }));
+    if (editing) parts.push(sv("rect", { class: "hit", x: 0, y: 0, width: cols, height: rows }));
     if (editing && active !== "objects" && active !== "sensor" && this._edit.cursor) {
       const [cx, cy] = this._edit.cursor;
       if (this._edit.kbdStart) {
@@ -1561,9 +1608,10 @@ class AqaraFP2Card extends HTMLElement {
 
   // Zone name tag, as HTML over the map so it stays readable at any size.
   _zoneLabel(z, dimmed) {
-    let n = 0, sx = 0, sy = 0, top = GRID;
-    for (let y = 0; y < GRID; y++)
-      for (let x = 0; x < GRID; x++)
+    const rows = z.cells.length, cols = z.cells[0]?.length || GRID;
+    let n = 0, sx = 0, sy = 0, top = rows;
+    for (let y = 0; y < rows; y++)
+      for (let x = 0; x < cols; x++)
         if (z.cells[y][x]) {
           n++; sx += x + 0.5; sy += y + 0.5;
           top = Math.min(top, y);
@@ -1708,7 +1756,7 @@ class AqaraFP2Card extends HTMLElement {
     this._els.edit.hidden = !this._mapConfig;
     this._els.ghost.hidden = !this._state(r.roles.delete_false_targets) || !!this._edit || this._view === "heat";
     // Zoom: once there is a boundary (Excluded cells) to zoom to.
-    const hasRoom = !!this._mapConfig && countCells(hexToCells(this._mapConfig.edge_grid, this._off)) > 0;
+    const hasRoom = !!this._mapConfig && countCells(this._toCells(this._layerHex(this._mapConfig, "edge_grid"))) > 0;
     this._els.zoom.hidden = !hasRoom || !!this._edit;
     this._els.zoom.classList.toggle("on", hasRoom && this._zoomed());
     this._els.zoom.setAttribute("aria-pressed", String(hasRoom && this._zoomed()));
@@ -1762,7 +1810,7 @@ class AqaraFP2Card extends HTMLElement {
     } else if (report && !live && !this._config.auto_tracking) banner.push(h("div", {}, "Live tracking is off. Tap ", icon("mdi:crosshairs-gps"), " to see people on the map."));
     // A sensor with nothing set up yet: offer the guided setup.
     if (!this._edit && !this._view.startsWith("heat") && this._mapConfig && this._hasService("set_map_config") && !this._guideHidden(this._resolve().deviceId) &&
-      !countCells(hexToCells(this._mapConfig.edge_grid, this._off)) && !(this._mapConfig.objects || []).length && !zones.some((z) => !z.unused && countCells(z.cells)))
+      !countCells(this._toCells(this._layerHex(this._mapConfig, "edge_grid"))) && !(this._mapConfig.objects || []).length && !zones.some((z) => !z.unused && countCells(z.cells)))
       banner.push(h("div", { class: "guide-offer" }, "New sensor? ",
         h("button", { class: "btn small", dataset: { act: "start-guide" } }, icon("mdi:map-marker-path"), "Set it up"),
         h("button", { class: "btn subtle small", dataset: { act: "dismiss-guide" }, title: "Don't offer it again for this sensor. Guided setup stays in the editor." }, "Hide")));
@@ -2034,12 +2082,12 @@ class AqaraFP2Card extends HTMLElement {
     const ramp = HEAT_RAMP[this._dark() ? "dark" : "light"];
     // Log scale: a desk used all day and a doorway crossed in seconds both show.
     const bin = (v) => (max <= min ? ramp.length - 1 : Math.min(ramp.length - 1, Math.floor((Math.log(v / min) / Math.log(max / min)) * ramp.length)));
-    const off = this._off;
+    const off = this._off, cols = this._gridCols, rows = this._gridRows;
     for (let i = 0; i < HEAT_CELLS; i++) {
       const v = values[i];
       if (!(v > 0)) continue;
       const x = (i % HEAT_COLS) / 2 - off, y = Math.floor(i / HEAT_COLS) / 2;
-      if (x + 0.5 <= 0 || x >= GRID) continue;
+      if (x + 0.5 <= 0 || x >= cols || y >= rows) continue;
       g.append(sv("rect", { x: (x + 0.02).toFixed(2), y: (y + 0.02).toFixed(2), width: 0.46, height: 0.46, rx: 0.06, fill: ramp[bin(v)] }));
     }
     return g;
@@ -2059,8 +2107,8 @@ class AqaraFP2Card extends HTMLElement {
   _zoneOfHeatCell(cell, zones) {
     const ux = Math.floor((cell % HEAT_COLS) / 2) - this._off;
     const uy = Math.floor(Math.floor(cell / HEAT_COLS) / 2);
-    if (ux < 0 || ux >= GRID || uy >= GRID) return -1;
-    return zones.findIndex((z) => z.cells[uy][ux]);
+    if (ux < 0 || ux >= this._gridCols || uy < 0 || uy >= this._gridRows) return -1;
+    return zones.findIndex((z) => z.cells[uy]?.[ux]);
   }
 
   // "2.1 m out, 0.6 m left" for the centre of a heat cell, left/right as drawn.
@@ -2079,7 +2127,7 @@ class AqaraFP2Card extends HTMLElement {
       if (!ctm) return;
       const p = new DOMPoint(ev.clientX, ev.clientY).matrixTransform(ctm.inverse());
       const col = Math.floor((p.x + this._off) * 2), row = Math.floor(p.y * 2);
-      const inside = p.x >= 0 && p.x < GRID && p.y >= 0 && p.y < GRID && col >= 0 && col < HEAT_COLS && row < HEAT_ROWS;
+      const inside = p.x >= 0 && p.x < this._gridCols && p.y >= 0 && p.y < this._gridRows && col >= 0 && col < HEAT_COLS && row < HEAT_ROWS;
       const cell = inside ? row * HEAT_COLS + col : null;
       if (cell === this._heat.hover) return;
       this._heat.hover = cell;
@@ -2243,12 +2291,11 @@ class AqaraFP2Card extends HTMLElement {
 
   _startEdit() {
     if (!this._mapConfig) return;
-    const off = this._off;
     const layers = {};
-    for (const k of ["edge", "interference", "exit"]) layers[k] = hexToCells(this._mapConfig[LAYERS[k].key], off);
+    for (const k of ["edge", "interference", "exit"]) layers[k] = this._toCells(this._layerHex(this._mapConfig, LAYERS[k].key));
     // Firmware that can store zone names reports yaml_label.
     const zones = (this._mapConfig.zones || []).map((z) => ({
-      cells: hexToCells(z.grid, off),
+      cells: this._toCells(this._zoneHex(z)),
       sensitivity: z.sensitivity || 2,
       label: z.label || "",
       yamlLabel: z.yaml_label ?? "",
@@ -2396,28 +2443,48 @@ class AqaraFP2Card extends HTMLElement {
   _setMount(mount) {
     const e = this._edit, m = this._mapConfig;
     if (!e || !MOUNT_OFFSETS.hasOwnProperty(mount) || mount === e.mount) return;
-    const from = this._off, to = MOUNT_OFFSETS[mount];
-    const conv = (cells, base) => hexToCells(cellsToHex(cells, from, base), to);
-    for (const k of ["edge", "interference", "exit"]) e.layers[k] = conv(e.layers[k], m[LAYERS[k].key]);
+    const fromOff = this._off, fromFull = this._fullGrid;
+    const hasFull = typeof m.edge_grid_full === "string" && m.edge_grid_full.length >= 80;
+    const toFull = mount === "wall" && hasFull;
+    const toOff = toFull ? 0 : MOUNT_OFFSETS[mount];
+    const toCols = toFull ? 16 : GRID, toRows = toFull ? 20 : GRID;
+    // A 14-row window can't hold rows 14-19 (7-10 m). Keep them from the full
+    // grid it left (or the sensor's), so they come back with the full grid
+    // and a Save doesn't clear them.
+    const far = e.far || (e.far = { layers: {}, zones: [] });
+    const conv = (holder, key, cells, base) => {
+      let hex = cellsToHex(cells, fromOff, holder[key] ?? base);
+      if (fromFull) holder[key] = hex;
+      const src = holder[key] ?? base;
+      if (typeof src === "string" && src.length > hex.length) hex += src.slice(hex.length);
+      return hexToCells(hex, toOff, toCols, toRows);
+    };
+    for (const k of ["edge", "interference", "exit"]) {
+      const base = m[`${LAYERS[k].key}_full`] ?? m[LAYERS[k].key];
+      e.layers[k] = conv(far.layers, k, e.layers[k], base);
+    }
     e.zones.forEach((z, i) => {
-      z.cells = conv(z.cells, m.zones[i].grid);
-      if (z.beforeAdd) z.beforeAdd.cells = conv(z.beforeAdd.cells, m.zones[i].grid);
+      const base = m.zones[i].grid_full ?? m.zones[i].grid;
+      const held = far.zones[i] || (far.zones[i] = {});
+      z.cells = conv(held, "cells", z.cells, base);
+      if (z.beforeAdd) z.beforeAdd.cells = conv(held, "beforeAdd", z.beforeAdd.cells, base);
     });
-    e.drafts.forEach((d) => (d.cells = conv(d.cells, null)));
+    e.drafts.forEach((d) => (d.cells = conv(d, "farHex", d.cells, null)));
     e.mount = mount;
     this._rebaseOrig();
   }
 
   // The map as the editor opened it, in the columns of the mount in use.
   _rebaseOrig() {
-    const e = this._edit, m = this._mapConfig, off = this._off;
-    for (const k of ["edge", "interference", "exit"]) e.orig.layers[k] = hexToCells(m[LAYERS[k].key], off);
-    e.orig.zones.forEach((oz, i) => (oz.cells = hexToCells(m.zones[i].grid, off)));
+    const e = this._edit, m = this._mapConfig;
+    for (const k of ["edge", "interference", "exit"]) e.orig.layers[k] = this._toCells(this._layerHex(m, LAYERS[k].key));
+    e.orig.zones.forEach((oz, i) => (oz.cells = this._toCells(this._zoneHex(m.zones[i]))));
   }
 
   // Painted cells in radar columns this mount doesn't show (the radar ignores
   // them there), by grid name.
   _cellsOutsideMount() {
+    if (this._fullGrid) return [];
     const e = this._edit, m = this._mapConfig, off = this._off;
     let mask = 0;
     for (let x = 0; x < GRID; x++) mask |= 1 << (15 - (x + off));
@@ -2469,8 +2536,8 @@ class AqaraFP2Card extends HTMLElement {
   _mapSig(map) {
     return JSON.stringify([
       map?.mounting_position ?? null, !!map?.left_right_reverse, map?.settings ?? null, map?.objects ?? null,
-      ...["edge_grid", "interference_grid", "exit_grid"].map((k) => map?.[k] ?? null),
-      ...(map?.zones || []).map((z) => [z.grid ?? null, z.label ?? "", z.sensitivity ?? 2]),
+      ...["edge_grid", "interference_grid", "exit_grid"].map((k) => map?.[`${k}_full`] ?? map?.[k] ?? null),
+      ...(map?.zones || []).map((z) => [z.grid_full ?? z.grid ?? null, z.label ?? "", z.sensitivity ?? 2]),
     ]);
   }
 
@@ -2602,8 +2669,8 @@ class AqaraFP2Card extends HTMLElement {
     const data = {
       format: "aqara-fp2-map", version: 1, exported: new Date().toISOString(), sensor: r.device?.name_by_user || r.device?.name || "",
       mounting_position: m.mounting_position, left_right_reverse: !!m.left_right_reverse, settings: m.settings || null,
-      edge_grid: m.edge_grid, exit_grid: m.exit_grid, interference_grid: m.interference_grid,
-      zones: (m.zones || []).map((z, i) => ({ index: z.index ?? i, label: z.label_overridden ? z.label : "", sensitivity: z.sensitivity, color: z.color || 0, type: z.type || "", grid: z.grid, slot: z.slot || 0 })),
+      edge_grid: m.edge_grid_full ?? m.edge_grid, exit_grid: m.exit_grid_full ?? m.exit_grid, interference_grid: m.interference_grid_full ?? m.interference_grid,
+      zones: (m.zones || []).map((z, i) => ({ index: z.index ?? i, label: z.label_overridden ? z.label : "", sensitivity: z.sensitivity, color: z.color || 0, type: z.type || "", grid: z.grid_full ?? z.grid, slot: z.slot || 0 })),
       objects: m.objects || [],
     };
     const slug = (data.sensor || "fp2").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
@@ -2633,16 +2700,22 @@ class AqaraFP2Card extends HTMLElement {
     this._record();
     if (e.mount && d.mounting_position) this._setMount(mountName(d.mounting_position));
     if (e.mount && typeof d.left_right_reverse === "boolean") e.lr = d.left_right_reverse;
-    const off = this._off;
-    for (const k of ["edge", "interference", "exit"]) if (typeof d[LAYERS[k].key] === "string") e.layers[k] = hexToCells(d[LAYERS[k].key], off);
+    // A file with 14-row grids (from an older card, or the JSON-size fallback)
+    // has no rows 14-19: those stay as they are, as set_map_config keeps them.
+    const fromFile = (hex, cur) => {
+      const cells = this._toCells(hex);
+      for (let y = Math.floor(hex.length / 4); y < cells.length; y++) cells[y] = cur[y].slice();
+      return cells;
+    };
+    for (const k of ["edge", "interference", "exit"]) if (typeof d[LAYERS[k].key] === "string") e.layers[k] = fromFile(d[LAYERS[k].key], e.layers[k]);
     let zones = 0, skipped = 0;
     for (const z of d.zones || []) {
       const ez = e.zones[z.index];
       if (!ez || typeof z.grid !== "string") {
-        if (typeof z.grid === "string" && countCells(hexToCells(z.grid, off))) skipped++;
+        if (typeof z.grid === "string" && countCells(this._toCells(z.grid))) skipped++;
         continue;
       }
-      ez.cells = hexToCells(z.grid, off);
+      ez.cells = fromFile(z.grid, ez.cells);
       if ([1, 2, 3].includes(z.sensitivity)) ez.sensitivity = z.sensitivity;
       // An empty name in the file means the zone's YAML name.
       if (ez.canRename && typeof z.label === "string") ez.label = z.label || ez.yamlLabel || ez.label;
@@ -3082,7 +3155,7 @@ class AqaraFP2Card extends HTMLElement {
         const [type, , , w, hh] = objectType(b.dataset.addObject);
         // In the middle of what is shown, in the radar's quarter metres.
         const off = this._off;
-        const x = Math.max(0, Math.round((GRID / 2 + off) * 2 - w / 2)), y = Math.max(0, Math.round(GRID - hh / 2));
+        const x = Math.max(0, Math.round((this._gridCols / 2 + off) * 2 - w / 2)), y = Math.max(0, Math.round(this._gridRows - hh / 2));
         e.objects.push({ type, x, y, w, h: hh, rot: 0, label: "" });
         e.objSel = e.objects.length - 1;
       }
@@ -3234,10 +3307,10 @@ class AqaraFP2Card extends HTMLElement {
             // Kept for "Don't add this zone": the slot as it was just before,
             // which may be a zone deleted earlier in this edit.
             ez.beforeAdd = { label: ez.label, cells: cloneCells(ez.cells), type: ez.type || "", sensitivity: ez.sensitivity };
-            Object.assign(ez, { adding: true, label: "", cells: emptyCells(), type: "" });
+            Object.assign(ez, { adding: true, label: "", cells: this._emptyCells(), type: "" });
             e.zone = free;
           } else {
-            e.drafts.push({ cells: emptyCells(), sensitivity: 2, label: "" });
+            e.drafts.push({ cells: this._emptyCells(), sensitivity: 2, label: "" });
             e.zone = e.zones.length + e.drafts.length - 1;
           }
           e.layer = "zones";
@@ -3255,7 +3328,7 @@ class AqaraFP2Card extends HTMLElement {
             const o = e.orig.zones[e.zone];
             const prev = ez.beforeAdd || { label: o.label, cells: o.cells, type: o.type, sensitivity: o.sensitivity };
             Object.assign(ez, { adding: false, label: prev.label, cells: cloneCells(prev.cells), type: prev.type || "", sensitivity: prev.sensitivity || ez.sensitivity });
-          } else Object.assign(ez, { adding: false, label: "", cells: emptyCells(), type: "" });
+          } else Object.assign(ez, { adding: false, label: "", cells: this._emptyCells(), type: "" });
           delete ez.beforeAdd;
           e.zone = this._fallbackZone(e);
           e.yaml = null;
@@ -3420,11 +3493,12 @@ class AqaraFP2Card extends HTMLElement {
       if (!ctm) return null;
       const p = new DOMPoint(ev.clientX, ev.clientY).matrixTransform(ctm.inverse());
       let x = Math.floor(p.x), y = Math.floor(p.y);
+      const cols = this._gridCols, rows = this._gridRows;
       if (clamp) {
-        x = Math.max(0, Math.min(GRID - 1, x));
-        y = Math.max(0, Math.min(GRID - 1, y));
+        x = Math.max(0, Math.min(cols - 1, x));
+        y = Math.max(0, Math.min(rows - 1, y));
       }
-      return x >= 0 && y >= 0 && x < GRID && y < GRID ? [x, y] : null;
+      return x >= 0 && y >= 0 && x < cols && y < rows ? [x, y] : null;
     };
     const changed = () => {
       this._edit.rev++;
@@ -3444,7 +3518,7 @@ class AqaraFP2Card extends HTMLElement {
       }
       const c = cellAt(ev, true);
       const next = pt.tool === "box" ? rectCells(pt.base, pt.start, c, pt.value)
-        : pt.tool === "room" ? rectCells(emptyCells().map((r) => r.fill(true)), pt.start, c, false)
+        : pt.tool === "room" ? rectCells(this._emptyCells().map((r) => r.fill(true)), pt.start, c, false)
         : shiftCells(pt.base, c[0] - pt.start[0], c[1] - pt.start[1]);
       if (sameCells(cells, next)) return;
       copyCellsInto(cells, next);
@@ -3475,7 +3549,7 @@ class AqaraFP2Card extends HTMLElement {
       if (!pt || !p || !e) return;
       // Quarter metres: two per cell.
       const dx = Math.round((p[0] - pt.start[0]) * 2), dy = Math.round((p[1] - pt.start[1]) * 2);
-      const o = e.objects[pt.idx], b = pt.orig, minX = this._off * 2, maxX = (this._off + GRID) * 2, maxY = GRID * 2;
+      const o = e.objects[pt.idx], b = pt.orig, minX = this._off * 2, maxX = (this._off + this._gridCols) * 2, maxY = this._gridRows * 2;
       const next = pt.tool === "obj-resize"
         ? { w: Math.max(1, Math.min(maxX - b.x, b.w + dx)), h: Math.max(1, Math.min(maxY - b.y, b.h + dy)) }
         : { x: Math.max(minX, Math.min(maxX - b.w, b.x + dx)), y: Math.max(0, Math.min(maxY - b.h, b.y + dy)) };
@@ -3582,7 +3656,7 @@ class AqaraFP2Card extends HTMLElement {
         if (!o) return;
         if (d) {
           this._record();
-          const minX = this._off * 2, maxX = (this._off + GRID) * 2, maxY = GRID * 2;
+          const minX = this._off * 2, maxX = (this._off + this._gridCols) * 2, maxY = this._gridRows * 2;
           if (ev.shiftKey) Object.assign(o, { w: Math.max(1, Math.min(maxX - o.x, o.w + d[0])), h: Math.max(1, Math.min(maxY - o.y, o.h + d[1])) });
           else Object.assign(o, { x: Math.max(minX, Math.min(maxX - o.w, o.x + d[0])), y: Math.max(0, Math.min(maxY - o.h, o.y + d[1])) });
         } else if (ev.key === "Delete" || ev.key === "Backspace") {
@@ -3600,14 +3674,14 @@ class AqaraFP2Card extends HTMLElement {
       }
       const cells = this._activeCells();
       if (!cells) return;
-      e.cursor ||= [Math.floor(GRID / 2), Math.floor(GRID / 2)];
+      e.cursor ||= [Math.floor(this._gridCols / 2), Math.floor(this._gridRows / 2)];
       const here = () => cells[e.cursor[1]][e.cursor[0]];
       if (d) {
         if (e.tool === "move") {
           this._record();
           copyCellsInto(cells, shiftCells(cloneCells(cells), d[0], d[1]));
         } else {
-          e.cursor = [Math.max(0, Math.min(GRID - 1, e.cursor[0] + d[0])), Math.max(0, Math.min(GRID - 1, e.cursor[1] + d[1]))];
+          e.cursor = [Math.max(0, Math.min(this._gridCols - 1, e.cursor[0] + d[0])), Math.max(0, Math.min(this._gridRows - 1, e.cursor[1] + d[1]))];
           if (ev.shiftKey && e.tool === "brush") {
             this._record();
             cells[e.cursor[1]][e.cursor[0]] = e.kbdValue ?? true;
@@ -3620,7 +3694,7 @@ class AqaraFP2Card extends HTMLElement {
             e.kbdValue = !here();
           } else {
             this._record();
-            const next = e.tool === "room" ? rectCells(emptyCells().map((r) => r.fill(true)), e.kbdStart, e.cursor, false) : rectCells(cells, e.kbdStart, e.cursor, e.kbdValue);
+            const next = e.tool === "room" ? rectCells(this._emptyCells().map((r) => r.fill(true)), e.kbdStart, e.cursor, false) : rectCells(cells, e.kbdStart, e.cursor, e.kbdValue);
             copyCellsInto(cells, next);
             e.kbdStart = null;
           }
@@ -3705,13 +3779,13 @@ class AqaraFP2Card extends HTMLElement {
       }
       if (ch.settings.length) payload.settings = Object.fromEntries(ch.settings.map((k) => [k, e.settings[k]]));
       if (ch.objects) payload.objects = e.objects;
-      for (const k of ch.layers) payload[LAYERS[k].key] = cellsToHex(e.layers[k], off, this._mapConfig[LAYERS[k].key]);
+      for (const k of ch.layers) payload[LAYERS[k].key] = cellsToHex(e.layers[k], off, this._layerHex(this._mapConfig, LAYERS[k].key));
       // Only what changed, so a rename doesn't resend the radar's zone map.
       if (ch.zones.length)
         payload.zones = ch.zones.map((i) => {
           const ez = e.zones[i], oz = e.orig.zones[i];
           const out = { index: this._mapConfig.zones[i].index ?? i };
-          if (!sameCells(ez.cells, oz.cells)) out.grid = cellsToHex(ez.cells, off, this._mapConfig.zones[i].grid);
+          if (!sameCells(ez.cells, oz.cells)) out.grid = cellsToHex(ez.cells, off, this._zoneHex(this._mapConfig.zones[i]));
           if (ez.sensitivity !== oz.sensitivity) out.sensitivity = ez.sensitivity;
           if (ez.label.trim() !== oz.label) out.label = ez.label.trim();
           if ((ez.color || 0) !== (oz.color || 0)) out.color = ez.color || 0;
