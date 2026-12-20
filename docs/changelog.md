@@ -48,6 +48,14 @@ Compared with upstream it:
     with `--interface`. It now says none can, and suggests an ESP32 board,
     as `doctor` does. When the bridge doesn't answer, the message says how
     to check the port, the firmware and the image.
+- **fp2-migrate could report that the FP2 never left the hotspot when it
+  had.** After the image download the tool waits for the FP2 to leave the
+  hotspot, then asked once more. If the backup canary had already rejoined
+  by then, the tool stopped with "still on the hotspot 3 minutes after the
+  download". On hardware the canary is away for seconds, so this was
+  unlikely; it now keeps the answer that saw the FP2 go. The bridge's
+  simulated FP2 in the tests also stays away until the tool has seen it go,
+  which fixes an intermittent CI failure on macOS.
 
 **Docs**
 

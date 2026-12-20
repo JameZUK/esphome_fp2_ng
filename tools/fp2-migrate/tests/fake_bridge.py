@@ -233,6 +233,8 @@ class FakeESP32SerialBridge:
         self.fp2_paired_psk: str | None = None
         self.fp2_paired_server: str | None = None
         self.fp2_stations_connected: list[tuple[str, str, int]] = []
+        # Set when the host lists the hotspot's stations and gets none, after the FP2 left it.
+        self._host_saw_fp2_leave = threading.Event()
         self.fp2_downloaded_images: list[bytes] = []
         self.fp2_provisioned_wifi: tuple[str, str] | None = None
         self.fp2_canary_rebooted = False
@@ -362,10 +364,13 @@ class FakeESP32SerialBridge:
                 self._listeners.clear()
             self._ok(seq)
         elif mt == proto.MsgType.CMD_AP_STATIONS:
-            out = bytearray([len(self.fp2_stations_connected)])
-            for mac, ip, rssi in self.fp2_stations_connected:
+            stations = list(self.fp2_stations_connected)
+            out = bytearray([len(stations)])
+            for mac, ip, rssi in stations:
                 out += bytes.fromhex(mac.replace(":", "")) + proto.ipv4_to_bytes(ip) + struct.pack("<b", rssi)
             self._ok(seq, bytes(out))
+            if not stations:
+                self._host_saw_fp2_leave.set()
         elif mt == proto.MsgType.CMD_UDP_SEND_RECV:
             dst_ip = proto.bytes_to_ipv4(p[0:4])
             dst_port, _tms, rlen = struct.unpack_from("<HHH", p, 4)
@@ -471,6 +476,7 @@ class FakeESP32SerialBridge:
         self.emit_frame(proto.MsgType.EVT_AP_STA_IP_ASSIGNED, 0, mac_b + proto.ipv4_to_bytes(self.FP2_AP_IP))
 
     def _fp2_disconnect_station(self) -> None:
+        self._host_saw_fp2_leave.clear()  # before the list empties, so only a later listing counts
         self.fp2_stations_connected.clear()
         mac_b = bytes.fromhex(self.FP2_MAC.replace(":", ""))
         self.emit_frame(proto.MsgType.EVT_AP_STA_DISCONNECTED, 0, mac_b + bytes([1]))
@@ -525,7 +531,11 @@ class FakeESP32SerialBridge:
             c_ssid = body[o:o + 33].split(b"\0")[0].decode()
             c_psk = body[o + 33:o + 98].split(b"\0")[0].decode()
             assert c_ssid == self.ap_ssid and c_psk == self.ap_psk, "canary patched credentials mismatch"
-            time.sleep(0.05)
+            # A real FP2 is away for seconds while it reboots into the canary (the canary also holds
+            # its LED on for 3 s before joining), and the tool polls the hotspot's stations until the
+            # FP2 has gone. Rejoin only once the host has seen it gone: a fixed 50 ms gap was shorter
+            # than one station query on a slow CI runner, so the tool waited out its 3 minutes.
+            self._host_saw_fp2_leave.wait(timeout=10.0)
             self.fp2_state = "CANARY"
             self._fp2_connect_station()
             # Post logs to http://10.42.0.1:8080/log just like canary.c
