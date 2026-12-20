@@ -32,6 +32,10 @@ fp2-migrate restore-stock <ip>   # later: put Aqara's stock firmware back, over 
 
 ## Quick start (macOS, Windows, or rootless Linux with an ESP32 bridge)
 
+Download the prebuilt `fp2-bridge-<chip>-<variant>.bin` image for your board
+from the [GitHub Releases](https://github.com/JameZUK/esphome_fp2_ng/releases)
+page (or build it from `bridge/` with ESP-IDF 5.5), then:
+
 ```bash
 pipx install "git+https://github.com/JameZUK/esphome_fp2_ng#subdirectory=tools/fp2-migrate"
 pipx inject fp2-migrate pyserial esptool

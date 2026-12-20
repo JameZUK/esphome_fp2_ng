@@ -24,13 +24,18 @@ firewall, and replaces the FP2's firmware.
 
 > **On macOS, Windows, or Linux without root / an AP-mode Wi-Fi dongle?**
 > Pass `--esp32-port <device>` (or `--esp32-port auto`) to `fp2-migrate` to use
-> any spare USB-connected ESP32 board (ESP32, S2, S3, C3, C6) flashed with the
+> a spare USB-connected ESP32 board (ESP32, S2, S3, C3 or C6) flashed with the
 > `tools/fp2-migrate/bridge/` firmware as a 2.4 GHz radio bridge. No Linux, no
-> `sudo`, and no AP-mode USB dongle are needed. Install with
-> `pip install "fp2-migrate[esp32]"` (or `pip install "fp2-migrate[flash]"` to
-> include `esptool` for `fp2-migrate flash-bridge`). Status: **CONFIRMED** end
-> to end on one unit (ESP32-C3 USB-Serial-JTAG bridge, macOS host: 16 MB
-> backup + bootstrap + Wi-Fi setup).
+> `sudo`, and no AP-mode USB dongle are needed. Install from git and add
+> `pyserial` (and `esptool` for `fp2-migrate flash-bridge`) with
+> `pipx install "git+https://github.com/JameZUK/esphome_fp2_ng#subdirectory=tools/fp2-migrate"`
+> followed by `pipx inject fp2-migrate pyserial esptool`. Prebuilt
+> `fp2-bridge-<chip>-<variant>.bin` images (and `SHA256SUMS.txt`) are attached
+> to each [GitHub Release](https://github.com/JameZUK/esphome_fp2_ng/releases),
+> or can be built locally from `tools/fp2-migrate/bridge/` with ESP-IDF 5.5.
+> Status: **CONFIRMED** end to end on three units (ESP32-C3 USB-Serial-JTAG
+> bridge, macOS host: 16 MB backup + bootstrap + Wi-Fi setup); other chips are
+> OPEN ([Test status](#test-status)).
 
 ## Quick start
 
