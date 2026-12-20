@@ -1,118 +1,366 @@
 # Over-the-air migration (fp2-migrate)
 
-`fp2-migrate` moves a stock Aqara FP2 to ESPHome without opening the case or
-soldering. It backs up the whole flash first, then installs a small ESPHome
-firmware, the bootstrap. You adopt the bootstrap in the ESPHome Device
-Builder, which installs the full esphome_fp2_ng config. The factory partition
-(`fctry`: calibration and HomeKit identity) is never touched.
+`fp2-migrate` moves a stock Aqara FP2 to ESPHome over Wi-Fi. You don't open
+the case or solder anything.
 
-Not for you? `fp2-migrate restore-stock` puts Aqara's firmware back, over
-Wi-Fi too, so you can try ESPHome and go back
-([Going back to stock](#going-back-to-stock)).
+In about four minutes it:
 
-> **⚠ Three units so far.** The tool has migrated two units end to end and
-> its prototype a third, each at the first attempt. All three were ESP32 rev
-> 1.1 units on radar build 99, and the tool ran from one Fedora machine with
-> one USB Wi-Fi adapter; other distributions, adapters and stock versions
-> are untried ([Test status](#test-status)). Use it only if you could
-> recover a unit over serial if something went wrong, and read the whole
-> page first. Going back to stock works over Wi-Fi
-> ([Going back to stock](#going-back-to-stock)).
+1. backs up the FP2's whole flash to your computer,
+2. installs a small ESPHome firmware (the *bootstrap*), and
+3. puts the FP2 on your Wi-Fi.
 
-It is for experienced Linux users. It drives a Wi-Fi adapter and the
-firewall, and replaces the FP2's firmware.
+You then **Adopt** the FP2 in the ESPHome Device Builder, which installs the
+full esphome_fp2_ng firmware. The FP2's factory calibration and HomeKit
+identity (the `fctry` partition) and its radar firmware are never touched.
 
-> **On macOS, Windows, or Linux without root / an AP-mode Wi-Fi dongle?**
-> Pass `--esp32-port <device>` (or `--esp32-port auto`) to `fp2-migrate` to use
-> a spare USB-connected ESP32 board (ESP32, S2, S3, C3 or C6) flashed with the
-> `tools/fp2-migrate/bridge/` firmware as a 2.4 GHz radio bridge. No Linux, no
-> `sudo`, and no AP-mode USB dongle are needed. Install from git and add
-> `pyserial` (and `esptool` for `fp2-migrate flash-bridge`) with
-> `pipx install "git+https://github.com/JameZUK/esphome_fp2_ng#subdirectory=tools/fp2-migrate"`
-> followed by `pipx inject fp2-migrate pyserial esptool`. Prebuilt
-> `fp2-bridge-<chip>-<variant>.bin` images (and `SHA256SUMS.txt`) are attached
-> to each [GitHub Release](https://github.com/JameZUK/esphome_fp2_ng/releases),
-> or can be built locally from `tools/fp2-migrate/bridge/` with ESP-IDF 5.5.
-> Status: **CONFIRMED** end to end on three units (ESP32-C3 USB-Serial-JTAG
-> bridge, macOS host: 16 MB backup + bootstrap + Wi-Fi setup); other chips are
-> OPEN ([Test status](#test-status)).
+**Changed your mind?** `fp2-migrate restore-stock` puts Aqara's firmware
+back, over Wi-Fi as well ([Going back to stock](#going-back-to-stock)).
+
+> [!WARNING]
+> **Still new.** Units have migrated from Fedora with a USB Wi-Fi dongle,
+> from Arch Linux with an Intel Wi-Fi card, and from macOS with an ESP32-C3
+> board. Other computers, adapters and boards are untried
+> ([Test status](#test-status)). Use it only if you could recover a unit
+> over serial if something went wrong.
+
+**On this page:** [Choose how to run it](#choose-how-to-run-it) ·
+[Quick start](#quick-start) · [During the run](#during-the-run) ·
+[After the migration](#after-the-migration) ·
+[Going back to stock](#going-back-to-stock) ·
+[Troubleshooting](#troubleshooting) · [Reference](#reference)
+
+## Choose how to run it
+
+The tool needs a 2.4 GHz radio that it controls, to talk to the FP2 while
+the FP2 is in setup mode. There are two ways to give it one:
+
+| | **A spare ESP32 board** | **Linux with a Wi-Fi adapter** |
+|---|---|---|
+| **Your computer** | macOS, Windows or Linux | Linux with NetworkManager |
+| **Extra hardware** | Any ESP32 dev board (ESP32, S2, S3, C3 or C6) and a USB data cable | A Wi-Fi adapter that can run a 2.4 GHz hotspot (AP mode). A USB dongle is best |
+| **Admin rights** | Not needed | Needed: the tool asks for `sudo` itself |
+| **Your own Wi-Fi** | Stays connected | Drops for the run, unless the adapter is a second one |
+| **Tested with** | An ESP32-C3 board, from macOS | Fedora with a USB dongle; Arch Linux with an Intel card |
+
+**Have a spare ESP32 board? Use it.** It's all you need: no special Wi-Fi
+adapter, no admin rights, and nothing changes on your computer. The Linux
+way has had more runs so far.
+
+Either way you also need:
+
+- **The FP2 within a few metres** of the board or adapter, and its power
+  lead.
+- **The name and password of the Wi-Fi** the FP2 should join. They go only
+  to the FP2.
+- **An ESPHome Device Builder** (the Home Assistant add-on, or standalone).
+- **Python 3.10 or newer**, and internet access on the first run, to
+  download Aqara's stock app and the tool's two firmware images.
 
 ## Quick start
 
+### With a spare ESP32 board
+
+You need Python 3.10 or newer and [pipx](https://pipx.pypa.io/).
+
+**1. Install fp2-migrate** with the two extras the board needs: `pyserial`
+talks to the board and `esptool` flashes it.
+
 ```bash
-# 1. Install (needs Python 3.10+, NetworkManager, sudo).
 pipx install "git+https://github.com/JameZUK/esphome_fp2_ng#subdirectory=tools/fp2-migrate"
+pipx inject fp2-migrate pyserial esptool
+```
 
-# 2. Check this machine: root, tools, a Wi-Fi adapter with AP (hotspot) mode.
+**2. Download the bridge firmware** for your board from the
+[latest release](https://github.com/JameZUK/esphome_fp2_ng/releases/latest).
+The files are named `fp2-bridge-<chip>-<variant>.bin`.
+[Which bridge image](#which-bridge-image) helps you pick one.
+
+**3. Plug the board in and flash it:**
+
+```bash
+fp2-migrate ports       # lists serial ports; your board shows as [likely ESP32]
+fp2-migrate flash-bridge fp2-bridge-esp32c3-usb_jtag.bin --esp32-port auto
+```
+
+`auto` picks the board when it is the only port marked `[likely ESP32]`.
+Otherwise give the port from the list: `/dev/cu.usbmodem…` or
+`/dev/cu.usbserial…` on macOS, `COM5` (or similar) on Windows,
+`/dev/ttyACM0` or `/dev/ttyUSB0` on Linux. Use the same port in the next
+steps.
+
+**4. Check the board:**
+
+```bash
+fp2-migrate doctor --esp32-port auto
+```
+
+It talks to the board, scans for Wi-Fi networks and starts a short test
+hotspot. No line should say `FAIL`.
+
+**5. Run the migration**, with the board within a few metres of the FP2:
+
+```bash
+fp2-migrate --esp32-port auto
+```
+
+Then follow the prompts ([During the run](#during-the-run)).
+
+### On Linux with a Wi-Fi adapter
+
+You need NetworkManager, Python 3.10 or newer, [pipx](https://pipx.pypa.io/),
+`sudo`, and a Wi-Fi adapter that can run a hotspot
+([Choosing a Wi-Fi adapter](#choosing-a-wi-fi-adapter)).
+
+**1. Install fp2-migrate:**
+
+```bash
+pipx install "git+https://github.com/JameZUK/esphome_fp2_ng#subdirectory=tools/fp2-migrate"
+```
+
+**2. Check the machine:** root, the tools it uses, and which adapters can
+run a hotspot.
+
+```bash
 fp2-migrate doctor
+```
 
-# 3. Run it. Pick the adapter if you have more than one (a USB dongle is best).
+**3. Run the migration.** Name the adapter if you have more than one:
+
+```bash
 fp2-migrate --interface wlan1
 ```
 
-Then follow the prompts:
+The tool asks for `sudo` itself. Then follow the prompts
+([During the run](#during-the-run)).
 
-1. Type the Wi-Fi name and password the FP2 should join, and confirm.
-2. **Put the FP2 in setup mode** when asked. A unit never added to the Aqara
-   app: unplug it and plug it back in. A unit in use: hold its button for
-   about 10 s (it leaves the Aqara app and HomeKit).
-3. Wait. The tool backs up the flash (about 75 s), waits for the FP2 to
-   come back into setup mode, installs ESPHome and gives it your Wi-Fi. The
-   whole run takes 3–4 minutes ([Example run](#example-run)).
-4. In the ESPHome Device Builder, **Adopt** the discovered
-   `fp2-migrated-xxxxxx` and install it ([After the migration](#after-the-migration)).
+## During the run
 
-Keep the folder it creates (`fp2-migrate-<date>-<time>`): `backup/` is the
-unit's exact flash, the way back over serial. `fp2-migrate restore-stock`
-goes back over Wi-Fi without it ([Going back to stock](#going-back-to-stock)).
+It's the same both ways.
 
-## Test status
+1. **Your Wi-Fi.** Type the name and password of the Wi-Fi the FP2 should
+   join, then confirm. The tool never writes the password down.
+2. **Setup mode.** When the tool asks, put the FP2 in setup mode:
+   - **Never added to the Aqara app:** unplug it and plug it back in.
+   - **In use:** hold its button for about 10 s. This removes it from the
+     Aqara app and HomeKit.
+3. **Wait 3 to 4 minutes.** You don't need to do anything. The tool:
+   - backs up the flash (about a minute),
+   - waits a few seconds while the FP2 goes back into setup mode by itself,
+   - installs the ESPHome bootstrap, and gives it your Wi-Fi.
 
-| Part | Status |
-|------|--------|
-| The method: pairing, the dispatcher push, the stock updater, the stock bootloader booting ESP-IDF 5.5 with Wi-Fi | CONFIRMED on three units (ESP32 rev 1.1, radar build 99): the first (stock app 1.3.3) on 2026-11-29 with the tool's prototype, two more on 2026-11-30 with the packaged tool |
-| Backup canary: boot revert first, full 16 MB backup verified by SHA-256, reboot to stock | CONFIRMED on all three units: the prototype's canary on the first, the packaged tool's patched canary on the other two. All three backups checked again afterwards: the whole image and each of its 10 partitions match its manifest. Also CONFIRMED in QEMU |
-| ESPHome on the stock bootloader, ESPHome OTA, radar update 99 → 100 afterwards | CONFIRMED on all three units |
-| Key sources: stock app image, stock flash backup, Aqara's CDN | CONFIRMED (real files) |
-| Wi-Fi layer: adapter detection, fresh scans, hotspot, firewalld ports, servers bound to the hotspot, cleanup (also after Ctrl-C and kill) | CONFIRMED on one machine (Fedora 44, NetworkManager, Realtek RTL8814AU USB dongle) |
-| The packaged tool migrating a unit end to end | CONFIRMED on two units (radar build 99, ESP32 rev 1.1), 2026-11-30: `fp2-migrate` 2.3.0 from the release, Fedora 44 with the RTL8814AU dongle. 3 min 10 s from the first scan to "Done" with `--no-wifi`; 3 min 34 s with the Wi-Fi step (below) |
-| The bootstrap on a unit, and its Wi-Fi step through the captive portal | CONFIRMED both ways, 2026-11-30: from a phone (`--no-wifi`), and by the tool itself (`--wifi-ssid`, password at its prompt), first time. The tool's step took 44 s, from starting to look for the bootstrap's hotspot to "The FP2 joined …" |
-| `restore-stock`: Aqara's app back over ESPHome's OTA | CONFIRMED on one unit (ESP32 rev 1.1, radar build 100), 2026-12-01: Aqara's CDN app 1.3.6 sent in 15 s, checked by the FP2 and booted; the unit came up on stock in setup mode, its hotspot visible without a button press. Finding the app in a 16 MB backup CONFIRMED on that unit's backup (offline). The round trip CONFIRMED the same day: `fp2-migrate run` then backed the restored unit up and installed the bootstrap, which joined the Wi-Fi ESPHome had saved, and the full config went on as usual (radar Ready, build 100). Not yet tried: adding a restored unit to the Aqara app; units with an OTA password |
-| Adoption in the ESPHome Device Builder | CONFIRMED by a user (issue #63), 2026-12-18: on the same LAN the Device Builder (Home Assistant add-on, ESPHome 2026.12.1) discovered the unit over mDNS, adopted it and installed the full firmware from `examples/fp2-migrated.yaml@v2.5.7` wirelessly. Not discovered on our own runs, where the units were on another VLAN; the hand-written config ([After the migration](#after-the-migration), step 2) CONFIRMED there, and Home Assistant's ESPHome integration then took the API key from the Device Builder |
-| Another machine and stock version | CONFIRMED by a user (issue #63), 2026-12-18: Arch Linux, Python 3.14, one Intel adapter (iwlwifi) running the hotspot, NetworkManager with dnsmasq and systemd-resolved; stock app 1.3.6, radar build 100; `fp2-migrate` 2.5.7. Backup and bootstrap went through once the hotspot address resolved locally; the two runs before stalled on the DNS lookup fixed in the next release |
-| `--aqara-login`: Aqara's key from the app your account is offered, instead of the CDN copy | CONFIRMED with a real Aqara account (EU), 2026-11-30, `fp2-migrate key`: the login, the account's FP2 list, the download of the app offered to one of them, and the key search, in about 1 s. The offered file was app 1.3.6, the same file as the CDN copy. It finds nothing when all your FP2s are on the latest app. The first try stopped after the key was found, on a cache left owned by root by an earlier run under sudo; fixed in the next release |
-| `--esp32-port`: USB ESP32 radio bridge (macOS, Windows, rootless Linux) | CONFIRMED on three units (ESP32-C3 USB-Serial-JTAG bridge, macOS host, 2026-12-19): `doctor`, full 16 MB flash backup verified by SHA-256 (46–57 s at ~0.30–0.36 MB/s), bootstrap install, and captive-portal Wi-Fi setup (~3 min 16 s end-to-end). Classic ESP32 CP2102 UART0 verified for `doctor` and pairing/canary; other ESP32 chips (S2, S3, C6) are OPEN (covered by host C ASan/UBSan and Python `fake_bridge.py` simulated 16 MB end-to-end tests) |
-| ufw, other distributions, other adapters | ufw: the tool opened its ports on a user's run (issue #63), but that run stopped on the DNS stall, so a migration through ufw is OPEN. The rest OPEN |
+   [Example run](#example-run) shows every line it prints.
+4. **"Done".** The FP2 is on your Wi-Fi as `fp2-migrated-xxxxxx`. Carry on
+   with [After the migration](#after-the-migration).
 
-Unit tests cover the image checks and patching, the key search, the protocol,
-the servers and the signal handling (`python -m unittest discover -s tests`).
+**Keep the run folder** the tool made (`fp2-migrate-<date>-<time>`). Its
+`backup/` folder is the unit's exact flash, the way back over serial. It
+also holds the unit's Wi-Fi details and HomeKit keys, so keep it private.
 
-## What you need
+**If the run stops before the bootstrap is installed**, the FP2 is still
+on its stock firmware: unplug it, plug it back in and run the tool again.
+[Troubleshooting](#troubleshooting) lists the messages and what to do.
 
-- **Linux with NetworkManager**, Python 3.10 or newer, and `sudo`. `doctor`
-  checks for `nmcli`, `iw`, `busctl` and `dnsmasq` (NetworkManager needs
-  `dnsmasq` to share a hotspot).
-- **A Wi-Fi adapter with AP mode.** The tool takes it over for the run. A USB
-  dongle keeps your computer's own connection up; with a single adapter, that
-  connection drops for the run (about 10 minutes). Which adapters work:
-  [Choosing a Wi-Fi adapter](#choosing-a-wi-fi-adapter).
-- **The FP2 within a few metres**, and its power lead.
-- **The Wi-Fi name and password** the FP2 should join. They go only to the FP2.
-- **An ESPHome Device Builder** (the Home Assistant add-on or standalone).
-- **Internet access** on the first run, to download Aqara's stock app (unless
-  you pass `--stock-image`) and the payloads (unless you pass `--payload-dir`).
+## After the migration
 
-Nothing of Aqara's ships with the tool. It needs Aqara's firmware-wide pairing
-key and reads it from a stock FP2 app image: by default Aqara's own public
-copy of app 1.3.6 from Aqara's CDN, or a stock image you give it
-(`--stock-image`; app images and flash backups are on GitHub), or the app your
-Aqara account is offered (`--aqara-login`). The key is found by its SHA-256,
-so any stock build works.
+The FP2 is on your Wi-Fi as `fp2-migrated-xxxxxx`, running the bootstrap.
+The six hex digits are the end of the ESP32's own MAC, which your router's
+DHCP leases show. It isn't the MAC the tool prints when pairing: that one
+comes from the stock firmware, and differs.
+
+1. **Adopt it.** It shows as discovered in the ESPHome Device Builder.
+   Before you choose **Adopt**, check that `wifi_ssid` and `wifi_password`
+   in the Device Builder's `secrets.yaml` are right: with old ones, the unit
+   comes up as its `<name> fallback` hotspot instead, whose captive portal
+   (192.168.4.1) takes the right ones. Adopt writes a config that pulls in
+   [examples/fp2-migrated.yaml](../examples/fp2-migrated.yaml), adds your
+   Wi-Fi secrets and a new API encryption key, and installs it over Wi-Fi.
+2. **Not discovered?** Discovery uses mDNS, which often doesn't cross VLANs.
+   Copy [examples/fp2-migrated.yaml](../examples/fp2-migrated.yaml) into a
+   new config and add:
+   - `wifi:` with `ssid`, `password`, and `use_address:` set to the unit's
+     address from your router,
+   - `api: encryption: key:`,
+   - an OTA password, if you like.
+
+   Then install it over Wi-Fi. The bootstrap accepts this first install
+   without a password.
+3. **Home Assistant.** Add the device with the ESPHome integration. Then set
+   `mounting_position` and draw your zones in the card
+   ([configuration.md](configuration.md), [dashboard.md](dashboard.md)).
+4. **Optional: update the radar firmware** ([radar-ota.md](radar-ota.md)).
+   A unit that was never added to the Aqara app can still get Aqara's latest
+   radar image through the Aqara FP2 integration, as long as at least one FP2
+   is on your Aqara account
+   ([Firmware from your Aqara account](radar-ota.md#firmware-from-your-aqara-account)).
+
+## Going back to stock
+
+### Over Wi-Fi
+
+A migrated unit still has Aqara's bootloader, partition table and `fctry`.
+Only its app slots hold ESPHome. So Aqara's app can go back the same way
+ESPHome updates arrive, with one command from any machine that can reach the
+FP2. It needs no root, no hotspot and no ESP32 board:
+
+```bash
+fp2-migrate restore-stock 192.168.1.50        # the FP2's address under ESPHome
+```
+
+1. **Before you start**, set **Operating Mode** to Zone Detection. The radar
+   keeps its mode across restarts.
+2. **The tool gets Aqara's app:** its CDN copy of 1.3.6 by default, the app
+   in `--stock-image` (a stock app image, or your backup's `flash.bin`, from
+   which it takes the slot holding the stock app), or the app from
+   `--aqara-login`. It refuses anything that isn't the FP2's stock app
+   (project `aqara`, with Aqara's FP2 key inside) or doesn't pass the image
+   check.
+3. **It sends the app** over ESPHome's native OTA (port 3232). It asks for
+   the OTA password if the device has one. The FP2 checks the image before it
+   switches; if it refuses, it stays on ESPHome.
+4. **The FP2 restarts into the stock app, in setup mode**, and its hotspot
+   `lumi-motion-agl001_miap…` appears. If it doesn't within a few minutes,
+   hold the button for about 10 s. Add it in the Aqara Home app, or migrate
+   it again with `fp2-migrate`. Remove the old device from Home Assistant's
+   ESPHome integration.
+
+**What comes back:** the stock app (1.3.6 unless you give another), with the
+unit's own `fctry` (calibration, HomeKit identity, serial), so it can be
+added to the Aqara app and HomeKit again. The radar keeps the build it has,
+which is Aqara's own.
+
+**Migrating it again** works as the first time, with one difference. The
+Wi-Fi that ESPHome saved outlives the stock app, so the bootstrap joins that
+network at once and never shows `fp2-migrate-setup`. The tool stops at that
+step after 120 s, while the bootstrap is already on your network as
+`fp2-migrated-xxxxxx`: install your config to it as usual. ESPHome stays in
+the other app slot until the stock app's next update overwrites it.
+
+**Limits:**
+- It's only for units migrated over the air. A unit flashed over serial has
+  ESPHome's own partition table and bootloader: go back over serial.
+- A device with `ota: encryption:` refuses the plain protocol the tool
+  speaks. Send the stock app with
+  `esphome upload --file <app>.bin --device <address>` instead.
+
+### Over serial: the exact flash
+
+The backup restores the unit's flash exactly as it was before the migration.
+Connect as in [install.md](install.md#3-connect-to-the-test-points), then
+write `flash.bin` back whole:
+
+```bash
+esptool --chip esp32 --port /dev/ttyUSB0 write_flash 0x0 backup/flash.bin
+```
+
+It is the unit's own flash, so the calibration, HomeKit identity and radar
+firmware copy come back with it.
+
+## Troubleshooting
+
+**Finding and pairing the FP2**
+
+- **The setup hotspot never shows.** A unit set up in the Aqara app doesn't
+  open it on power-up: hold the button for about 10 s. The window lasts 10
+  minutes after power-up; unplug and replug for a new one.
+- **"Paired", then "the FP2 joined no dispatcher".** On Linux, the hotspot's
+  firewall is closed. The tool handles firewalld and ufw; with plain
+  nftables, allow TCP 5050 and 8080 in on the hotspot adapter for the run.
+  With 2.5.7 and earlier, a gap of a minute or more between "Paired" and
+  "Hotspot … is up" has a different cause: the tool waited on a DNS lookup
+  of the hotspot address (issue #63). Update the tool, or add
+  `10.42.0.1 fp2migrate` to `/etc/hosts` for the run.
+- **"release vX has no fp2-migrate payloads".** That release doesn't carry
+  the two images the tool installs: it isn't published yet, or it is older
+  than the tool (releases before v2.2.0 never had them). A new release gets
+  them a few minutes after it is published, once CI has built them. Pass
+  `--release` with a release whose assets list `payloads.json`, or build them
+  yourself ([Building the payloads](#building-the-payloads)) and pass
+  `--payload-dir`. The tool checks this before it downloads anything else or
+  touches the network, and `doctor` checks it too.
+
+**The ESP32 board**
+
+- **"no USB serial ports found", or the board isn't listed.** Use a USB
+  data cable: some cables only charge. On Windows, a board with a CP210x or
+  CH340 USB-to-serial chip may need that chip's driver.
+- **Permission denied on the port (Linux).** Add yourself to the group that
+  owns it (`dialout` on Debian, Ubuntu and Fedora; `uucp` on Arch), then log
+  out and back in.
+- **Flashing can't connect.** Hold the board's BOOT button while you plug it
+  in (or press RESET while holding BOOT), then flash again. If the board
+  doesn't restart by itself after flashing, press RESET or replug it.
+- **`doctor` can't talk to the bridge.** Check the image matches the chip
+  and the USB port you're using: a `usb_jtag` or `usb_cdc` image needs the
+  chip's own USB port, and a `uart0` image needs the board's USB-to-serial
+  port ([Which bridge image](#which-bridge-image)).
+- **"ESP32 serial CRC error" warnings** with a `uart0` image. The serial
+  link is losing bytes. Try a lower `--esp32-baud` (230400 or 115200) and a
+  shorter cable. Native USB images don't use a baud rate.
+
+**Linux with a Wi-Fi adapter**
+
+- **"The scan didn't refresh".** NetworkManager refused the rescan. The tool
+  needs root for real scans; without it NetworkManager returns a cache that
+  can be minutes old.
+- **"choose the adapter with --interface".** More than one adapter could be
+  used, or none is free. `doctor` lists them.
+- **"no Wi-Fi adapter with AP mode".** None of your adapters can run a
+  hotspot. See [Choosing a Wi-Fi adapter](#choosing-a-wi-fi-adapter), or use
+  an ESP32 board.
+
+**During and after the run**
+
+- **The canary never reports in.** The backup firmware points the boot back
+  at stock before it does anything else, so the FP2 runs stock again: run
+  the tool again. `canary.log` has what it sent.
+- **`fp2-migrate-setup` stays after the Wi-Fi step.** The Wi-Fi name or
+  password was wrong, or the network is out of range. Join that hotspot from
+  a phone and enter them there.
+- **Ambient Light stays unknown and an LED glows faintly** after a
+  migration with 2.3.0. The stock firmware dims its LEDs with PWM, which
+  survives the software restarts of the migration, and the light sensor
+  pauses while an LED is lit. Unplug the FP2 and plug it back in once. Later
+  releases switch such an LED off at boot.
+- **Home Assistant can't resolve the new name** just after the migration.
+  Its DNS cache can keep a "not found" answer from a lookup made before the
+  DHCP lease was registered. Use the address for the first install, or
+  restart HA's DNS plugin.
+
+## Reference
+
+The rest of this page is detail: which hardware to pick, every command and
+option, what the tool changes, how it works, and what has been tested.
+
+### Which bridge image
+
+Each [release](https://github.com/JameZUK/esphome_fp2_ng/releases/latest)
+has nine bridge images, with their checksums in `SHA256SUMS.txt`. Pick by
+the chip on your board and the USB port you plug into:
+
+| Your board | Plugged into | Image |
+|------------|--------------|-------|
+| ESP32-C3, C6 or S3 | The chip's own USB port. It shows as "USB JTAG/serial debug unit" | `fp2-bridge-esp32c3-usb_jtag.bin` (or `esp32c6`, `esp32s3`) |
+| ESP32-S2 | The chip's own USB port | `fp2-bridge-esp32s2-usb_cdc.bin` |
+| Any of them, including the classic ESP32 | A USB-to-serial chip on the board (CP2102, CH340, FTDI); often labelled UART or COM | `fp2-bridge-<chip>-uart0.bin`, for example `fp2-bridge-esp32-uart0.bin` |
+
+- **Not sure which chip?** It is printed on the module, and `esptool`
+  prints it (`Chip is …`) when `fp2-migrate flash-bridge` connects.
+- **Flash and memory:** 2 MB of flash or more. No PSRAM needed.
+- **What has been tested:** an ESP32-C3 on its own USB port, end to end. A
+  classic ESP32 over a CP2102 has passed `doctor` and pairing, and run the
+  backup canary. The S2, S3 and C6 images build in CI but haven't done a
+  migration yet; please report how it goes.
+- **Speed:** the 16 MB backup takes about a minute over the C3's USB port
+  (0.30 to 0.36 MB/s). A `uart0` image runs at 460800 baud by default
+  (`--esp32-baud`).
+
+To build an image yourself, see
+[The ESP32 bridge firmware](#the-esp32-bridge-firmware).
 
 ### Choosing a Wi-Fi adapter
 
-The adapter joins the FP2's setup hotspot, then runs the tool's own hotspot
-for the FP2 to join. So it needs:
+For the Linux way only. The adapter joins the FP2's setup hotspot, then runs
+the tool's own hotspot for the FP2 to join. So it needs:
 
 - **AP (access point) mode on 2.4 GHz.** The FP2's ESP32 has 2.4 GHz only,
   and the tool's hotspot runs on channel 6. 5 GHz doesn't matter.
@@ -124,11 +372,11 @@ for the FP2 to join. So it needs:
 `hotspot OK` or `no AP mode`. By hand, `iw list` shows `* AP` under
 "Supported interface modes" for an adapter that can do it.
 
-**Which kind.**
+**Which kind:**
 - **A USB dongle is best:** your computer stays on its own Wi-Fi.
 - **A laptop's built-in card** works if it has AP mode, but your Wi-Fi drops
-  for the run. Many Intel cards (`iwlwifi`) do: `doctor` reports
-  `hotspot OK` for the Intel card in the test laptop, though no run used it.
+  for the run (about 10 minutes). Many Intel cards (`iwlwifi`) do; a user
+  migrated a unit with one as the only adapter.
 
 Adapters with in-kernel drivers and AP mode:
 
@@ -158,65 +406,83 @@ A Raspberry Pi's built-in Wi-Fi (`brcmfmac`) has AP mode, and Raspberry Pi
 OS uses NetworkManager, so a Pi may do as the migration machine. That is
 untried.
 
-Going back to stock (`restore-stock`) needs no special adapter: it runs from
-any machine that can reach the FP2 on your network.
-
-## What changes
-
-On the FP2:
-
-- **The stock firmware is replaced.** `fp2-migrate restore-stock` puts
-  Aqara's app back over Wi-Fi. The backup restores the exact flash, over
-  serial ([Going back to stock](#going-back-to-stock)).
-- **It leaves the Aqara app and HomeKit.** Setup mode needs a unit that isn't
-  set up, so a unit in use is reset.
-- **The stock bootloader stays.** ESPHome runs on it, but it has no OTA
-  rollback: ESPHome logs `Bootloader too old for OTA rollback`. A bad ESPHome
-  build still ends in ESPHome's safe mode, as usual.
-- **The stock partition table stays.** It has `fctry` and `mcu_ota` where the
-  component looks for them, and two 2 MB app slots. App OTA never writes the
-  table, so normal ESPHome updates are fine. Never serial-flash a migrated
-  unit with a factory image built from a config without `partitions:`: that
-  writes ESPHome's default table, which has no `fctry` or `mcu_ota`.
-- **The radar firmware and `fctry` are untouched.**
-
-On your computer, for the run only, all undone at the end (also after an
-error, Ctrl-C, `kill` or a closed terminal):
-
-- NetworkManager profiles named `fp2migrate-*` (the FP2's setup hotspot, the
-  tool's own hotspot, the bootstrap's hotspot).
-- The adapter's autoconnect is off, so NetworkManager can't move it to a
-  saved network mid-run.
-- TCP 5050 and 8080 are opened on the hotspot's firewall zone (firewalld) or
-  interface (ufw), runtime-only.
-- Two servers on those ports, bound to the hotspot's address (10.42.0.1) so
-  nothing on your other networks can reach them: a fake Aqara dispatcher and
-  an HTTP server for the images and the canary's log.
-
-Files it keeps: the run folder, and a cache in `~/.cache/fp2-migrate` (the
-stock app, and payloads per release).
-
-## Install
+### Install
 
 From GitHub with pipx (recommended):
 
 ```bash
 pipx install "git+https://github.com/JameZUK/esphome_fp2_ng#subdirectory=tools/fp2-migrate"
+pipx inject fp2-migrate pyserial esptool      # only for an ESP32 board
 ```
 
-Or from a checkout: `pipx install ./tools/fp2-migrate`, or into any venv with
-`pip install ./tools/fp2-migrate`. The only dependency is `cryptography`.
+Or from a checkout: `pipx install ./tools/fp2-migrate`, or into any venv
+with `pip install ./tools/fp2-migrate`. The only required dependency is
+`cryptography`; `pyserial` and `esptool` are needed only for an ESP32 board.
 
-The tool needs root. Run it as yourself: it re-runs itself through `sudo`
-with the same Python, so a pipx or venv install keeps its packages. Set
-`FP2MIGRATE_NO_SUDO=1` to make it stop instead of calling `sudo`.
+To update, run the same `pipx install` line with `--force`.
 
-## Running a migration
+**Root (Linux way only).** Run the tool as yourself: it re-runs itself
+through `sudo` with the same Python, so a pipx or venv install keeps its
+packages. Set `FP2MIGRATE_NO_SUDO=1` to make it stop instead of calling
+`sudo`. With `--esp32-port` it never needs root.
+
+### Commands and options
+
+```
+fp2-migrate [global options] [run | backup | restore-stock HOST | doctor | key | ports | flash-bridge FILE] [command options]
+```
+
+| Command | What it does |
+|---------|--------------|
+| `run` (default) | Back up, then install the ESPHome bootstrap (or your image) |
+| `backup` | Back up the full flash, then return the FP2 to stock |
+| `restore-stock HOST` | Put Aqara's stock app back on a migrated FP2 that runs ESPHome at HOST, over Wi-Fi (no root needed) |
+| `doctor` | Check this machine (or, with `--esp32-port`, the ESP32 board) and that the payloads can be found |
+| `key` | Only find Aqara's key (no root needed) |
+| `ports` | List USB serial ports, marking the likely ESP32 boards |
+| `flash-bridge FILE` | Flash a bridge image to the board with `esptool` (`--chip`, default `auto`; `--flash-baud`, default 460800) |
+
+Global options:
+
+| Option | Default | What it does |
+|--------|---------|--------------|
+| `--esp32-port DEVICE` | | Use an ESP32 board on this serial port as the radio, or `auto` to find it |
+| `--esp32-baud RATE` | 460800 | Serial speed for a `uart0` image (ignored on native USB) |
+| `--interface`, `-i` IFACE | the only free adapter with AP mode | The Wi-Fi adapter to use (Linux way) |
+| `--stock-image FILE` | Aqara's CDN copy of app 1.3.6 | A stock app image or a stock 16 MB flash backup: Aqara's key is read from it, and `restore-stock` installs its app |
+| `--aqara-login` | | Get the stock app from your Aqara account (asks for the login; used once, not stored) |
+| `--region` | `EU` | Aqara account region: `AU`, `CN`, `EU`, `KR`, `RU`, `US` |
+| `--release TAG` | `v` + the tool's version | The esphome_fp2_ng release to download the payloads from |
+| `--payload-dir DIR` | | Use local payload builds instead (`fp2-backup-canary.bin`, `fp2-bootstrap.bin`) |
+| `--workdir DIR` | `./fp2-migrate-<date>-<time>` | Where the logs and the backup go |
+| `--yes`, `-y` | | Don't ask for confirmation |
+| `--verbose`, `-v` | | Print diagnostic logs |
+| `--version` | | Print the version |
+
+`run` options:
+
+| Option | What it does |
+|--------|--------------|
+| `--no-backup` | Skip the backup. Not recommended: the backup is the only way back to the exact flash |
+| `--image FILE` | Install this ESPHome app image (`firmware.ota.bin`) instead of the bootstrap. It must be an ESP32 app for 16 MB flash, at most 2 MB; DIO 40 MHz matches the stock bootloader |
+| `--wifi-ssid NAME` | The FP2's Wi-Fi name (asked for if not given; the password is always asked for) |
+| `--no-wifi` | Skip the Wi-Fi step: join `fp2-migrate-setup` from a phone and pick the network in its captive portal |
+
+Exit codes: 0 done, 1 stopped with an error, 130 interrupted.
+
+Where the key comes from: nothing of Aqara's ships with the tool. It needs
+Aqara's firmware-wide pairing key and reads it from a stock FP2 app image. By
+default that is Aqara's own public copy of app 1.3.6, from Aqara's CDN. You
+can give a stock image instead (`--stock-image`; app images and flash
+backups are on GitHub), or use the app your Aqara account is offered
+(`--aqara-login`). The key is found by its SHA-256, so any stock build works.
+
+### What it does, step by step
 
 `fp2-migrate` with no command is `fp2-migrate run`. What happens, and what it
 prints:
 
-1. **Checks.** It picks the adapter, finds Aqara's key ("Stock key found in
+1. **Checks.** It picks the radio, finds Aqara's key ("Stock key found in
    …") and loads the payloads (from the release, checked against its
    `payloads.json`, or from `--payload-dir`). It asks for the FP2's Wi-Fi and
    confirms the plan.
@@ -225,19 +491,19 @@ prints:
 3. **Pairing.** It joins that hotspot and sends the pairing message, which
    points the FP2 at the tool's own WPA2 hotspot (`fp2-migrate-xxxx`, a new
    name and password each run). "Paired (model lumi.motion.agl001, mac …)".
-4. **Backup.** The FP2 joins the tool's hotspot and connects to the
-   dispatcher, which pushes the backup canary ("Pushed
-   fp2-backup-canary.bin"). The stock updater downloads it, installs it in the
-   spare slot and reboots. The tool keeps its hotspot up until the FP2 has
-   left it, because a unit that loses the network before it commits the image
-   keeps stock. The canary points the boot back at stock, holds the LED on for
-   3 s, joins the hotspot and reports in ("Backup canary is online"). The tool
-   downloads the 16 MB flash, checks it against the canary's SHA-256, splits
-   it into partitions and tells the canary to reboot. The FP2 is on stock
-   again.
+4. **Backup.** The FP2 joins the tool's hotspot and connects to the tool's
+   stand-in for Aqara's server (the *dispatcher*), which pushes the backup
+   canary ("Pushed fp2-backup-canary.bin"). The FP2's own updater downloads
+   it, installs it in the spare slot and reboots. The tool keeps its hotspot
+   up until the FP2 has left it, because a unit that loses the network before
+   it commits the image keeps stock. The canary points the boot back at
+   stock, holds the LED on for 3 s, joins the hotspot and reports in ("Backup
+   canary is online"). The tool downloads the 16 MB flash, checks it against
+   the canary's SHA-256, splits it into partitions and tells the canary to
+   reboot. The FP2 is on stock again.
 5. **Setup mode again.** The stock firmware returns to setup mode by itself.
-   On both units migrated with the tool, that took 5–12 s. If it hasn't after
-   a few minutes, unplug it and plug it back in.
+   On the units migrated with the tool, that took 5 to 12 s. If it hasn't
+   after a few minutes, unplug it and plug it back in.
 6. **Migration.** Pairing and push again, this time the ESPHome bootstrap
    ("Pushed fp2-bootstrap.bin"). After its reboot the bootstrap opens
    `fp2-migrate-setup`. The tool joins it, gives the FP2 your Wi-Fi details
@@ -257,18 +523,73 @@ Each wait has a limit, and the message says what went wrong:
 | The bootstrap's hotspot appearing | 120 s |
 | The bootstrap moving to your Wi-Fi | 90 s |
 
-If anything fails after the canary has started, the FP2 is on stock: the
-canary points the boot back at stock before anything else, and reboots into
-it after 30 idle minutes. Run the tool again.
+If anything fails while the canary runs, the FP2 is on stock: the canary
+points the boot back at stock before anything else, and reboots into it
+after 30 idle minutes (or when you unplug it). Run the tool again.
 
-## Example run
+### What changes
 
-A real run, from 2026-11-30: the third unit migrated, and the first with the
-tool's own Wi-Fi step. The unit had never been added to the Aqara app. This is
-its `run.log`, with the MACs, hotspot names, hashes, home folder and Wi-Fi
-name replaced and the download's progress lines shortened. The times are as
-recorded. The two prompts aren't in `run.log`; they're shown where they
-appear. The password doesn't echo, and the tool never writes it down.
+On the FP2:
+
+- **The stock firmware is replaced.** `fp2-migrate restore-stock` puts
+  Aqara's app back over Wi-Fi. The backup restores the exact flash, over
+  serial ([Going back to stock](#going-back-to-stock)).
+- **It leaves the Aqara app and HomeKit.** Setup mode needs a unit that isn't
+  set up, so a unit in use is reset.
+- **The stock bootloader stays.** ESPHome runs on it, but it has no OTA
+  rollback: ESPHome logs `Bootloader too old for OTA rollback`. A bad ESPHome
+  build still ends in ESPHome's safe mode, as usual.
+- **The stock partition table stays.** It has `fctry` and `mcu_ota` where the
+  component looks for them, and two 2 MB app slots. App OTA never writes the
+  table, so normal ESPHome updates are fine. Never serial-flash a migrated
+  unit with a factory image built from a config without `partitions:`: that
+  writes ESPHome's default table, which has no `fctry` or `mcu_ota`.
+- **The radar firmware and `fctry` are untouched.**
+
+On your computer, **with an ESP32 board**: nothing but the files below. The
+board runs the hotspots, and the tool's two servers reach the FP2 through it.
+
+On your computer, **the Linux way**, for the run only. All of it is undone
+at the end, also after an error, Ctrl-C, `kill` or a closed terminal:
+
+- NetworkManager profiles named `fp2migrate-*` (the FP2's setup hotspot, the
+  tool's own hotspot, the bootstrap's hotspot).
+- The adapter's autoconnect is off, so NetworkManager can't move it to a
+  saved network mid-run.
+- TCP 5050 and 8080 are opened on the hotspot's firewall zone (firewalld) or
+  interface (ufw), runtime-only.
+- Two servers on those ports, bound to the hotspot's address (10.42.0.1) so
+  nothing on your other networks can reach them: the stand-in dispatcher and
+  an HTTP server for the images and the canary's log.
+
+Files it keeps: the run folder, and a cache in `~/.cache/fp2-migrate` (the
+stock app, and payloads per release).
+
+### Files it writes
+
+In the run folder (mode 0700, owned by you):
+
+| File | Contents |
+|------|----------|
+| `run.log` | Everything the tool printed |
+| `canary.log` | The canary's own log, sent over the hotspot |
+| `backup/flash.bin` | The whole 16 MB flash as the stock updater left it |
+| `backup/partitions/<offset>-<label>.bin` | The same, split per partition (bootloader, table, nvs, otadata, both app slots, mcu_ota, fctry) |
+| `backup/manifest.json` | SHA-256 of the flash and of each partition, and the canary's report |
+| `backup/status.json` | The canary's report: chip, flash, slots, the boot revert, the as-found boot data |
+
+The backup holds the unit's Wi-Fi details, HomeKit keys and cloud
+certificates. Keep it private; never post it.
+
+### Example run
+
+A real run from 2026-11-30, the Linux way: the third unit migrated, and the
+first with the tool's own Wi-Fi step. The unit had never been added to the
+Aqara app. This is its `run.log`, with the MACs, hotspot names, hashes, home
+folder and Wi-Fi name replaced and the download's progress lines shortened.
+The times are as recorded. The two prompts aren't in `run.log`; they're shown
+where they appear. The password doesn't echo, and the tool never writes it
+down.
 
 ![The reference run in a terminal, rendered from its run.log](../images/migration-run.png)
 
@@ -346,7 +667,8 @@ Where the time went:
 | **Total** | 13:57:45 – 14:01:19 | **3 min 34 s** |
 
 The earlier run with `--no-wifi` took 3 min 10 s, with the same steps up to
-the bootstrap's hotspot.
+the bootstrap's hotspot. Over an ESP32-C3 board the whole run took about
+3 min 16 s, with the backup at 0.30 to 0.36 MB/s.
 
 What followed on that unit, from Home Assistant's history:
 
@@ -362,92 +684,7 @@ What followed on that unit, from Home Assistant's history:
 The ESPHome log of such an update is in
 [radar-ota.md](radar-ota.md#an-update-in-the-log).
 
-## Commands and options
-
-```
-fp2-migrate [global options] [run | backup | restore-stock HOST | doctor | key] [command options]
-```
-
-| Command | What it does |
-|---------|--------------|
-| `run` (default) | Back up, then install the ESPHome bootstrap (or your image) |
-| `backup` | Back up the full flash, then return the FP2 to stock |
-| `restore-stock HOST` | Put Aqara's stock app back on a migrated FP2 that runs ESPHome at HOST, over Wi-Fi (no root needed) |
-| `doctor` | Check this machine: root, tools, adapters, ports, firewall, and that the payloads can be found |
-| `key` | Only find Aqara's key (no root needed) |
-
-Global options:
-
-| Option | Default | What it does |
-|--------|---------|--------------|
-| `--interface`, `-i` IFACE | the only free adapter with AP mode | The Wi-Fi adapter to use |
-| `--stock-image FILE` | Aqara's CDN copy of app 1.3.6 | A stock app image or a stock 16 MB flash backup: Aqara's key is read from it, and `restore-stock` installs its app |
-| `--aqara-login` | | Get the stock app from your Aqara account (asks for the login; used once, not stored) |
-| `--region` | `EU` | Aqara account region: `AU`, `CN`, `EU`, `KR`, `RU`, `US` |
-| `--release TAG` | `v` + the tool's version | The esphome_fp2_ng release to download the payloads from |
-| `--payload-dir DIR` | | Use local payload builds instead (`fp2-backup-canary.bin`, `fp2-bootstrap.bin`) |
-| `--workdir DIR` | `./fp2-migrate-<date>-<time>` | Where the logs and the backup go |
-| `--yes`, `-y` | | Don't ask for confirmation |
-| `--version` | | Print the version |
-
-`run` options:
-
-| Option | What it does |
-|--------|--------------|
-| `--no-backup` | Skip the backup. Not recommended: the backup is the only way back to the exact flash |
-| `--image FILE` | Install this ESPHome app image (`firmware.ota.bin`) instead of the bootstrap. It must be an ESP32 app for 16 MB flash, at most 2 MB; DIO 40 MHz matches the stock bootloader |
-| `--wifi-ssid NAME` | The FP2's Wi-Fi name (asked for if not given; the password is always asked for) |
-| `--no-wifi` | Skip the Wi-Fi step: join `fp2-migrate-setup` from a phone and pick the network in its captive portal |
-
-Exit codes: 0 done, 1 stopped with an error, 130 interrupted.
-
-## Files it writes
-
-In the run folder (mode 0700, owned by you):
-
-| File | Contents |
-|------|----------|
-| `run.log` | Everything the tool printed |
-| `canary.log` | The canary's own log, sent over the hotspot |
-| `backup/flash.bin` | The whole 16 MB flash as the stock updater left it |
-| `backup/partitions/<offset>-<label>.bin` | The same, split per partition (bootloader, table, nvs, otadata, both app slots, mcu_ota, fctry) |
-| `backup/manifest.json` | SHA-256 of the flash and of each partition, and the canary's report |
-| `backup/status.json` | The canary's report: chip, flash, slots, the boot revert, the as-found boot data |
-
-The backup holds the unit's Wi-Fi details, HomeKit keys and cloud
-certificates. Keep it private; never post it.
-
-## After the migration
-
-The FP2 is on your Wi-Fi as `fp2-migrated-xxxxxx`, running the bootstrap. The
-six hex digits are the end of the ESP32's own MAC, which your router's DHCP
-leases show. It isn't the MAC the tool prints when pairing: that one comes
-from the stock firmware, and differs.
-
-1. **Adopt it.** In the ESPHome Device Builder it shows as discovered. Choose
-   **Adopt**. The Device Builder writes a config that pulls in
-   [examples/fp2-migrated.yaml](../examples/fp2-migrated.yaml) as a package,
-   adds your Wi-Fi secrets and a new API encryption key, and installs it
-   wirelessly. Check `wifi_ssid` and `wifi_password` in the Device Builder's
-   `secrets.yaml` first: with old ones the unit comes up as its
-   `<name> fallback` hotspot instead, whose captive portal (192.168.4.1)
-   takes the right ones.
-2. **Not discovered?** mDNS often doesn't cross VLANs. Copy
-   [examples/fp2-migrated.yaml](../examples/fp2-migrated.yaml) into a new
-   config, add `wifi:` (`ssid`, `password`, and `use_address:` with the unit's
-   address from your router), `api: encryption: key:` and, if you like, an OTA
-   password, then install it wirelessly. The bootstrap accepts that first
-   install without a password.
-3. **Home Assistant**: add the device with the ESPHome integration, then set
-   `mounting_position` and draw zones in the card
-   ([configuration.md](configuration.md), [dashboard.md](dashboard.md)).
-4. **Optional**: update the radar firmware ([radar-ota.md](radar-ota.md)).
-   A unit that was never added to the Aqara app can still get Aqara's latest
-   radar image, through the Aqara FP2 integration, as long as at least one
-   FP2 is on your Aqara account
-   ([Firmware from your Aqara account](radar-ota.md#firmware-from-your-aqara-account)).
-
-## How it works
+### How it works
 
 The stock firmware, read in Ghidra (stock app 1.3.3; 1.3.6 the same):
 
@@ -478,12 +715,21 @@ The tool (`tools/fp2-migrate/fp2migrate`):
 | `esphome_ota.py` | `restore-stock`: sends an image over ESPHome's native OTA (TCP 3232, the plain protocol) |
 | `aqara.py` | `--aqara-login`: logs in as the Aqara Home app and downloads the app offered to one of your FP2s |
 | `pairing.py` | The pairing datagram (UDP 10008) |
-| `server.py`, `coap.py`, `crypto.py` | The fake dispatcher (TCP 5050, CoAP framing, AES-CBC) and the image/log HTTP server (TCP 8080) |
+| `server.py`, `coap.py`, `crypto.py` | The stand-in dispatcher (TCP 5050, CoAP framing, AES-CBC) and the image/log HTTP server (TCP 8080) |
 | `espimage.py` | Checks an ESP32 app image (chip, revisions, size, checksum, SHA-256, flash settings); writes the hotspot details into the canary and re-signs it |
-| `net.py` | NetworkManager: adapters, fresh scans, joins, the hotspot, firewall ports, cleanup |
+| `net.py` | The Linux way: NetworkManager adapters, fresh scans, joins, the hotspot, firewall ports, cleanup |
+| `bridge_*.py` | The ESP32 way: the serial protocol to the board, its Wi-Fi commands, and the servers' connections carried over it |
 | `flows.py` | The steps: setup mode, pairing, delivery, backup, migration |
 | `backup.py` | Downloads, verifies and splits the backup |
 | `cli.py` | Commands, prompts, logging, sudo, signals |
+
+The ESP32 bridge firmware (`tools/fp2-migrate/bridge`, ESP-IDF 5.5) turns
+the board into a USB Wi-Fi radio for the tool. It joins networks and runs
+hotspots on command (10.42.0.1 on channel 6, as on Linux), and carries TCP
+and UDP connections between the FP2 and the tool's servers over the serial
+link. Frames are CRC-checked and each connection has its own flow control.
+Its transmit power is capped at 11 dBm, which is why the board should be
+near the FP2.
 
 The payloads (`tools/fp2-migrate/payloads`):
 
@@ -502,7 +748,29 @@ The payloads (`tools/fp2-migrate/payloads`):
   portal, the native API and OTA without a password, and a `dashboard_import`
   link to [examples/fp2-migrated.yaml](../examples/fp2-migrated.yaml).
 
-## Building the payloads
+### Test status
+
+| Part | Status |
+|------|--------|
+| The method: pairing, the dispatcher push, the stock updater, the stock bootloader booting ESP-IDF 5.5 with Wi-Fi | CONFIRMED on three units (ESP32 rev 1.1, radar build 99): the first (stock app 1.3.3) on 2026-11-29 with the tool's prototype, two more on 2026-11-30 with the packaged tool |
+| Backup canary: boot revert first, full 16 MB backup verified by SHA-256, reboot to stock | CONFIRMED on all three units: the prototype's canary on the first, the packaged tool's patched canary on the other two. All three backups checked again afterwards: the whole image and each of its 10 partitions match its manifest. Also CONFIRMED in QEMU |
+| ESPHome on the stock bootloader, ESPHome OTA, radar update 99 → 100 afterwards | CONFIRMED on all three units |
+| Key sources: stock app image, stock flash backup, Aqara's CDN | CONFIRMED (real files) |
+| Wi-Fi layer: adapter detection, fresh scans, hotspot, firewalld ports, servers bound to the hotspot, cleanup (also after Ctrl-C and kill) | CONFIRMED on one machine (Fedora 44, NetworkManager, Realtek RTL8814AU USB dongle) |
+| The packaged tool migrating a unit end to end | CONFIRMED on two units (radar build 99, ESP32 rev 1.1), 2026-11-30: `fp2-migrate` 2.3.0 from the release, Fedora 44 with the RTL8814AU dongle. 3 min 10 s from the first scan to "Done" with `--no-wifi`; 3 min 34 s with the Wi-Fi step (below) |
+| The bootstrap on a unit, and its Wi-Fi step through the captive portal | CONFIRMED both ways, 2026-11-30: from a phone (`--no-wifi`), and by the tool itself (`--wifi-ssid`, password at its prompt), first time. The tool's step took 44 s, from starting to look for the bootstrap's hotspot to "The FP2 joined …" |
+| `restore-stock`: Aqara's app back over ESPHome's OTA | CONFIRMED on one unit (ESP32 rev 1.1, radar build 100), 2026-12-01: Aqara's CDN app 1.3.6 sent in 15 s, checked by the FP2 and booted; the unit came up on stock in setup mode, its hotspot visible without a button press. Finding the app in a 16 MB backup CONFIRMED on that unit's backup (offline). The round trip CONFIRMED the same day: `fp2-migrate run` then backed the restored unit up and installed the bootstrap, which joined the Wi-Fi ESPHome had saved, and the full config went on as usual (radar Ready, build 100). Not yet tried: adding a restored unit to the Aqara app; units with an OTA password |
+| Adoption in the ESPHome Device Builder | CONFIRMED by a user (issue #63), 2026-12-18: on the same LAN the Device Builder (Home Assistant add-on, ESPHome 2026.12.1) discovered the unit over mDNS, adopted it and installed the full firmware from `examples/fp2-migrated.yaml@v2.5.7` wirelessly. Not discovered on our own runs, where the units were on another VLAN; the hand-written config ([After the migration](#after-the-migration), step 2) CONFIRMED there, and Home Assistant's ESPHome integration then took the API key from the Device Builder |
+| Another machine and stock version | CONFIRMED by a user (issue #63), 2026-12-18: Arch Linux, Python 3.14, one Intel adapter (iwlwifi) running the hotspot, NetworkManager with dnsmasq and systemd-resolved; stock app 1.3.6, radar build 100; `fp2-migrate` 2.5.7. Backup and bootstrap went through once the hotspot address resolved locally; the two runs before stalled on the DNS lookup fixed in v2.6.0 |
+| `--aqara-login`: Aqara's key from the app your account is offered, instead of the CDN copy | CONFIRMED with a real Aqara account (EU), 2026-11-30, `fp2-migrate key`: the login, the account's FP2 list, the download of the app offered to one of them, and the key search, in about 1 s. The offered file was app 1.3.6, the same file as the CDN copy. It finds nothing when all your FP2s are on the latest app. The first try stopped after the key was found, on a cache left owned by root by an earlier run under sudo; fixed in the next release |
+| `--esp32-port`: USB ESP32 radio bridge (macOS, Windows, rootless Linux) | CONFIRMED on three units (ESP32-C3 USB-Serial-JTAG bridge, macOS host, 2026-12-19): `doctor`, full 16 MB flash backup verified by SHA-256 (46–57 s at ~0.30–0.36 MB/s), bootstrap install, and captive-portal Wi-Fi setup (~3 min 16 s end-to-end). Classic ESP32 CP2102 UART0 verified for `doctor` and pairing/canary; other ESP32 chips (S2, S3, C6) are OPEN (covered by host C ASan/UBSan and Python `fake_bridge.py` simulated 16 MB end-to-end tests) |
+| ufw, other distributions, other adapters | ufw: the tool opened its ports on a user's run (issue #63), but that run stopped on the DNS stall, so a migration through ufw is OPEN. The rest OPEN |
+
+Unit tests cover the image checks and patching, the key search, the protocol,
+the servers, the ESP32 bridge protocol and the signal handling
+(`python -m unittest discover -s tests`).
+
+### Building the payloads
 
 CI builds both payloads for every release and attaches them with
 `payloads.json` (their SHA-256), which the tool checks. To build them
@@ -515,11 +783,39 @@ tools/fp2-migrate/payloads/build.sh          # add "qemu" for the QEMU test cana
 fp2-migrate --payload-dir tools/fp2-migrate/payloads/out
 ```
 
-## Development and tests
+#### The ESP32 bridge firmware
+
+CI builds all nine bridge images for every release
+([.github/workflows/fp2-migrate-esp32.yml](../.github/workflows/fp2-migrate-esp32.yml)).
+To build one yourself with ESP-IDF 5.5, for example the C3 on its own USB
+port:
+
+```bash
+cd tools/fp2-migrate/bridge
+idf.py -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.usb_jtag" set-target esp32c3
+idf.py -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.usb_jtag" build
+cd build && python -m esptool --chip esp32c3 merge_bin -o fp2-bridge.bin @flash_args
+```
+
+Use `sdkconfig.defaults` alone for a `uart0` image, and add
+`sdkconfig.usb_cdc` instead of `sdkconfig.usb_jtag` for the S2's own USB
+port.
+
+### Development and tests
 
 ```bash
 cd tools/fp2-migrate
 python -m unittest discover -s tests
+```
+
+The bridge's protocol code also has C tests, built with the sanitizers as in
+CI:
+
+```bash
+cd tools/fp2-migrate
+cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ibridge/main \
+  bridge/main/bridge_proto.c bridge/main/bridge_flow.c bridge/host_tests/test_proto.c \
+  -o /tmp/test_proto && /tmp/test_proto
 ```
 
 The QEMU check used during development (not in CI, it needs a stock flash
@@ -528,105 +824,3 @@ stock bootloader and partition table, the stock app in slot 0 and the QEMU
 canary build (`build.sh qemu`, OpenCores Ethernet instead of Wi-Fi) patched
 into slot 1. The canary must boot, revert, serve a backup identical to the
 flash before boot, and reboot into stock.
-
-## Troubleshooting
-
-- **"release vX has no fp2-migrate payloads".** That release doesn't carry
-  the two images the tool pushes: it isn't published yet, or it is older than
-  the tool (releases before v2.2.0 never had them). A new release gets them a
-  few minutes after it is published, once CI has built them. Pass
-  `--release` with a release whose assets list `payloads.json`, or build them
-  yourself ([Building the payloads](#building-the-payloads)) and pass
-  `--payload-dir`. The tool checks this before it downloads anything else or
-  touches the network, and `doctor` checks it too.
-- **The setup hotspot never shows.** A unit set up in the Aqara app doesn't
-  open it on power-up: hold the button about 10 s. The window lasts 10
-  minutes after power-up; unplug and replug for a new one.
-- **"Paired", then "the FP2 joined no dispatcher".** The hotspot's firewall
-  is closed. The tool handles firewalld and ufw; with plain nftables, allow
-  TCP 5050 and 8080 in on the hotspot adapter for the run. With 2.5.7 and
-  earlier, a gap of a minute or more between "Paired" and "Hotspot … is up"
-  is a different cause: the tool waited on a DNS lookup of the hotspot
-  address (issue #63). Update the tool, or add `10.42.0.1 fp2migrate` to
-  `/etc/hosts` for the run.
-- **"The scan didn't refresh".** NetworkManager refused the rescan. The tool
-  needs root for real scans; without it NetworkManager returns a cache that
-  can be minutes old.
-- **"choose the adapter with --interface".** More than one adapter could be
-  used, or none is free. `doctor` lists them.
-- **"no Wi-Fi adapter with AP mode".** None of your adapters can run a
-  hotspot. See [Choosing a Wi-Fi adapter](#choosing-a-wi-fi-adapter).
-- **The canary never reports in.** It pointed the boot back at stock before
-  anything else, so the FP2 runs stock again: run the tool again.
-  `canary.log` has what it sent.
-- **`fp2-migrate-setup` stays after the Wi-Fi step.** The Wi-Fi name or
-  password was wrong, or the network is out of range. Join that hotspot from a
-  phone and enter them there.
-- **Ambient Light stays unknown and an LED glows faintly** after the
-  migration (with 2.3.0). The stock firmware dims its LEDs with PWM, which
-  survives the software restarts of the migration, and the light sensor
-  pauses while an LED is lit. Unplug the FP2 and plug it back in once. Later
-  releases switch such an LED off at boot.
-- **Home Assistant can't resolve the new name** just after the migration. Its
-  DNS cache can keep a "not found" answer from a lookup made before the DHCP
-  lease was registered. Use the address for the first install, or restart
-  HA's DNS plugin.
-
-## Going back to stock
-
-### Over Wi-Fi
-
-A migrated unit still has Aqara's bootloader, partition table and `fctry`;
-only its app slots hold ESPHome. ESPHome's own OTA writes any valid ESP32
-app into the spare slot, checks it and boots it, so Aqara's app goes back
-the way ESPHome updates arrive:
-
-```bash
-fp2-migrate restore-stock 192.168.1.50        # the FP2's address under ESPHome
-```
-
-1. **Before:** set **Operating Mode** to Zone Detection. The radar keeps its
-   mode across restarts.
-2. The tool gets Aqara's app: its CDN copy of 1.3.6 by default, or the app
-   from `--stock-image` (a stock app image, or your backup's `flash.bin`: it
-   takes the slot that holds the stock app), or from `--aqara-login`. It
-   refuses anything that isn't the FP2's stock app (project `aqara`, with
-   Aqara's FP2 key inside) or doesn't pass the image check.
-3. It sends the app over ESPHome's native OTA (port 3232; it asks for the
-   OTA password if the device has one). The FP2 checks the image before it
-   switches: if it refuses, it stays on ESPHome.
-4. The FP2 restarts into the stock app, in setup mode: its hotspot
-   `lumi-motion-agl001_miap…` appears. If it doesn't within a few minutes,
-   hold the button for about 10 s. Add it in the Aqara Home app, or migrate
-   it again with `fp2-migrate`. Remove the old device from Home Assistant's
-   ESPHome integration.
-
-What comes back: the stock app (1.3.6 unless you give another), with the
-unit's own `fctry` (calibration, HomeKit identity, serial), so it can be
-added to the Aqara app and HomeKit again.
-
-**Migrating it again** works as the first time, with one difference. The
-Wi-Fi that ESPHome saved outlives the stock app, so the bootstrap joins that
-network at once and never shows `fp2-migrate-setup`. The tool stops at that
-step after 120 s, while the bootstrap is already on your network as
-`fp2-migrated-xxxxxx`: install your config to it as usual. The radar keeps the build it has
-(Aqara's own). ESPHome stays in the other app slot until the stock app's
-next update overwrites it.
-
-Only for units migrated over the air. A unit flashed over serial has
-ESPHome's own partition table and bootloader: use serial. A device with
-`ota: encryption:` refuses the plain protocol the tool speaks: send the
-stock app with `esphome upload --file <app>.bin --device <address>`.
-
-### Over serial: the exact flash
-
-The backup restores the unit's flash exactly as it was before the migration.
-Connect as in [install.md](install.md#3-connect-to-the-test-points), then
-write `flash.bin` back whole:
-
-```bash
-esptool --chip esp32 --port /dev/ttyUSB0 write_flash 0x0 backup/flash.bin
-```
-
-It is the unit's own flash, so the calibration, HomeKit identity and radar
-firmware copy come back with it.

@@ -28,6 +28,22 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
+## Unreleased
+
+**Docs**
+
+- The over-the-air migration guide
+  ([ota-migration.md](ota-migration.md)) is rewritten to be easier to
+  follow. It starts with a choice between a spare ESP32 board (macOS,
+  Windows or Linux) and a Linux Wi-Fi adapter, then a quick start for each,
+  what happens during the run, and what to do after. Reference material
+  moved to the end, and it now covers the ESP32 bridge: which image to
+  flash, the `ports` and `flash-bridge` commands, `--esp32-port` and
+  `--esp32-baud`, and troubleshooting.
+- The README says a spare ESP32 board is all the migration needs, and its
+  quick start uses one. The feature list gives the wall mount's 20 × 16 zone
+  grid.
+
 ## 2026-12-20: v2.6.0
 
 Release v2.6.0.

@@ -23,11 +23,16 @@
 > flash, installs ESPHome, and hands it to the ESPHome Device Builder to
 > adopt. The case stays shut and the factory calibration stays intact.
 >
+> **All you need is a spare ESP32 board.** Plug any ESP32 dev board into a
+> Mac, Windows PC or Linux machine and it becomes the radio for the
+> migration. No special Wi-Fi adapter, no admin rights. A Linux machine with
+> a Wi-Fi adapter that can run a hotspot works too.
+>
 > **Easy to try: going back is one command.** Not for you?
 > `fp2-migrate restore-stock` puts Aqara's firmware back, over Wi-Fi as well
 > ([how](#try-it-keep-it-or-go-back)).
 >
-> *Linux only. Three units migrated so far, each at the first attempt
+> *Still new: units have migrated from Linux and from macOS so far
 > ([test status](docs/ota-migration.md#test-status)).*
 > [Quick start →](docs/ota-migration.md#quick-start)
 
@@ -63,7 +68,8 @@ Forked from [hansihe/esphome_fp2](https://github.com/hansihe/esphome_fp2).
 
 **Presence and zones**
 - Presence and motion for the whole room and for each zone (up to 30 zones).
-- Zones drawn on a 14 × 14 grid of 0.5 m cells, covering 7 m × 7 m.
+- Zones drawn on a grid of 0.5 m cells: 20 × 16 cells (10 m deep, 8 m wide)
+  on a wall mount, 14 × 14 (7 m × 7 m) in a corner.
 - Live people count, in total and per zone.
 - Posture per zone (standing, sitting, lying) and walking distance.
 - Excluded cells, interference spots and entrances. Excluded cells and
@@ -110,24 +116,29 @@ Forked from [hansihe/esphome_fp2](https://github.com/hansihe/esphome_fp2).
 
 **1. Put ESPHome on the FP2.** Pick one:
 
-- **Over the air, no disassembly** (three units so far;
-  [test status](docs/ota-migration.md#test-status)). On a Linux machine with
-  NetworkManager and a Wi-Fi adapter that can run a hotspot
-  ([which adapters](docs/ota-migration.md#choosing-a-wi-fi-adapter)):
+- **Over the air, no disassembly**
+  ([test status](docs/ota-migration.md#test-status)). With a spare ESP32
+  board, from macOS, Windows or Linux. Download the
+  [bridge image](docs/ota-migration.md#which-bridge-image) for your board
+  from the [latest release](https://github.com/JameZUK/esphome_fp2_ng/releases/latest),
+  then:
 
   ```bash
   pipx install "git+https://github.com/JameZUK/esphome_fp2_ng#subdirectory=tools/fp2-migrate"
-  fp2-migrate doctor   # checks the machine
-  fp2-migrate          # backs up the flash, then installs ESPHome
-
-  # Later, only if you want to go back: Aqara's firmware, over Wi-Fi
-  fp2-migrate restore-stock 192.168.1.50   # the FP2's address
+  pipx inject fp2-migrate pyserial esptool
+  fp2-migrate flash-bridge fp2-bridge-esp32c3-usb_jtag.bin --esp32-port auto   # once, with your board's image
+  fp2-migrate --esp32-port auto   # backs up the flash, then installs ESPHome
   ```
 
+  No ESP32 board? On Linux, a Wi-Fi adapter that can run a hotspot does the
+  same job ([which adapters](docs/ota-migration.md#choosing-a-wi-fi-adapter)):
+  run `fp2-migrate doctor`, then `fp2-migrate`.
+
   Then adopt the unit in the ESPHome Device Builder: it writes your config
-  from [examples/fp2-migrated.yaml](examples/fp2-migrated.yaml). The full
-  guide is in [docs/ota-migration.md](docs/ota-migration.md). Going back is
-  explained [below](#try-it-keep-it-or-go-back).
+  from [examples/fp2-migrated.yaml](examples/fp2-migrated.yaml). The
+  step-by-step guide is in [docs/ota-migration.md](docs/ota-migration.md).
+  Going back to stock is one command, explained
+  [below](#try-it-keep-it-or-go-back).
 - **Over serial.** Open the case, back up the stock flash twice and compare
   the copies, then flash ESPHome with the bundled 16 MB partition table.
   Erase with `erase_region 0x0 0x433000`; never use `erase_flash`. Then
@@ -217,13 +228,16 @@ are described in [scripts/README.md](scripts/README.md).
 
 ## Requirements
 
-- An Aqara FP2, a 3.3 V USB-serial adapter and a soldering iron, for the
-  one-off serial flash; or, for the over-the-air migration, Linux with
-  NetworkManager and a Wi-Fi adapter that can run a 2.4 GHz hotspot (AP
-  mode): see [which adapters work](docs/ota-migration.md#choosing-a-wi-fi-adapter).
-  A USB dongle is best. Going back to
-  stock (`fp2-migrate restore-stock`) needs only Python 3.10+ on a machine
-  that can reach the FP2.
+- An Aqara FP2, and one of:
+  - **for the over-the-air migration:** a spare ESP32 dev board (ESP32, S2,
+    S3, C3 or C6) and Python 3.10+ on macOS, Windows or Linux; or Linux with
+    NetworkManager and a Wi-Fi adapter that can run a 2.4 GHz hotspot
+    ([which adapters work](docs/ota-migration.md#choosing-a-wi-fi-adapter));
+  - **for the one-off serial flash:** a 3.3 V USB-serial adapter and a
+    soldering iron.
+
+  Going back to stock (`fp2-migrate restore-stock`) needs only Python 3.10+
+  on a machine that can reach the FP2.
 - ESPHome 2025.12 or newer with the ESP-IDF framework (tested with 2025.12.4
   and 2026.11.1). Changing the partition table over Wi-Fi needs 2026.11 or
   newer.
