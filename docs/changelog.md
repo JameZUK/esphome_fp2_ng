@@ -30,6 +30,17 @@ Compared with upstream it:
 
 ## Unreleased
 
+**Added**
+
+- **The card shows and edits the full 20 × 16 grid on a wall mount** (PR
+  #65 by mcuelenaere). The map used to stop at 7 m (a 14 × 14 window), so
+  the far end of a deeper room couldn't be seen or painted. On a
+  wall-mounted sensor the map now covers all 10 m × 8 m, and zones and the
+  other layers can be painted out to 10 m. Corner mounts keep the 14 × 14
+  window, and so does a sensor whose map is too large to include the full
+  grids. The heat map still covers the first 7 m. Update the integration
+  (or the card); sensors have sent the full grids since v2.3.0.
+
 **Fixed**
 
 - **fp2-migrate: the hotspot step could stall for about 2 minutes, so the
