@@ -125,11 +125,12 @@ class Session:
         self.say(f"Pushed {offer.name}; the FP2 is downloading it")
         _wait(self.servers.downloaded, 180, "the FP2 didn't finish downloading the image")
         self.say("Downloaded. Keeping the hotspot up while the FP2 installs it...")
+        # Keep the answer that saw it go: asking again can find the canary already back on the hotspot.
         end = time.monotonic() + 180
-        while time.monotonic() < end and self.wifi.stations():
+        while self.wifi.stations():
+            if time.monotonic() >= end:
+                raise FlowError("the FP2 is still on the hotspot 3 minutes after the download")
             time.sleep(self._station_poll_interval)
-        if self.wifi.stations():
-            raise FlowError("the FP2 is still on the hotspot 3 minutes after the download")
         self.say("The FP2 left the hotspot: it is rebooting into the new image")
         if self._post_leave_delay > 0:
             time.sleep(self._post_leave_delay)

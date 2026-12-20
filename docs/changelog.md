@@ -28,7 +28,17 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
-## Unreleased
+## 2026-12-20: v2.6.1
+
+Release v2.6.1.
+
+fp2-migrate fixes and a rewritten migration guide. fp2-migrate's hints now
+name options that work as typed, it points macOS and Windows users to a
+spare ESP32 board, and it no longer misreads a quick canary as the FP2
+never leaving the hotspot. The migration guide is easier to follow and
+says up front that a spare ESP32 board is all you need. Reinstall
+fp2-migrate for the fixes. Nothing changes on the sensor, in the
+integration or in the card.
 
 **Fixed**
 
@@ -48,6 +58,14 @@ Compared with upstream it:
     with `--interface`. It now says none can, and suggests an ESP32 board,
     as `doctor` does. When the bridge doesn't answer, the message says how
     to check the port, the firmware and the image.
+- **fp2-migrate could report that the FP2 never left the hotspot when it
+  had.** After the image download the tool waits for the FP2 to leave the
+  hotspot, then asked once more. If the backup canary had already rejoined
+  by then, the tool stopped with "still on the hotspot 3 minutes after the
+  download". On hardware the canary is away for seconds, so this was
+  unlikely; it now keeps the answer that saw the FP2 go. The bridge's
+  simulated FP2 in the tests also stays away until the tool has seen it go,
+  which fixes an intermittent CI failure on macOS.
 
 **Docs**
 
