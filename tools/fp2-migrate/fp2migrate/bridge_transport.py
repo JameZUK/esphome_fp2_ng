@@ -316,6 +316,7 @@ class BridgeTransport:
         self._pause_rx = threading.Event()
         self._rx_paused = threading.Event()
         self._parser = proto.FrameParser()
+        self._link: int | None = None  # proto.TRANSPORT_*, from INFO after the handshake
 
         self._reader = threading.Thread(target=self._read_loop, name="esp32-bridge-rx", daemon=True)
         self._reader.start()
@@ -499,14 +500,16 @@ class BridgeTransport:
             if self._ser.baudrate != initial_baud:
                 self._switch_local_baud(initial_baud)
             raise BridgeError(
-                f"ESP32 bridge did not respond to PING ({last_err}). "
-                "Check the serial port and ensure the fp2-migrate bridge firmware is flashed."
+                f"ESP32 bridge did not respond to PING ({last_err}). Check the port (`fp2-migrate ports`), "
+                "that the bridge firmware is on the board (`fp2-migrate flash-bridge`), and that the image "
+                "matches the USB port: usb_jtag or usb_cdc for the chip's own USB, uart0 for a USB-to-serial chip."
             )
 
         info = self.info()
         if target_baud and info.supports_baud_switch and info.baud != target_baud:
             if self.set_baud(target_baud):
                 info = self.info()
+        self._link = info.transport
         return info
 
     def info(self) -> proto.BridgeInfo:
@@ -694,10 +697,16 @@ class BridgeTransport:
                     )
             if self._parser.bad_crc_count > prev_bad:
                 _LOG.warning(
-                    "ESP32 serial CRC error (total=%d, dropped_bytes=%d) — try a lower --baud",
+                    "ESP32 serial CRC error (total=%d, dropped_bytes=%d): %s",
                     self._parser.bad_crc_count,
                     self._parser.dropped_bytes,
+                    self._crc_hint(),
                 )
+
+    def _crc_hint(self) -> str:
+        if self._link in (None, proto.TRANSPORT_UART0):
+            return "try a lower --esp32-baud (230400 or 115200) or a shorter cable"
+        return "try a shorter USB data cable, or another USB port without a hub"
 
     def _dispatch_frame(self, frame: proto.Frame) -> None:
         self._unresponsive = False

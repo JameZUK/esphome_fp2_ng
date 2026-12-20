@@ -76,11 +76,16 @@ def _give_back_cache() -> None:
 
 
 def _need_root() -> None:
-    """Re-run under sudo with this same interpreter (keeps a pipx/venv install's packages)."""
+    """The Linux way: re-run under sudo with this same interpreter (keeps a pipx/venv install's packages)."""
+    if not sys.platform.startswith("linux"):
+        name = {"darwin": "macOS", "win32": "Windows"}.get(sys.platform, platform.system())
+        sys.exit(f"Without --esp32-port, fp2-migrate needs Linux with NetworkManager. On {name}, use a spare "
+                 "ESP32 board as its radio: add --esp32-port auto (`fp2-migrate ports` lists the boards).")
     if os.geteuid() == 0:
         return
     if not shutil.which("sudo") or os.environ.get("FP2MIGRATE_NO_SUDO"):
-        sys.exit("fp2-migrate drives NetworkManager and the firewall: run it as root")
+        sys.exit("fp2-migrate drives NetworkManager and the firewall: run it as root, "
+                 "or use a spare ESP32 board with --esp32-port (no root needed)")
     print("fp2-migrate needs root for NetworkManager and the firewall; asking sudo...", flush=True)
     os.execvp("sudo", ["sudo", sys.executable, "-m", "fp2migrate", *sys.argv[1:]])
 
@@ -258,7 +263,8 @@ def cmd_doctor(args) -> int:
             print(f"        {d.iface}: {d.driver}{' (USB)' if d.usb else ''}, {d.state}"
                   f"{f' to {d.connection}' if d.connection else ''}, {'hotspot OK' if d.ap_capable else 'no AP mode'}")
         usable = [d for d in devs if d.ap_capable]
-        check(bool(usable), "a Wi-Fi adapter can run a hotspot", "no Wi-Fi adapter with AP mode")
+        check(bool(usable), "a Wi-Fi adapter can run a hotspot",
+              "no Wi-Fi adapter with AP mode; or use a spare ESP32 board (--esp32-port auto)")
         if usable and all(d.busy for d in usable):
             print("  note  the hotspot adapter is your active connection: it drops for the run (a few minutes)")
     except NetError as err:
@@ -473,46 +479,55 @@ def install_signal_handlers() -> None:
         signal.signal(signal.SIGHUP, _interrupt)
 
 
+def _add_global_options(p: argparse.ArgumentParser, *, after_command: bool = False) -> None:
+    """The global options. Each command takes them too (with no defaults of its own, so a value given
+    before the command stays), as `fp2-migrate restore-stock HOST --stock-image FILE` is how people type
+    what the tool's hints suggest."""
+    def d(value):
+        return argparse.SUPPRESS if after_command else value
+
+    src = p.add_mutually_exclusive_group()
+    src.add_argument("--stock-image", metavar="FILE", default=d(None),
+                     help="stock FP2 app image or stock flash backup: where Aqara's key is read from, and "
+                          "the app restore-stock installs (default: download app 1.3.6 from Aqara's CDN)")
+    src.add_argument("--aqara-login", action="store_true", default=d(False),
+                     help="get the stock app from your Aqara account instead")
+    p.add_argument("--region", default=d("EU"), choices=sorted(aqara.REGIONS), help="Aqara account region")
+    p.add_argument("--interface", "-i", default=d(None),
+                   help="Wi-Fi adapter to use (default: the only free one with AP mode)")
+    p.add_argument("--esp32-port", metavar="DEVICE", default=d(None),
+                   help="use an ESP32 USB Wi-Fi bridge on this serial port (or 'auto') instead of Linux NetworkManager")
+    p.add_argument("--esp32-baud", type=int, default=d(DEFAULT_ESP32_BAUD),
+                   help=f"target UART0 baud rate for the ESP32 bridge (default: {DEFAULT_ESP32_BAUD}; ignored on native USB)")
+    p.add_argument("--release", default=d(f"v{__version__}"), help="esphome_fp2_ng release to take the payloads from")
+    p.add_argument("--payload-dir", metavar="DIR", default=d(None), help="use local payload builds instead of the release")
+    p.add_argument("--workdir", metavar="DIR", default=d(None),
+                   help="where logs and the backup go (default: ./fp2-migrate-<time>)")
+    p.add_argument("--yes", "-y", action="store_true", default=d(False), help="don't ask for confirmation")
+    p.add_argument("--verbose", "-v", action="store_true", default=d(False), help="print verbose diagnostic logs")
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="fp2-migrate", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
-    src = p.add_mutually_exclusive_group()
-    src.add_argument("--stock-image", metavar="FILE",
-                     help="stock FP2 app image or stock flash backup: where Aqara's key is read from, and "
-                          "the app restore-stock installs (default: download app 1.3.6 from Aqara's CDN)")
-    src.add_argument("--aqara-login", action="store_true",
-                     help="get the stock app from your Aqara account instead")
-    p.add_argument("--region", default="EU", choices=sorted(aqara.REGIONS), help="Aqara account region")
-    p.add_argument("--interface", "-i", help="Wi-Fi adapter to use (default: the only free one with AP mode)")
-    p.add_argument("--esp32-port", metavar="DEVICE",
-                   help="use an ESP32 USB Wi-Fi bridge on this serial port (or 'auto') instead of Linux NetworkManager")
-    p.add_argument("--esp32-baud", type=int, default=DEFAULT_ESP32_BAUD,
-                   help=f"target UART0 baud rate for the ESP32 bridge (default: {DEFAULT_ESP32_BAUD}; ignored on native USB)")
-    p.add_argument("--release", default=f"v{__version__}", help="esphome_fp2_ng release to take the payloads from")
-    p.add_argument("--payload-dir", metavar="DIR", help="use local payload builds instead of the release")
-    p.add_argument("--workdir", metavar="DIR", help="where logs and the backup go (default: ./fp2-migrate-<time>)")
-    p.add_argument("--yes", "-y", action="store_true", help="don't ask for confirmation")
-    p.add_argument("--verbose", "-v", action="store_true", help="print verbose diagnostic logs")
+    _add_global_options(p)
     sub = p.add_subparsers(dest="cmd")
 
     r = sub.add_parser("run", help="back up, then migrate to ESPHome (the default)")
-    r.add_argument("--esp32-port", metavar="DEVICE", default=argparse.SUPPRESS, help="ESP32 bridge serial port")
-    r.add_argument("--esp32-baud", type=int, default=argparse.SUPPRESS, help="ESP32 bridge target UART0 baud rate")
+    _add_global_options(r, after_command=True)
     r.add_argument("--no-backup", action="store_true", help="skip the full-flash backup")
     r.add_argument("--image", metavar="FILE", help="install this ESPHome firmware (.ota.bin) instead of the bootstrap")
     r.add_argument("--wifi-ssid", help="Wi-Fi for the bootstrap (asked for if not given)")
     r.add_argument("--no-wifi", action="store_true", help="leave Wi-Fi setup to the bootstrap's hotspot")
 
     bk = sub.add_parser("backup", help="back up the full flash and return the FP2 to stock")
-    bk.add_argument("--esp32-port", metavar="DEVICE", default=argparse.SUPPRESS, help="ESP32 bridge serial port")
-    bk.add_argument("--esp32-baud", type=int, default=argparse.SUPPRESS, help="ESP32 bridge target UART0 baud rate")
+    _add_global_options(bk, after_command=True)
 
     doc = sub.add_parser("doctor", help="check this machine (or ESP32 bridge) can run a migration")
-    doc.add_argument("--esp32-port", metavar="DEVICE", default=argparse.SUPPRESS, help="ESP32 bridge serial port")
-    doc.add_argument("--esp32-baud", type=int, default=argparse.SUPPRESS, help="ESP32 bridge target UART0 baud rate")
+    _add_global_options(doc, after_command=True)
 
-    sub.add_parser("key", help="only check that Aqara's key can be found")
+    _add_global_options(sub.add_parser("key", help="only check that Aqara's key can be found"), after_command=True)
     sub.add_parser("ports", help="list detected USB serial ports for --esp32-port")
 
     fl = sub.add_parser("flash-bridge", help="flash a merged ESP32 bridge firmware .bin via esptool")
@@ -524,6 +539,7 @@ def build_parser() -> argparse.ArgumentParser:
     rs = sub.add_parser("restore-stock", help="put Aqara's stock firmware back on a migrated FP2, over Wi-Fi")
     rs.add_argument("host", help="the FP2's address while it runs ESPHome (IP or hostname)")
     rs.add_argument("--port", type=int, default=esphome_ota.PORT, help="ESPHome OTA port")
+    _add_global_options(rs, after_command=True)
     return p
 
 
@@ -534,6 +550,8 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(raw_argv)
     if args.cmd is None:
         args = p.parse_args([*raw_argv, "run"])
+    if args.stock_image and args.aqara_login:  # one before the command, one after
+        p.error("argument --aqara-login: not allowed with argument --stock-image")
     if args.verbose:
         logging.basicConfig(level=logging.INFO, format="[%(name)s] %(message)s")
     bridge_errors: tuple[type[BaseException], ...] = ()

@@ -93,7 +93,8 @@ def wifi_devices() -> list[WifiDevice]:
 def pick_device(name: str | None) -> WifiDevice:
     devs = wifi_devices()
     if not devs:
-        raise NetError("no Wi-Fi adapter managed by NetworkManager")
+        raise NetError("no Wi-Fi adapter managed by NetworkManager; "
+                       "or use a spare ESP32 board as the radio (--esp32-port auto)")
     if name:
         for d in devs:
             if d.iface == name:
@@ -102,6 +103,9 @@ def pick_device(name: str | None) -> WifiDevice:
     free = [d for d in devs if d.ap_capable and not d.busy]
     if len(free) == 1:
         return free[0]
+    if not any(d.ap_capable for d in devs):
+        raise NetError("no Wi-Fi adapter with AP mode (" + ", ".join(f"{d.iface}: {d.driver}" for d in devs)
+                       + "); use one that can run a hotspot, or a spare ESP32 board (--esp32-port auto)")
     raise NetError("choose the adapter with --interface: " + ", ".join(
         f"{d.iface} ({d.driver}{', USB' if d.usb else ''}, {d.state}{', AP' if d.ap_capable else ', no AP mode'})"
         for d in devs))
