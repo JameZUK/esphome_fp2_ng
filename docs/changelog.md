@@ -28,10 +28,14 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
-## Unreleased
+## 2026-12-22: v2.7.0
 
-Update the Aqara FP2 integration, or the card if you use it on its own. The
-sensor needs no new firmware.
+Release v2.7.0.
+
+Live positions can now show on the card without Home Assistant recording
+them, and `auto_tracking` no longer leaves live tracking on after the card is
+closed. Update the Aqara FP2 integration, or the card if you use it on its
+own. The sensor needs no new firmware, and fp2-migrate hasn't changed.
 
 **Added**
 
