@@ -57,6 +57,8 @@ sensor needs no new firmware.
   for the others (with the integration).
 - Live tracking started by opening the map editor stops when the editor
   closes, unless `auto_tracking` is on.
+- On a wall mount, everyone on the map had a false half-metre trail beside
+  them just after the card loaded (since v2.6.0).
 
 **Changed**
 

@@ -1831,11 +1831,13 @@ class AqaraFP2Card extends HTMLElement {
     for (const t of targets) {
       const key = String(t.id);
       seen.add(key);
-      const gx = (400 - t.x) / 50 - off;
+      const col = (400 - t.x) / 50;
+      const gx = col - off;
       const gy = t.y / 50;
       const trail = this._trails.get(key) || [];
       const last = trail[trail.length - 1];
-      if (!last || Math.hypot(last.x - gx, last.y - gy) > 0.05) trail.push({ x: gx, y: gy, t: now });
+      // Without the map's offset, which changes when the map loads or the mount does.
+      if (!last || Math.hypot(last.col - col, last.y - gy) > 0.05) trail.push({ col, y: gy, t: now });
       while (trail.length > TRAIL_POINTS || (trail.length && now - trail[0].t > TRAIL_MS)) trail.shift();
       this._trails.set(key, trail);
 
@@ -1892,7 +1894,7 @@ class AqaraFP2Card extends HTMLElement {
         if (tr.length < 2) continue;
         lines.push(sv("polyline", {
           style: { "--tc": TARGET_COLORS[Number(key) % TARGET_COLORS.length] },
-          points: tr.map((p) => `${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(" "),
+          points: tr.map((p) => `${(p.col - this._off).toFixed(2)},${p.y.toFixed(2)}`).join(" "),
         }));
       }
     }
