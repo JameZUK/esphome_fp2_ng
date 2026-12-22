@@ -10,7 +10,7 @@
  *   device: <device id>            # pick it in the visual editor
  *   entity_prefix: sensor.fp2_x    # older alternative to `device`
  *   title: Bedroom                 # default: the device name
- *   auto_tracking: true            # turn Report Targets on while the card is shown
+ *   auto_tracking: true            # live tracking while the card is on screen
  *   show_trails: true
  *   show_grid: true
  *   show_zone_labels: true
@@ -39,6 +39,15 @@ const OBJECT_TYPES = [
   ["fan", "Fan", "mdi:fan", 2, 2], ["curtain", "Curtain", "mdi:curtains", 6, 1], ["plant", "Plant", "mdi:sprout", 2, 2],
   ["other", "Other", "mdi:shape-outline", 2, 2],
 ];
+// Sensors whose live tracking was started from a card in this page, for a card
+// that comes back when its view is opened again (_wantsLive).
+const liveStarted = new Set();
+const LIVE_RETRY_MS = 15000;
+// What the cards in this page last asked each Report Targets switch for. Its
+// state follows a moment later, and Home Assistant can take a card off the
+// page and put it back before that.
+const switchAsked = new Map(); // entity id -> { state, at }
+const SWITCH_CONFIRM_MS = 3000;
 const objectType = (t) => OBJECT_TYPES.find(([k]) => k === t) || OBJECT_TYPES[OBJECT_TYPES.length - 1];
 // "Add a bed", "Add a TV", "Add another object".
 const addObjectText = (k, l) => (k === "other" ? "Add another object" : `Add a ${k === "tv" ? l : l.toLowerCase()}`);
@@ -495,7 +504,7 @@ class AqaraFP2Card extends HTMLElement {
 
   static getStubConfig(hass) {
     const ent = Object.values(hass?.entities || {}).find(
-      (e) => e.platform === "esphome" && /^sensor\..+_targets$/.test(e.entity_id) && e.device_id,
+      (e) => e.platform === "esphome" && /^(sensor\..+_targets|switch\..+_report_targets)$/.test(e.entity_id) && e.device_id,
     );
     return ent ? { device: ent.device_id } : { entity_prefix: "sensor.fp2" };
   }
@@ -513,7 +522,10 @@ class AqaraFP2Card extends HTMLElement {
     this._selectedTarget = null;
     this._lastUpdate = 0;
     this._pending = null;
-    this._actionLookups = new Map(); // device id -> { pending } or { answered, prefix, at }
+    this._actionLookups = new Map(); // device id -> { pending } or { answered, prefix, live, at }
+    this._liveSub = null; // the subscription to the device's live positions, through the integration
+    this._liveFrame = ""; // the last target list it sent
+    this._liveMuted = false; // live tracking was turned off with this card's button
     // The device's entities by the name the YAML gave them, from the Aqara FP2
     // integration: zone entities stay found after a rename in Home Assistant.
     this._zoneEntities = new Map(); // device id -> { pending, entities } or { entities, at }
@@ -539,6 +551,7 @@ class AqaraFP2Card extends HTMLElement {
       this._mapConfig = null;
       this._mapError = null;
       this._built = false;
+      this._liveMuted = false;
       if (this._hass) this._update(true);
     }
   }
@@ -562,7 +575,16 @@ class AqaraFP2Card extends HTMLElement {
   }
 
   connectedCallback() {
-    if (this._config.auto_tracking && this._hass) this._setTracking(true, true);
+    // Off screen: another browser tab, or the page is going away (which runs
+    // no disconnectedCallback).
+    this._onPage ??= (ev) => {
+      this._pageGone = ev.type === "pagehide" || (ev.type === "pageshow" ? false : this._pageGone);
+      this._syncLive();
+    };
+    document.addEventListener("visibilitychange", this._onPage);
+    window.addEventListener("pagehide", this._onPage);
+    window.addEventListener("pageshow", this._onPage);
+    this._syncLive();
     if (this._edit) this._watchWindow(true);
     // A view change detaches the card, which stops the Auto-detect timers:
     // follow a run that is still going.
@@ -584,7 +606,12 @@ class AqaraFP2Card extends HTMLElement {
     clearTimeout(this._refetchLate);
     if (this._pending) clearTimeout(this._pending);
     this._pending = null;
-    if (this._autoTracked) this._setTracking(false, true);
+    if (this._onPage) {
+      document.removeEventListener("visibilitychange", this._onPage);
+      window.removeEventListener("pagehide", this._onPage);
+      window.removeEventListener("pageshow", this._onPage);
+    }
+    this._syncLive();
     if (this._edit) this._writeStash();
     this._watchWindow(false);
   }
@@ -609,7 +636,7 @@ class AqaraFP2Card extends HTMLElement {
     let candidates = [];
     const legacyBase = cfg.entity_prefix ? cfg.entity_prefix.replace(/^[^.]+\./, "") : null;
     if (!deviceId && legacyBase) {
-      const t = regEntities[`sensor.${legacyBase}_targets`];
+      const t = regEntities[`sensor.${legacyBase}_targets`] || regEntities[`switch.${legacyBase}_report_targets`];
       if (t?.device_id) deviceId = t.device_id;
     }
     if (deviceId) {
@@ -696,9 +723,10 @@ class AqaraFP2Card extends HTMLElement {
 
   // Asks the integration once per device which actions are the device's, then
   // fetches the map. True while the answer is pending. No answer (the card on
-  // its own, or an older integration) leaves the guess in _servicePrefix.
+  // its own, or an older integration) leaves the guess in _servicePrefix. The
+  // answer also says if the integration has the device's live positions.
   _lookupActions(r) {
-    if (this._config.service_prefix || !r.deviceId || !this._hass.callWS) return false;
+    if (!r.deviceId || !this._hass.callWS) return false;
     const known = this._actionLookups.get(r.deviceId);
     if (known) return !!known.pending;
     this._actionLookups.set(r.deviceId, { pending: true });
@@ -706,12 +734,13 @@ class AqaraFP2Card extends HTMLElement {
     this._hass
       .callWS({ type: "aqara_fp2/map_actions", device_id: r.deviceId })
       .then(
-        (res) => ({ answered: true, prefix: res?.prefix || null }),
-        () => ({ answered: false, prefix: null })
+        (res) => ({ answered: true, prefix: res?.prefix || null, live: !!res?.live_targets }),
+        () => ({ answered: false, prefix: null, live: false })
       )
       .then((answer) => {
         this._actionLookups.set(r.deviceId, { ...answer, at: Date.now() });
         this._resolved = null;
+        this._syncLive();
         this._fetchMap();
       });
     return true;
@@ -796,17 +825,173 @@ class AqaraFP2Card extends HTMLElement {
     return id ? this._hass.states[id] : undefined;
   }
 
+  // ---------- live positions ----------
+
+  // The sensor's Targets entity is disabled in Home Assistant, so positions
+  // aren't recorded: they come only from the integration's subscription.
+  _unrecorded(r) {
+    const id = r.roles.targets;
+    return !!(r.deviceId && this._actionLookups.get(r.deviceId)?.live) && !(id && (this._hass.states[id] || this._hass.entities?.[id]));
+  }
+
+  _isLive(r) {
+    return this._state(r.roles.report)?.state === "on" && (!this._unrecorded(r) || !!this._liveSub);
+  }
+
+  _wantsLive(r) {
+    if (this._liveMuted || !this.isConnected || document.hidden || this._pageGone) return false;
+    return !!(this._edit || this._config.auto_tracking || (this._unrecorded(r) && liveStarted.has(r.deviceId)));
+  }
+
+  // Keeps live tracking on only while this card wants it. The integration
+  // counts the cards that are watching and works the switch; Home Assistant
+  // ends a subscription when its tab goes away. Without the integration the
+  // card works the switch itself.
+  _syncLive() {
+    if (!this._hass) return;
+    const r = this._resolve();
+    const wants = this._wantsLive(r);
+    const lookup = r.deviceId && this._hass.callWS ? this._actionLookups.get(r.deviceId) || { pending: true } : null;
+    const device = lookup?.live && this._hass.connection ? r.deviceId : null;
+    if (this._liveSub && (!wants || (!lookup?.pending && this._liveSub.device !== device))) this._unsubscribeLive();
+    if (!wants) {
+      if (this._tracksItself && this._setTracking(false, true)) this._tracksItself = false;
+      return;
+    }
+    if (lookup?.pending) return; // called again with the answer
+    // A card that already works the switch keeps to it, unless it needs the
+    // subscription for the positions.
+    if (device && (!this._tracksItself || this._unrecorded(r))) {
+      if (!this._liveSub && Date.now() >= (this._liveRetryAt || 0)) this._subscribeLive(device);
+    } else if (!this._tracksItself && this._setTracking(true, true)) this._tracksItself = true;
+  }
+
+  _subscribeLive(device) {
+    const conn = this._hass.connection;
+    const sub = { device, conn, unsub: null };
+    this._liveSub = sub;
+    const failed = (err) => {
+      if (this._liveSub !== sub) return;
+      this._unsubscribeLive();
+      this._liveRetryAt = Date.now() + LIVE_RETRY_MS;
+      if (err) console.warn("[FP2 card] couldn't start live tracking", err);
+    };
+    // After a lost connection the card asks again itself: the integration may
+    // not have started yet, and a failed automatic try isn't repeated.
+    sub.ready = () => {
+      sub.unsub = null;
+      failed();
+      this._liveRetryAt = 0;
+      this._syncLive();
+    };
+    conn.addEventListener("ready", sub.ready);
+    conn
+      .subscribeMessage(
+        (ev) => {
+          if (this._liveSub !== sub) return;
+          this._liveFrame = ev?.targets || "";
+          this._renderTargets();
+        },
+        { type: "aqara_fp2/subscribe_targets", device_id: device },
+        { resubscribe: false }
+      )
+      .then((unsub) => {
+        sub.unsub = unsub;
+        if (this._liveSub !== sub) this._endSubscription(sub);
+        else if (this._built) this._renderPanels();
+      }, failed);
+  }
+
+  _unsubscribeLive() {
+    const sub = this._liveSub;
+    this._liveSub = null;
+    this._liveFrame = "";
+    sub.conn.removeEventListener("ready", sub.ready);
+    this._endSubscription(sub);
+    this._renderTargets();
+  }
+
+  _endSubscription(sub) {
+    const unsub = sub.unsub;
+    sub.unsub = null;
+    // Rejects if the connection is gone, and the subscription with it.
+    if (unsub) Promise.resolve(unsub()).catch(() => {});
+  }
+
+  // Someone asks for live tracking now, whatever happened to it before.
+  _startLive() {
+    this._liveMuted = false;
+    this._liveRetryAt = 0;
+    if (this._liveSub && !this._isLive(this._resolve())) this._unsubscribeLive();
+    this._tracksItself = false;
+    this._syncLive();
+  }
+
+  // The live button. While positions are recorded it is the Report Targets
+  // switch, for everyone. While they aren't, it is about this card only.
+  _toggleLive() {
+    const r = this._resolve();
+    const on = !this._isLive(r);
+    if (!this._unrecorded(r)) {
+      if (this._state(r.roles.report)) this._setTracking(on, false);
+      return;
+    }
+    liveStarted[on ? "add" : "delete"](r.deviceId);
+    if (on) this._startLive();
+    else {
+      this._liveMuted = true;
+      this._syncLive();
+    }
+    this._renderPanels();
+  }
+
+  // Works the switch. `auto`: for this card, which turns it off again when it
+  // goes. That is noted in the browser too, so a card that was cut off (a
+  // crash, a killed app) doesn't leave it on for good. False if the switch
+  // can't be used now.
   _setTracking(on, auto) {
     const id = this._resolve().roles.report;
-    const st = this._state(id);
-    if (!st) return;
-    if (on && st.state === "off") {
-      this._hass.callService("switch", "turn_on", { entity_id: id });
+    let state = this._state(id)?.state;
+    if (state !== "on" && state !== "off") return false;
+    const asked = switchAsked.get(id);
+    if (asked && Date.now() - asked.at < SWITCH_CONFIRM_MS) state = asked.state;
+    const work = (service) => {
+      switchAsked.set(id, { state: service === "turn_on" ? "on" : "off", at: Date.now() });
+      this._hass.callService("switch", service, { entity_id: id });
+    };
+    const key = `aqara-fp2-card:auto-tracked:${id}`;
+    let noted = false;
+    try {
+      noted = localStorage.getItem(key) === "1";
+      if (auto && on && state === "off") localStorage.setItem(key, "1");
+      else if (!on || !auto) localStorage.removeItem(key);
+    } catch (_) {
+      // no storage: this card's own note is enough while the page lives
+    }
+    if (on && state === "off") {
+      work("turn_on");
       if (auto) this._autoTracked = true;
-    } else if (!on && st.state === "on" && (!auto || this._autoTracked)) {
-      this._hass.callService("switch", "turn_off", { entity_id: id });
+    } else if (on && auto && noted) {
+      this._autoTracked = true;
+    } else if (!on) {
+      if (state === "on" && (!auto || this._autoTracked)) work("turn_off");
       this._autoTracked = false;
     }
+    return true;
+  }
+
+  // Records positions in Home Assistant, or not: enables or disables the
+  // Targets entity. Home Assistant's own setting, so it isn't part of Save.
+  async _setRecorded(record) {
+    const id = this._resolve().deviceId;
+    try {
+      await this._hass.callWS({ type: "aqara_fp2/record_targets", device_id: id, record });
+      this._recordSet = record;
+      this._toast(record ? "Positions are recorded again. Home Assistant needs about 30 seconds to start." : "Positions are no longer recorded");
+    } catch (err) {
+      this._toast(`Couldn't change it: ${err?.message || err}`);
+    }
+    if (this._edit) this._renderEditor();
   }
 
   _moreInfo(entityId) {
@@ -1178,10 +1363,7 @@ class AqaraFP2Card extends HTMLElement {
     els.live = h("button", {
       class: "icon-btn live",
       "aria-label": "Live tracking",
-      onclick: () => {
-        const st = this._state(this._resolve().roles.report);
-        if (st) this._setTracking(st.state !== "on", false);
-      },
+      onclick: () => this._toggleLive(),
     }, icon("mdi:crosshairs-gps"));
     els.heat = h("button", {
       class: "icon-btn heat",
@@ -1637,7 +1819,7 @@ class AqaraFP2Card extends HTMLElement {
     if (!this._els || !this._vb) return;
     const r = this._resolve();
     const show = this._layers.targets;
-    const targets = show ? decodeTargets(this._state(r.roles.targets)?.state) : [];
+    const targets = show ? decodeTargets(this._unrecorded(r) ? this._liveFrame : this._state(r.roles.targets)?.state) : [];
     const off = this._off;
     const now = Date.now();
     const zoneLabel = (id) => {
@@ -1723,14 +1905,16 @@ class AqaraFP2Card extends HTMLElement {
 
   _renderPanels() {
     if (!this._els) return;
+    this._syncLive();
     const r = this._resolve();
     const st = (role) => this._state(r.roles[role]);
     const mode = this._mode();
+    const live = this._isLive(r);
     const radar = st("radar_state")?.state;
     const report = st("report");
     const zones = this._zoneModels();
     const sig = JSON.stringify([
-      this._config.title, r.device?.name, r.device?.name_by_user, mode, radar, this._mapError, !!this._mapConfig, !!this._edit,
+      this._config.title, r.device?.name, r.device?.name_by_user, mode, radar, live, this._mapError, !!this._mapConfig, !!this._edit,
       ...["report", "presence", "people", "motion", "fall", "light", "mode", "heart_rate", "respiration", "sleep_state", "sleep_presence"].map((k) => st(k)?.state),
       st("radar_update") && [st("radar_update").state, st("radar_update").attributes.installed_version, st("radar_update").attributes.latest_version, st("radar_update").attributes.in_progress, st("radar_update").attributes.update_percentage],
       zones.map((z) => [z.label, z.occupied, z.people, z.posture, z.motion]),
@@ -1747,7 +1931,6 @@ class AqaraFP2Card extends HTMLElement {
     this._els.subtitle.textContent = radarIssue;
     this._els.subtitle.hidden = !radarIssue;
 
-    const live = report?.state === "on";
     this._els.live.classList.toggle("on", live);
     this._els.live.hidden = !report;
     setTip(this._els.live, live ? "Live tracking is on. Tap to stop." : "Live tracking is off. Tap to start.");
@@ -2345,7 +2528,7 @@ class AqaraFP2Card extends HTMLElement {
     };
     this._edit.restore = this._readStash();
     this._watchWindow(true);
-    this._setTracking(true, true);
+    this._startLive();
     this._panelSig = null;
     this._renderStatic(true);
     this._renderEditor();
@@ -2821,6 +3004,18 @@ class AqaraFP2Card extends HTMLElement {
     return out;
   }
 
+  _recordRows() {
+    const now = !this._unrecorded(this._resolve());
+    if (this._recordSet === now) this._recordSet = undefined; // the frontend's entity list has caught up
+    const on = this._recordSet ?? now;
+    return [h("div", { class: "subhead", text: "Live positions" }),
+      h("div", { class: "row" }, h("span", { class: "row-label", text: "Record in Home Assistant" }),
+        h("div", { class: "segs small", role: "radiogroup", "aria-label": "Record live positions in Home Assistant" },
+          ...[[true, "On"], [false, "Off"]].map(([v, l]) => h("button", { class: `seg${on === v ? " active" : ""}`, role: "radio", "aria-checked": String(on === v), dataset: { record: String(v) } }, l)))),
+      h("div", { class: "hint small", text:
+        "Off: people still show on this card, but Home Assistant stores none of their positions, which saves up to 2 database rows a second while someone moves. It disables the sensor's Targets entity, so automations can't use it. Changes at once, without Save." })];
+  }
+
   // The editor's zone chips: live occupancy, updated in place so typing in
   // the name field keeps its focus.
   _refreshEditorLive(zones) {
@@ -2912,7 +3107,8 @@ class AqaraFP2Card extends HTMLElement {
     if (e.guide) top.push(this._guideBar(e, btn));
     const tabs = [["zones", "Zones", LAYERS.zones.icon], ["edge", "Excluded", LAYERS.edge.icon], ["interference", "Interference", LAYERS.interference.icon], ["exit", "Entrances", LAYERS.exit.icon]];
     if (e.objects) tabs.push(["objects", "Objects", LAYERS.objects.icon]);
-    if (e.mount || e.settings) tabs.push(["sensor", "Sensor", "mdi:cog-outline"]);
+    const canRecord = !!this._actionLookups.get(this._resolve().deviceId)?.live && !!this._hass.user?.is_admin;
+    if (e.mount || e.settings || canRecord) tabs.push(["sensor", "Sensor", "mdi:cog-outline"]);
     top.push(h("div", { class: "segs", role: "tablist" },
       ...tabs.map(([k, label, ic]) => h("button", { class: `seg${e.layer === k ? " active" : ""}`, role: "tab", "aria-selected": String(e.layer === k), dataset: { tab: k } }, icon(ic), label))));
 
@@ -2952,6 +3148,7 @@ class AqaraFP2Card extends HTMLElement {
       if (outside.length) children.push(h("div", { class: "warn", text: `Outside what this mount covers, so the radar ignores them: ${outside.join(", ")}.` }));
     }
     if (e.layer === "sensor" && e.settings) children.push(...this._settingsRows(e));
+    if (e.layer === "sensor" && canRecord) children.push(...this._recordRows());
     if (e.layer === "sensor")
       children.push(h("div", { class: "subhead", text: "Copy the map" }),
         h("div", { class: "row" },
@@ -3174,6 +3371,8 @@ class AqaraFP2Card extends HTMLElement {
         this._record();
         e.settings[b.dataset.setting] = v;
       }
+    } else if (b.dataset.record) {
+      this._setRecorded(b.dataset.record === "true");
     } else if (b.dataset.mirror) {
       const v = b.dataset.mirror === "true";
       if (v !== e.lr) {
