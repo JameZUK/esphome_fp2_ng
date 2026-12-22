@@ -28,6 +28,21 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
+## Unreleased
+
+**Docs**
+
+- Live positions are covered throughout: how to turn recording off step by
+  step, how to delete positions already stored, more troubleshooting, and a
+  new picture of the **Sensor** tab
+  ([dashboard.md](dashboard.md#what-it-stores-in-home-assistant)).
+- The install guides say that the integration needs an entry before the card
+  works; it read as if that were only for the heat map. The minimal config in
+  [install.md](install.md) now has the `occupancy_heatmap` sensor which that
+  entry needs.
+- The card's test page also simulates live tracking and the recording setting
+  ([development.md](development.md#testing-the-card)).
+
 ## 2026-12-22: v2.7.0
 
 Release v2.7.0.

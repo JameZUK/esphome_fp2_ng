@@ -151,6 +151,7 @@ aqara_fp2:
   people_count: { name: "Total People" }
   target_tracking: { name: "Targets" }
   location_report_switch: { name: "Report Targets" }
+  occupancy_heatmap: { name: "Occupancy Heatmap" }   # the heat map, and step 8's entry
   global_zone:
     presence: { name: "Global Presence" }
     motion: { name: "Global Motion" }
@@ -205,10 +206,14 @@ esptool --chip esp32 --port /dev/ttyUSB0 --baud 460800 \
    **Integration**, install **Aqara FP2**, and restart Home Assistant. It
    includes the Lovelace card.
 3. Under **Settings → Devices & services → Add integration → Aqara FP2**, add
-   **Heat-map history for an FP2** if you use the heat map
-   ([home-assistant.md](home-assistant.md)).
+   **Heat-map history for an FP2** (it needs the sensor's `occupancy_heatmap`
+   entity, as in the config above). The integration does nothing, card
+   included, until it has an entry ([home-assistant.md](home-assistant.md)).
 4. Add the **Aqara FP2** card to a dashboard and pick the FP2 in its editor.
    The card and its map editor are described in [dashboard.md](dashboard.md).
+5. Decide if Home Assistant should record where people are. It does unless you
+   turn it off; the card works either way
+   ([dashboard.md](dashboard.md#what-it-stores-in-home-assistant)).
 
 ## Recovery from a bricked device
 

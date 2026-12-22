@@ -116,7 +116,7 @@ entities can have any names.
 | `primary_posture` | text_sensor | 0x0117 byte 12 | Posture of the first active target (`standing`, `sitting`, `lying`, or `none`). Configuring it turns on 0x0157 | — |
 | `proximity_event` | text_sensor | 0x0103 | Decoded global movement/proximity event (`present`, `none`, `motion`, `approaching`, `receding`) | — |
 | `target_tracking` | text_sensor (diagnostic) | 0x0117 | Base64 target list for the card, while **Report Targets** is on. Up to 170,000 recorder rows a day if it is left on and people keep moving; see [how to keep it out of the database](dashboard.md#what-it-stores-in-home-assistant) | Targets |
-| `location_report_switch` | switch (configuration) | — | **Report Targets**: publish `target_tracking`. Off at boot. Doesn't affect counting | Report Targets |
+| `location_report_switch` | switch (configuration) | — | **Report Targets**: publish `target_tracking`. Off at boot. Doesn't affect counting. The card or the Aqara FP2 integration can turn it on just while someone is watching ([Live tracking](dashboard.md#live-tracking)) | Report Targets |
 | `pet_filter_switch` | switch (configuration) | 0x0163 | Pet and non-human target filter. Off at boot. While it is on, presence sensitivity is high whatever `presence_sensitivity` says ([Report enables](#report-enables)) | — |
 | `occupancy_heatmap` | text_sensor (diagnostic) | 0x0117 | Per-minute summary of where people were and in which posture, for the card's [heat map](#occupancy-heat-map) | Occupancy Heatmap |
 | `operating_mode` | select | 0x0116 | Zone Detection, Fall Detection, Sleep Monitoring, Fall + Positioning | Operating Mode |
@@ -155,7 +155,7 @@ aqara_fp2:
   `cell << 14 | posture << 12 | seconds`.
 - **Where it goes:** Home Assistant's recorder keeps the states, and the card
   draws them as a heat map ([dashboard.md](dashboard.md#heat-map)). To keep
-  them beyond the recorder's `keep_days`, add the Aqara FP2 integration's
+  them beyond the recorder's `purge_keep_days`, add the Aqara FP2 integration's
   [heat-map history](home-assistant.md#heat-map-history).
 - **Posture:** configuring it turns posture reports (0x0157) on.
 - **Load:** at most one state a minute while the room is occupied, about

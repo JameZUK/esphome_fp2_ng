@@ -63,18 +63,28 @@ and turns them off on the radar
   `auto_tracking: true`. The switch only affects the map; presence and counts
   work either way.
 - **The Targets entity is disabled**, and the card runs without the Aqara FP2
-  integration (or with one before the version that added
-  [live positions](home-assistant.md#live-positions)). Enable the entity, or
-  install the integration.
+  integration, or with one older than v2.7.0. Enable the entity, or install
+  or update the integration ([live positions](home-assistant.md#live-positions)).
+- **Recording was just turned back on.** Home Assistant takes about 30 seconds
+  to bring the Targets entity back.
+- **A Home Assistant update changed something.** With recording off, look in
+  the log for "This Home Assistant version doesn't hand over … while it is
+  disabled". Turn **Record in Home Assistant** back on to see people again,
+  and please [open an issue](https://github.com/JameZUK/esphome_fp2_ng/issues).
 - **Fall Detection mode** turns the radar's target stream off. Use **Fall +
   Positioning** to keep targets.
 
 ### Home Assistant's database grows fast
-Live positions are recorded up to twice a second while someone moves. Check
-that **Report Targets** is off when no card is open: cards before the version
-that added [live positions](home-assistant.md#live-positions) could leave it
-on when a browser tab was closed. To stop recording positions altogether, see
-[What it stores in Home Assistant](dashboard.md#what-it-stores-in-home-assistant).
+Live positions are recorded up to twice a second while someone moves.
+
+- **Report Targets stays on with no card open.** Before v2.7.0, a card with
+  `auto_tracking` could leave it on when its browser tab was closed. Update,
+  then turn the switch off once.
+- **Stop recording positions** altogether:
+  [turn recording off in the card](dashboard.md#turn-recording-off-in-the-card).
+- **Delete the ones already stored:** see
+  [Delete what is already stored](dashboard.md#delete-what-is-already-stored).
+
 The accelerometer axes (`accel_x`, `accel_y`, `accel_z`), if you added them,
 are the other big one.
 

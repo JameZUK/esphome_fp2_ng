@@ -83,6 +83,9 @@ Forked from [hansihe/esphome_fp2](https://github.com/hansihe/esphome_fp2).
 - Status chips and a panel that follows the mode (zone list or sleep vitals).
 - A map editor that paints and names zones and grids and saves them to the
   sensor. No reflash and no YAML edit needed.
+- Live positions that Home Assistant needn't record: turn recording off and
+  people still show on the card, with
+  [nothing stored](docs/dashboard.md#what-it-stores-in-home-assistant).
 - Fits its column, from half a phone screen to a double-width column.
 
 **History and patterns**
@@ -153,8 +156,10 @@ Forked from [hansihe/esphome_fp2](https://github.com/hansihe/esphome_fp2).
 Later updates go over Wi-Fi.
 
 **4. Install the Aqara FP2 integration** from Settings → Marketplace (HACS
-before Home Assistant 2026.11), category **Integration**. It includes the
-card. Add the card to a dashboard; it needs the `get_map_config` and
+before Home Assistant 2026.11), category **Integration**, and restart. Then
+add it under Settings → Devices & services: pick **Heat-map history for an
+FP2**. It brings the card, looks after live tracking and keeps the heat map's
+history. Add the card to a dashboard; it needs the `get_map_config` and
 `set_map_config` API actions from the example configs. See
 [docs/home-assistant.md](docs/home-assistant.md) and
 [docs/dashboard.md](docs/dashboard.md).
@@ -205,10 +210,10 @@ The full guide is in
 | [docs/install.md](docs/install.md) | Back up, flash, partition table, first config, card install, recovery |
 | [docs/ota-migration.md](docs/ota-migration.md) | Stock to ESPHome over the air with `fp2-migrate`, no case opening, and back to stock the same way |
 | [docs/configuration.md](docs/configuration.md) | Every YAML option and entity, zones and grids, mounting, modes, sleep setup |
-| [docs/dashboard.md](docs/dashboard.md) | The Lovelace card, the map editor, an example dashboard, the map API |
+| [docs/dashboard.md](docs/dashboard.md) | The Lovelace card, live tracking and what it stores, the map editor, an example dashboard, the map API |
 | [docs/naming.md](docs/naming.md) | Naming a unit, connecting Home Assistant by name rather than IP, renaming a unit in use |
 | [docs/factory-data.md](docs/factory-data.md) | The `fctry` partition: check it and restore it from your backup |
-| [docs/home-assistant.md](docs/home-assistant.md) | The Aqara FP2 integration: install, heat-map history, Aqara account |
+| [docs/home-assistant.md](docs/home-assistant.md) | The Aqara FP2 integration: install, heat-map history, live positions, Aqara account |
 | [docs/radar-ota.md](docs/radar-ota.md) | Radar firmware updates: the update entity, staging, probe, OTA and its risks |
 | [docs/radar-firmware-versions.md](docs/radar-firmware-versions.md) | Aqara versions, radar builds and their release notes |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Symptom, cause and fix; known limitations and open issues |
@@ -271,9 +276,11 @@ Each of these made the project better:
 
 - [mcuelenaere](https://github.com/mcuelenaere): the ESP32 USB bridge that
   lets `fp2-migrate` run from macOS, Windows and Linux without root
-  ([#64](https://github.com/JameZUK/esphome_fp2_ng/pull/64)), and the card's
+  ([#64](https://github.com/JameZUK/esphome_fp2_ng/pull/64)), the card's
   full 20 × 16 wall grid
-  ([#65](https://github.com/JameZUK/esphome_fp2_ng/pull/65))
+  ([#65](https://github.com/JameZUK/esphome_fp2_ng/pull/65)), and the idea
+  for live positions that Home Assistant doesn't record
+  ([#71](https://github.com/JameZUK/esphome_fp2_ng/issues/71))
 - [Syazvinski](https://github.com/Syazvinski): accelerometer and radar
   telemetry and their streams, per-zone approach, the pet filter switch, the
   light sensor pausing while the LEDs are lit, and full 20 × 16 grids in YAML
