@@ -28,6 +28,47 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
+## Unreleased
+
+Update the Aqara FP2 integration, or the card if you use it on its own. The
+sensor needs no new firmware.
+
+**Added**
+
+- **Live positions that Home Assistant doesn't record**
+  ([#71](https://github.com/JameZUK/esphome_fp2_ng/issues/71), suggested by
+  mcuelenaere). Set **Record in Home Assistant** to **Off** in the map
+  editor's **Sensor** tab, and people still show on the card with no states,
+  events or database rows. It disables the sensor's **Targets** entity; the
+  integration then passes the positions from the ESPHome connection to the
+  open cards only. Recording stays on unless you turn it off
+  ([dashboard.md](dashboard.md#what-it-stores-in-home-assistant)).
+
+**Fixed**
+
+- **`auto_tracking` could leave Report Targets on for good**, recording
+  positions around the clock. Closing or reloading the browser tab left it
+  on, and later visits took it for a switch someone had turned on. With the
+  integration, Home Assistant now counts the cards that are watching and turns
+  it off about 10 seconds after the last one goes. A card used on its own
+  turns it off when the page goes away, and tidies up after a crash the next
+  time it is used.
+- With several cards open, the first to close no longer stops live tracking
+  for the others (with the integration).
+- Live tracking started by opening the map editor stops when the editor
+  closes, unless `auto_tracking` is on.
+- On a wall mount, everyone on the map had a false half-metre trail beside
+  them just after the card loaded (since v2.6.0).
+
+**Changed**
+
+- With `auto_tracking`, live tracking pauses while the browser tab is hidden.
+
+**Docs**
+
+- How much live positions store in Home Assistant, and two ways to avoid it
+  ([dashboard.md](dashboard.md#live-tracking)).
+
 ## 2026-12-20: v2.6.1
 
 Release v2.6.1.

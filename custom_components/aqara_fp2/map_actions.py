@@ -4,7 +4,8 @@
   ESPHome names a device's actions after its node name (`esphome: name:`),
   with `-` as `_`. The card can't see the node name, and its guess from the
   device name stops matching once the device is renamed (docs/naming.md).
-  The device's ESPHome config entry has the node name.
+  The device's ESPHome config entry has the node name. The answer also says
+  whether the card can subscribe to the device's live positions (live.py).
 - zone_entities: the device's entities by the name the YAML gave them
   (the registry's original_name), which a rename in Home Assistant keeps.
 - name_zone: name a zone's entities after the zone, and enable or disable
@@ -24,6 +25,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.util import slugify
 
+from . import live
 from .const import DOMAIN
 
 ESPHOME = "esphome"
@@ -63,7 +65,9 @@ def map_action_prefix(hass: HomeAssistant, device_id: str) -> str | None:
 def ws_map_actions(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
     prefix = map_action_prefix(hass, msg["device_id"])
     actions = [a for a in MAP_ACTIONS if prefix and hass.services.has_service(ESPHOME, f"{prefix}_{a}")]
-    connection.send_result(msg["id"], {"prefix": prefix, "actions": actions})
+    connection.send_result(
+        msg["id"], {"prefix": prefix, "actions": actions, "live_targets": live.available(hass, msg["device_id"])}
+    )
 
 
 def device_entities(hass: HomeAssistant, device_id: str) -> list[er.RegistryEntry]:

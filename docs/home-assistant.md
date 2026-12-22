@@ -1,8 +1,8 @@
 # Home Assistant integration (Aqara FP2)
 
 The **Aqara FP2** integration is the Home Assistant side of esphome_fp2_ng. It
-installs from HACS, ships the [Lovelace card](dashboard.md), and has two kinds
-of entry:
+installs from HACS, ships the [Lovelace card](dashboard.md), looks after
+[live tracking](#live-positions) for it, and has two kinds of entry:
 
 - **Heat-map history** (one per FP2): keeps the sensor's occupancy summaries
   for as long as you choose, so the card's heat map can cover months or years.
@@ -93,6 +93,38 @@ The reply:
 - **Times** are person-time in seconds.
 - **Errors:** `not_found` means no heat-map history entry exists for that
   sensor.
+
+## Live positions
+
+Once either kind of entry is set up, the integration also looks after the
+card's live tracking, for every FP2 with the `target_tracking` and
+`location_report_switch` entities:
+
+- **On only while someone is watching.** It turns **Report Targets** on for the
+  first card and off about 10 seconds after the last one goes. If the switch
+  was already on, it leaves it on. If you turn the switch off yourself, it
+  stays off until another card asks. After a restart of the sensor it is
+  turned on again for the cards still watching.
+- **Not recorded, if you like.** With the **Targets** entity disabled, the
+  positions go from the ESPHome integration straight to the cards: no states,
+  no events and no database rows
+  ([dashboard.md](dashboard.md#what-it-stores-in-home-assistant)). No new
+  firmware is needed. This uses a part of Home Assistant's ESPHome
+  integration that isn't a public API. If a Home Assistant update changes it,
+  a warning in the log says so, and enabling the entity brings people back.
+
+### Live positions WebSocket API
+
+| Command | Fields | Does |
+|---------|--------|------|
+| `aqara_fp2/subscribe_targets` | `device_id` | Keeps live tracking on while subscribed. Each event is `{"targets": "<base64>"}`, in the format of the `target_tracking` entity (empty when the sensor is offline), or `{"targets": null}` while the entity is enabled: read its state instead |
+| `aqara_fp2/record_targets` | `device_id`, `record` | Enables (`true`) or disables (`false`) the **Targets** entity. Admin only |
+
+### Logging positions somewhere else
+
+To keep positions in a database of your own, read them from the sensor rather
+than through Home Assistant: the [debug port](configuration.md#debug-port)
+sends every target frame as JSON, encrypted.
 
 ## Aqara account
 

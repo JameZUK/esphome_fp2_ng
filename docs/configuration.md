@@ -115,7 +115,7 @@ entities can have any names.
 | `max_target_snr` | sensor | 0x0117 bytes 9–10 | Highest SNR sum across active targets, throttled by `target_tracking_interval` | — |
 | `primary_posture` | text_sensor | 0x0117 byte 12 | Posture of the first active target (`standing`, `sitting`, `lying`, or `none`). Configuring it turns on 0x0157 | — |
 | `proximity_event` | text_sensor | 0x0103 | Decoded global movement/proximity event (`present`, `none`, `motion`, `approaching`, `receding`) | — |
-| `target_tracking` | text_sensor (diagnostic) | 0x0117 | Base64 target list for the card, while **Report Targets** is on | Targets |
+| `target_tracking` | text_sensor (diagnostic) | 0x0117 | Base64 target list for the card, while **Report Targets** is on. Up to 170,000 recorder rows a day if it is left on and people keep moving; see [how to keep it out of the database](dashboard.md#what-it-stores-in-home-assistant) | Targets |
 | `location_report_switch` | switch (configuration) | — | **Report Targets**: publish `target_tracking`. Off at boot. Doesn't affect counting | Report Targets |
 | `pet_filter_switch` | switch (configuration) | 0x0163 | Pet and non-human target filter. Off at boot. While it is on, presence sensitivity is high whatever `presence_sensitivity` says ([Report enables](#report-enables)) | — |
 | `occupancy_heatmap` | text_sensor (diagnostic) | 0x0117 | Per-minute summary of where people were and in which posture, for the card's [heat map](#occupancy-heat-map) | Occupancy Heatmap |
