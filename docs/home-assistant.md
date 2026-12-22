@@ -21,6 +21,13 @@ installs from HACS, ships the [Lovelace card](dashboard.md), looks after
    Pick **Heat-map history for an FP2** or **Aqara account (radar
    firmware)**. Add it again for each FP2, or for the other kind.
 
+Step 3 isn't optional: Home Assistant doesn't start the integration until it
+has an entry, so there is no card before that. One entry of either kind is
+enough for the card and for [live positions](#live-positions) on every FP2.
+If the heat-map entry finds no sensor, add
+[`occupancy_heatmap`](configuration.md#occupancy-heat-map) to the FP2's YAML
+and flash it first.
+
 The integration serves the card and adds it to every dashboard, so there is
 nothing else to install. If you installed the card on its own before
 (category **Dashboard**), remove that download from the Marketplace: with
@@ -32,6 +39,8 @@ both, the first copy the browser loads wins.
   resource is gone.
 - **Console:** if an older copy loaded first, the card logs a warning in the
   browser console saying which version is in use.
+- **Updates:** update it in the Marketplace, then restart Home Assistant and
+  reload any dashboard that is open. Until then the page keeps the old card.
 
 Requires Home Assistant 2025.3 or newer.
 
@@ -41,7 +50,7 @@ The sensor's `occupancy_heatmap` text sensor
 ([configuration.md](configuration.md#occupancy-heat-map)) publishes a summary
 about once a minute while someone is in the room. It records how long people
 spent in each 25 cm square, split by posture. The recorder keeps those states
-only for its `keep_days`, which is usually 10–30 days.
+only for its `purge_keep_days`: 10 days unless you changed it.
 
 The heat-map history entry keeps them longer:
 
@@ -96,9 +105,9 @@ The reply:
 
 ## Live positions
 
-Once either kind of entry is set up, the integration also looks after the
-card's live tracking, for every FP2 with the `target_tracking` and
-`location_report_switch` entities:
+From v2.7.0, the integration also looks after the card's live tracking. Once
+it has an entry of either kind, that covers every FP2 with the
+`target_tracking` and `location_report_switch` entities:
 
 - **On only while someone is watching.** It turns **Report Targets** on for the
   first card and off about 10 seconds after the last one goes. If the switch
@@ -112,6 +121,7 @@ card's live tracking, for every FP2 with the `target_tracking` and
   firmware is needed. This uses a part of Home Assistant's ESPHome
   integration that isn't a public API. If a Home Assistant update changes it,
   a warning in the log says so, and enabling the entity brings people back.
+  Tested with Home Assistant 2026.2.3 and 2026.12.3.
 
 ### Live positions WebSocket API
 

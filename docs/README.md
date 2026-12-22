@@ -10,10 +10,10 @@ then **Configuration** and **Dashboard**. The rest is reference.
 | [install.md](install.md) | Back up the stock firmware, flash ESPHome, install the card, recover a bricked unit |
 | [ota-migration.md](ota-migration.md) | Move a stock FP2 to ESPHome over the air, without opening the case, and back to stock the same way (`fp2-migrate`, with a spare ESP32 board from macOS, Windows or Linux, or a Linux Wi-Fi adapter) |
 | [configuration.md](configuration.md) | Look up a YAML option or entity, set up zones and grids, pick an operating mode, set up sleep monitoring |
-| [dashboard.md](dashboard.md) | Use the Lovelace card and its map editor, build a dashboard, call the map API |
+| [dashboard.md](dashboard.md) | Use the Lovelace card and its map editor, set up live tracking and choose if positions are recorded, build a dashboard, call the map API |
 | [naming.md](naming.md) | Choose a unit's names, have Home Assistant connect by name rather than IP, rename a unit that is in use |
 | [factory-data.md](factory-data.md) | Check or restore the per-unit calibration (`fctry` partition) |
-| [home-assistant.md](home-assistant.md) | Install the Aqara FP2 integration (it includes the card), keep long heat-map history, fetch radar firmware from your Aqara account |
+| [home-assistant.md](home-assistant.md) | Install the Aqara FP2 integration (it includes the card), keep long heat-map history, keep live positions out of the database, fetch radar firmware from your Aqara account |
 | [radar-ota.md](radar-ota.md) | Update or repair the radar's own firmware |
 | [troubleshooting.md](troubleshooting.md) | Fix a symptom, or check the known limitations |
 
@@ -32,8 +32,9 @@ then **Configuration** and **Dashboard**. The rest is reference.
 
 ## Conventions
 
-- **Grids** are 14 × 14 cells of 0.5 m (7 m × 7 m), row 0 nearest the sensor.
-  In YAML, `X` marks a cell and `.` leaves it clear.
+- **Grids** are 14 × 14 cells of 0.5 m (7 m × 7 m), or 20 × 16 (10 m deep,
+  8 m wide) on a wall mount, row 0 nearest the sensor. In YAML, `X` marks a
+  cell and `.` leaves it clear.
 - **SubIDs** are the radar's attribute IDs, written `0x0117`. Their meanings
   are in [protocol.md](protocol.md).
 - **Status labels** in the reference docs: CONFIRMED (read in the firmware

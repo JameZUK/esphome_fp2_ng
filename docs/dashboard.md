@@ -6,10 +6,11 @@ them. It's for anyone putting an FP2 on a dashboard or scripting its map.
 
 ## Install the card
 
-The card comes with the **Aqara FP2** integration: install that from HACS
-(category **Integration**) and the card is added to every dashboard
+The card comes with the **Aqara FP2** integration. Install that (category
+**Integration**) and add its first entry, and every dashboard has the card
 ([home-assistant.md](home-assistant.md#install)). The integration also keeps
-the long heat-map history.
+the long heat-map history, and lets you
+[keep live positions out of the database](#what-it-stores-in-home-assistant).
 
 To install only the card, add `https://github.com/JameZUK/esphome_fp2_ng`
 under **Settings → Marketplace → Add from link** with the category
@@ -153,10 +154,10 @@ Turn it on with the **live tracking** button, or set `auto_tracking: true` to
 have it on only while the card is on screen. The map editor turns it on while
 it is open.
 
-- **With the [Aqara FP2 integration](home-assistant.md#live-positions)**,
-  Home Assistant keeps count of the cards that are watching. `auto_tracking`
-  turns off about 10 seconds after the last one goes, also when a tab is
-  closed, reloaded or hidden.
+- **With the [Aqara FP2 integration](home-assistant.md#live-positions)**
+  (v2.7.0 or newer), Home Assistant keeps count of the cards that are
+  watching. `auto_tracking` turns off about 10 seconds after the last one
+  goes, also when a tab is closed, reloaded or hidden.
 - **Without it**, each card works the switch itself and turns it off when it
   goes. If the browser is cut off first (a crash, a killed app), tracking
   stays on until a card with `auto_tracking` is next opened and closed in
@@ -169,30 +170,61 @@ it is open.
 Each new position is a state of the sensor's **Targets** entity, up to two a
 second, and Home Assistant's recorder keeps every one. That is roughly
 1–2 MB an hour per sensor while someone moves; someone sitting still adds
-nothing. To keep positions out of the database, do one of these:
+nothing. There are two ways to keep positions out of the database. Neither
+affects presence, people counts or the heat map.
 
-- **Turn recording off in the card** (needs the integration and an admin
-  user): in the map editor's **Sensor** tab, set **Record in Home Assistant**
-  to **Off**. People still show on the card, but Home Assistant has no state
-  for them, so nothing is stored. It disables the **Targets** entity, which
-  you can also do in the entity's own settings. Automations and templates
-  can't use the entity while it is off. The live tracking button then applies
-  to that card only.
-- **Exclude the entity from the recorder**, which works without the
-  integration and keeps the entity usable in automations:
+#### Turn recording off in the card
 
-  ```yaml
-  # configuration.yaml
-  recorder:
-    exclude:
-      entity_globs:
-        - sensor.*_targets
-  ```
+This needs the integration (v2.7.0 or newer) and an admin user. The sensor
+needs no new firmware.
 
-  The glob matches any sensor whose name ends in `_targets`. Restart Home
-  Assistant afterwards.
+1. Tap the pencil and open the **Sensor** tab.
+2. Under **Live positions**, set **Record in Home Assistant** to **Off**. It
+   applies at once, for that sensor only.
 
-Neither affects presence, people counts or the heat map.
+People still show on the card, but Home Assistant has no state for them, so
+nothing is stored. What else changes:
+
+- It disables the sensor's **Targets** entity (you can also do that in the
+  entity's own settings). Automations and templates can't use the entity while
+  it is off.
+- The live tracking button then applies to that card only.
+- To record again, set it back to **On**. People come back on the map after
+  about 30 seconds.
+
+#### Exclude the entity from the recorder
+
+This works without the integration and keeps the entity usable in automations:
+
+```yaml
+# configuration.yaml
+recorder:
+  exclude:
+    entity_globs:
+      - sensor.*_targets
+```
+
+The glob matches any sensor whose name ends in `_targets`. Restart Home
+Assistant afterwards.
+
+#### Delete what is already stored
+
+Both ways only stop new positions. The recorder deletes old ones after its
+`purge_keep_days` (10 unless you changed it). To delete them now, run this in
+**Developer tools → Actions**, in YAML mode, with your sensor's entity ID. It
+works while the entity is disabled too, and can't be undone:
+
+```yaml
+action: recorder.purge_entities
+data:
+  entity_id:
+    - sensor.fp2_bedroom_targets
+  keep_days: 0
+```
+
+With SQLite, Home Assistant's default, the database file itself shrinks only
+when it is repacked: once a month by itself, or with the `recorder.purge`
+action and `repack: true`.
 
 ## Heat map
 
@@ -226,7 +258,7 @@ Times are person-time: two people for an hour count as two hours.
 With the [Aqara FP2 integration's heat-map history](home-assistant.md#heat-map-history)
 the card asks the integration, and any range works. Without it, the card reads
 the recorder history of `occupancy_heatmap`, so it goes back only as far as
-the recorder keeps (its `keep_days`), and says where the history starts.
+the recorder keeps (its `purge_keep_days`), and says where the history starts.
 
 ## Map editor
 
@@ -364,7 +396,7 @@ plant or other, up to 16.
 
 ### Sensor tab
 
-![The Sensor tab: Left corner picked, with the cells it doesn't cover listed, the detection and Sleep Monitoring settings, and Export and Import](../images/card-editor-sensor.png)
+![The Sensor tab: Left corner picked, with the cells it doesn't cover listed, the detection and Sleep Monitoring settings, Record in Home Assistant, and Export and Import](../images/card-editor-sensor.png)
 
 **Sensor** sets how the sensor is mounted (**Wall**, **Left corner**, **Right
 corner**) and **Mirror left and right**, for when people move the wrong way
@@ -377,14 +409,10 @@ across the map. Below them:
   quarter of its width to one side), the mattress height and the ceiling
   height, which Fall Detection uses too. A blank field is not set: the radar
   keeps the last value it was given.
-
-- **Live positions:** **Record in Home Assistant**, with the Aqara FP2
-  integration and an admin user. **Off** keeps people's positions out of the
-  database ([Live tracking](#what-it-stores-in-home-assistant)). It is Home
+- **Live positions:** **Record in Home Assistant**, shown to admin users with
+  the Aqara FP2 integration. **Off** keeps people's positions out of the
+  database ([how it works](#turn-recording-off-in-the-card)). It is Home
   Assistant's setting, not the sensor's: it changes at once, without **Save**.
-  After turning it back on, Home Assistant needs about 30 seconds before
-  people show again.
-
 - **Saving:** each change to the other settings counts as one. It is sent to
   the sensor and saved there, and replaces the YAML value (`mounting_position`,
   `left_right_reverse`, `presence_sensitivity`, `fall_detection_sensitivity`,
@@ -394,9 +422,10 @@ across the map. Below them:
 - **Zones and areas stay where they are in the room.** The map shows the part
   the radar covers for the new mount; cells outside it are listed, because the
   radar ignores them.
-- **Older firmware:** the tab needs firmware that can take these from Home
-  Assistant (`mount_settable`, `settings_settable` in the map); with older
-  firmware it isn't shown.
+- **Older firmware:** the mount, detection and sleep settings need firmware
+  that can take them from Home Assistant (`mount_settable`,
+  `settings_settable` in the map), and aren't shown without it. **Live
+  positions** works with any firmware.
 
 ### Export and import
 
@@ -616,7 +645,9 @@ The response is `{"success": true, "map": {...}}`, with `map` as in
 | The same banner after renaming the device, with the actions present | After a node rename, reload the ESPHome entry once more so Home Assistant renames the actions ([naming.md](naming.md#rename-a-unit)); with the Aqara FP2 integration the card finds them within a minute. Without the integration, also set `service_prefix` to the node name |
 | "Pick the FP2 device (or set entity_prefix)" | Set `device` in the visual editor |
 | A chip or the sleep panel is missing | The entity name differs from [Entity discovery](#entity-discovery). Rename it or set `entities:` |
-| No people on the map | Tap the live tracking button or set `auto_tracking`. Fall Detection and Sleep Monitoring send no targets |
+| No people on the map | Tap the live tracking button or set `auto_tracking`. Fall Detection and Sleep Monitoring send no targets. More causes in [troubleshooting.md](troubleshooting.md#people-are-missing-from-the-cards-map) |
+| **Record in Home Assistant** isn't in the **Sensor** tab | It needs the Aqara FP2 integration at v2.7.0 or newer with an entry added, and an admin user. After an update, restart Home Assistant and reload the page |
+| Everyone has a short trail beside them just after the card loads | Update to v2.7.0. It was only drawn wrong, on wall mounts, from v2.6.0 |
 | "Couldn't save: …" | The sensor's reason, e.g. a radar firmware update is running |
 | No posture icons | No zone has a `posture` entity, or `disable_extended_reports` is on |
 | Zones look shifted | Check `mounting_position` ([configuration.md](configuration.md#mounting)) |

@@ -21,8 +21,9 @@ esphome_fp2_ng/
 │       ├── aqara_fp2_accel.h
 │       └── aqara_fp2_accel.cpp  # da218B and OPT3001 driver, orientation, lux calibration
 ├── custom_components/
-│   └── aqara_fp2/               # HA integration: heat-map history, Aqara radar firmware;
-│                                # frontend/ holds a copy of card.js (keep them identical)
+│   └── aqara_fp2/               # HA integration: heat-map history, live positions, Aqara
+│                                # radar firmware; frontend/ holds a copy of card.js (keep
+│                                # them identical)
 ├── firmware/radar/manifest.json # the update entity's default manifest
 ├── tests/aqara_fp2/             # tests for that integration (pytest)
 ├── .github/workflows/           # CI: hassfest, HACS validation, tests, card copy check
@@ -204,8 +205,10 @@ python3 -m http.server 8799 --bind 127.0.0.1   # any free port
 ```
 
 Buttons switch theme, width and mode, pause the people, and turn
-`set_map_config` on and off. Fonts and icons load from the internet when
-available; offline, icons show as circles.
+`set_map_config`, the heat-map archive and position recording on and off. The
+page acts as if the Aqara FP2 integration were installed; add `?standalone` to
+the address to test the card on its own. Fonts and icons load from the
+internet when available; offline, icons show as circles.
 
 ## Scripts and tests
 
@@ -230,6 +233,19 @@ copy it across (CI fails while the two differ):
 ```bash
 cp card.js custom_components/aqara_fp2/frontend/aqara-fp2-card.js
 ```
+
+### Live positions and Home Assistant updates
+
+With the Targets entity disabled, `live.py` takes the frames from the ESPHome
+integration's `RuntimeEntryData` (`async_subscribe_state_update`, `info` and
+`state`). That isn't a public API, so check it when a new Home Assistant
+version changes the ESPHome integration:
+
+- `tests/aqara_fp2/test_live.py` covers `live.py` with a stand-in for that
+  class, so it can't notice such a change.
+- To test for real, set **Record in Home Assistant** to **Off** for a sensor
+  and open its card. People should show, and the log should have no "doesn't
+  hand over" warning.
 
 ## Ideas and open work
 

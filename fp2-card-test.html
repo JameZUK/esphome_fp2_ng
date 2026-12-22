@@ -47,6 +47,7 @@
       <button id="pause">Pause people</button>
       <button id="nosave">Toggle set_map_config</button>
       <button id="archive">Toggle heat-map archive</button>
+      <button id="record">Toggle position recording</button>
     </div>
     <div id="host"></div>
     <div id="log"></div>
@@ -417,12 +418,43 @@
       const standalone = new URLSearchParams(location.search).has("standalone"); // no Aqara FP2 integration
       const services = () => ({ esphome: { fp2_bedroom_get_map_config: {}, ...(saveEnabled ? { fp2_bedroom_set_map_config: {} } : {}) } });
 
+      // Live positions, as the integration handles them: tracking is on while a
+      // card is subscribed, and with the Targets entity disabled (recording off)
+      // the positions go to the subscribers instead of into a state.
+      const TARGETS = "sensor.fp2_bedroom_targets", REPORT = "switch.fp2_bedroom_report_targets";
+      const watchers = new Set();
+      let recorded = true, lingering = null;
+      const connection = {
+        addEventListener() {}, removeEventListener() {},
+        subscribeMessage: async (cb, msg) => {
+          if (standalone || msg.type !== "aqara_fp2/subscribe_targets") throw { code: "unknown_command", message: "Unknown command." };
+          log(`subscribe ${msg.type}`);
+          clearTimeout(lingering);
+          watchers.add(cb);
+          set(REPORT, "on");
+          return async () => {
+            log(`unsubscribe ${msg.type}`);
+            watchers.delete(cb);
+            if (!watchers.size) lingering = setTimeout(() => set(REPORT, "off"), 10000);
+          };
+        },
+      };
+      function setRecorded(on) {
+        recorded = on;
+        if (on) ents[TARGETS] = "Targets";
+        else { delete ents[TARGETS]; delete states[TARGETS]; }
+        log(`position recording ${on ? "on" : "off"}`);
+        push();
+      }
+
       function makeHass() {
         return {
           states: { ...states },
           entities: Object.fromEntries(Object.keys(ents).map((id) => [id, { entity_id: id, device_id: DEV, platform: "esphome" }])),
           devices: { [DEV]: { id: DEV, name: "FP2 Bedroom", name_by_user: window.__devName || null } },
           services: services(),
+          user: { is_admin: true },
+          connection,
           themes: { darkMode: document.body.classList.contains("dark") },
           config: { time_zone: "Europe/London" },
           callWS: async (msg) => {
@@ -441,7 +473,12 @@
               // Mirrors the integration: the node name from the device's ESPHome entry.
               if (standalone) throw { code: "unknown_command", message: "Unknown command." };
               const svc = services().esphome;
-              return { prefix: "fp2_bedroom", actions: ["get_map_config", "set_map_config"].filter((a) => svc[`fp2_bedroom_${a}`]) };
+              return { prefix: "fp2_bedroom", actions: ["get_map_config", "set_map_config"].filter((a) => svc[`fp2_bedroom_${a}`]), live_targets: true };
+            }
+            if (msg.type === "aqara_fp2/record_targets") {
+              if (standalone) throw { code: "unknown_command", message: "Unknown command." };
+              setRecorded(msg.record);
+              return null;
             }
             if (msg.type === "aqara_fp2/zone_entities") {
               if (standalone) throw { code: "unknown_command", message: "Unknown command." };
@@ -528,7 +565,8 @@
       function push() {
         if (!paused) {
           const { b64, people } = targetsB64();
-          set("sensor.fp2_bedroom_targets", b64);
+          if (recorded) set(TARGETS, b64);
+          for (const cb of watchers) cb({ targets: recorded ? null : b64 });
           const inBed = people.filter((p) => p.zone === 1), atDesk = people.some((p) => p.zone === 2);
           set("sensor.fp2_bedroom_total_people", people.length);
           set("binary_sensor.fp2_bedroom_global_motion", people.some((p) => p.speed > 20) ? "on" : "off");
@@ -544,6 +582,7 @@
       document.getElementById("width").onclick = () => document.getElementById("host").classList.toggle("narrow");
       document.getElementById("pause").onclick = () => (paused = !paused);
       document.getElementById("archive").onclick = () => { archiveEnabled = !archiveEnabled; log(`heat-map archive ${archiveEnabled ? "on" : "off"}`); push(); };
+      document.getElementById("record").onclick = () => setRecorded(!recorded);
       document.getElementById("nosave").onclick = () => { saveEnabled = !saveEnabled; log(`set_map_config ${saveEnabled ? "on" : "off"}`); push(); };
       document.querySelectorAll("[data-mode]").forEach((b) => (b.onclick = () => { set("select.fp2_bedroom_operating_mode", b.dataset.mode); push(); }));
       window.__fp2 = { fw, setMap, mapJson, push, states, reg, ents };
