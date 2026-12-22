@@ -36,7 +36,7 @@ editor. The YAML options are:
 | `device` | — | The FP2's Home Assistant device ID. The visual editor sets it |
 | `entity_prefix` | — | Older alternative to `device`, e.g. `sensor.fp2_bedroom` |
 | `title` | the device name | Card title |
-| `auto_tracking` | `false` | Turn **Report Targets** on while the card is visible, and off when it goes (if the card turned it on) |
+| `auto_tracking` | `false` | Live tracking while the card is on screen, off when it goes. See [Live tracking](#live-tracking) |
 | `show_trails` | `true` | Show movement trails |
 | `show_grid` | `true` | Grid lines |
 | `show_zone_labels` | `true` | Zone name tags on the map |
@@ -113,8 +113,9 @@ zones can have any names. The map actions are named after the node name,
 - **Walls:** where the room meets an Excluded area, from **Auto-detect** or
   drawn, the map draws a wall. The edge of the grid isn't drawn as one. After
   **Auto-detect** finds a boundary, the card points to the zoom button.
-  Live tracking switches **Report Targets**; people appear only while it is
-  on, and a banner says so when it is off and `auto_tracking` isn't set.
+- **Live tracking:** people appear only while it is on, and a banner says so
+  when it is off and `auto_tracking` isn't set
+  ([Live tracking](#live-tracking)).
 - **Chips:** Occupied or Clear, people count, Motion and Fall detected (only
   while on), light level and mode. Tap a chip to open its entity.
   - An amber **Radar 86 → 100** chip appears when the sensor's
@@ -144,6 +145,54 @@ zones can have any names. The map actions are named after the node name,
   layout.
 
 ![Sleep Monitoring, light theme](../images/card-sleep-light.png)
+
+## Live tracking
+
+People show on the map while the sensor's **Report Targets** switch is on.
+Turn it on with the **live tracking** button, or set `auto_tracking: true` to
+have it on only while the card is on screen. The map editor turns it on while
+it is open.
+
+- **With the [Aqara FP2 integration](home-assistant.md#live-positions)**,
+  Home Assistant keeps count of the cards that are watching. `auto_tracking`
+  turns off about 10 seconds after the last one goes, also when a tab is
+  closed, reloaded or hidden.
+- **Without it**, each card works the switch itself and turns it off when it
+  goes. If the browser is cut off first (a crash, a killed app), tracking
+  stays on until a card with `auto_tracking` is next opened and closed in
+  that browser.
+- **Turned on by hand**, with the button or the switch, it stays on until you
+  turn it off.
+
+### What it stores in Home Assistant
+
+Each new position is a state of the sensor's **Targets** entity, up to two a
+second, and Home Assistant's recorder keeps every one. That is roughly
+1–2 MB an hour per sensor while someone moves; someone sitting still adds
+nothing. To keep positions out of the database, do one of these:
+
+- **Turn recording off in the card** (needs the integration and an admin
+  user): in the map editor's **Sensor** tab, set **Record in Home Assistant**
+  to **Off**. People still show on the card, but Home Assistant has no state
+  for them, so nothing is stored. It disables the **Targets** entity, which
+  you can also do in the entity's own settings. Automations and templates
+  can't use the entity while it is off. The live tracking button then applies
+  to that card only.
+- **Exclude the entity from the recorder**, which works without the
+  integration and keeps the entity usable in automations:
+
+  ```yaml
+  # configuration.yaml
+  recorder:
+    exclude:
+      entity_globs:
+        - sensor.*_targets
+  ```
+
+  The glob matches any sensor whose name ends in `_targets`. Restart Home
+  Assistant afterwards.
+
+Neither affects presence, people counts or the heat map.
 
 ## Heat map
 
@@ -329,8 +378,15 @@ across the map. Below them:
   height, which Fall Detection uses too. A blank field is not set: the radar
   keeps the last value it was given.
 
-- **Saving:** each change counts as one. It is sent to the sensor and saved
-  there, and replaces the YAML value (`mounting_position`,
+- **Live positions:** **Record in Home Assistant**, with the Aqara FP2
+  integration and an admin user. **Off** keeps people's positions out of the
+  database ([Live tracking](#what-it-stores-in-home-assistant)). It is Home
+  Assistant's setting, not the sensor's: it changes at once, without **Save**.
+  After turning it back on, Home Assistant needs about 30 seconds before
+  people show again.
+
+- **Saving:** each change to the other settings counts as one. It is sent to
+  the sensor and saved there, and replaces the YAML value (`mounting_position`,
   `left_right_reverse`, `presence_sensitivity`, `fall_detection_sensitivity`,
   `sleep_zone_size`, `sleep_mount_position`, `sleep_bed_height`,
   `overhead_height`) until that changes. The hint under the settings shows the

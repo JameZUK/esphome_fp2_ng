@@ -62,8 +62,21 @@ and turns them off on the radar
 - **Report Targets is off.** Tap the card's live tracking button (crosshair), or set
   `auto_tracking: true`. The switch only affects the map; presence and counts
   work either way.
+- **The Targets entity is disabled**, and the card runs without the Aqara FP2
+  integration (or with one before the version that added
+  [live positions](home-assistant.md#live-positions)). Enable the entity, or
+  install the integration.
 - **Fall Detection mode** turns the radar's target stream off. Use **Fall +
   Positioning** to keep targets.
+
+### Home Assistant's database grows fast
+Live positions are recorded up to twice a second while someone moves. Check
+that **Report Targets** is off when no card is open: cards before the version
+that added [live positions](home-assistant.md#live-positions) could leave it
+on when a browser tab was closed. To stop recording positions altogether, see
+[What it stores in Home Assistant](dashboard.md#what-it-stores-in-home-assistant).
+The accelerometer axes (`accel_x`, `accel_y`, `accel_z`), if you added them,
+are the other big one.
 
 ## Zones and people counts
 
