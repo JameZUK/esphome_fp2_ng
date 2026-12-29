@@ -34,11 +34,62 @@ OTA_PATH = "/v1.0/lumi/dev/ota/upgrade/firmware"
 DISPATCH_PORT = 5050
 HTTP_PORT = 8080
 MAX_APP = 0x200000
+UPDATER_CHUNK = 10240  # the stock updater writes, and counts its progress, 10 KB at a time
+
+
+def _progress_reaches_100(size: int) -> bool:
+    last = 0
+    for pos in range(UPDATER_CHUNK, size, UPDATER_CHUNK):
+        percent = pos * 100 // size
+        if percent > last + 9:
+            last = percent
+    return last <= 90  # or the 100 at the end isn't recorded either
+
+
+def pad_image(data: bytes) -> bytes:
+    """Pad an image so that the stock updater downloads it once, not ten times (issue #77).
+
+    The updater repeats a download, up to ten times, until the progress it
+    recorded is exactly 100 %. It records a value only when that is at least
+    10 points above the last one, so for most sizes it sticks in the 90s: for
+    799,728 bytes at 92. It then installs the image after the tenth download,
+    if the unit hasn't given up on the pairing by then (about 120 s). Same code
+    in stock 1.3.2, 1.3.3 and 1.3.6 (0x400e9918 and 0x400e9504 in 1.3.3).
+
+    0xFF is what the erased slot holds anyway, so the installed slot comes out
+    the same. The image checks stop at the end of the app and ignore the rest.
+    """
+    size = len(data)
+    while not _progress_reaches_100(size):
+        size += 16
+    return data.ljust(size, b"\xff")
+
+
+class Downloads:
+    """How often the FP2 fetched the offered image, and if it got all of it the last time."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.started = self.finished = 0
+
+    def begin(self) -> int:
+        with self._lock:
+            self.started += 1
+            return self.started
+
+    def finish(self, number: int) -> None:
+        with self._lock:
+            self.finished = max(self.finished, number)
+
+    @property
+    def cut_short(self) -> bool:
+        with self._lock:
+            return self.finished < self.started
 
 
 @dataclass
 class Offer:
-    data: bytes
+    data: bytes  # padded: see pad_image()
     name: str
     version: str = "9.9.9"
     md5: str = field(init=False)
@@ -47,6 +98,7 @@ class Offer:
     def __post_init__(self) -> None:
         if self.data[:1] != b"\xe9" or len(self.data) > MAX_APP:
             raise ValueError(f"{self.name} isn't an ESP32 app image of at most 2 MB")
+        self.data = pad_image(self.data)
         self.md5 = hashlib.md5(self.data).hexdigest()
         self.size = len(self.data)
 
@@ -118,6 +170,7 @@ class Servers:
         self.canary_ip: str | None = None
         self.connected = threading.Event()
         self.downloaded = threading.Event()
+        self.downloads = Downloads()
         self.log_event = threading.Event()
         self.log_lines: list[str] = []
         outer = self
@@ -152,7 +205,9 @@ class Servers:
                 if offer is None or self.path != f"/fw/{offer.name}":
                     self.send_error(404)
                     return
-                _LOG.info("%s is downloading %s", self.client_address[0], offer.name)
+                downloads = outer.downloads
+                number = downloads.begin()
+                _LOG.info("%s is downloading %s (download %d)", self.client_address[0], offer.name, number)
                 self.send_response(200)
                 self.send_header("Content-Type", "application/octet-stream")
                 self.send_header("Content-Length", str(offer.size))
@@ -164,6 +219,7 @@ class Servers:
                     _LOG.warning("%s broke off the download", self.client_address[0])
                     return
                 _LOG.info("%s finished the download", self.client_address[0])
+                downloads.finish(number)
                 outer.downloaded.set()
 
             def do_POST(self) -> None:  # noqa: N802
@@ -199,6 +255,7 @@ class Servers:
         self.offer = offer
         self.connected.clear()
         self.downloaded.clear()
+        self.downloads = Downloads()
         self.unit_ip = None
 
     def close(self) -> None:

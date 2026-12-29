@@ -16,7 +16,7 @@ from pathlib import Path
 from . import coap
 from .bridge_transport import BridgeStream, BridgeTransport
 from .keys import SharedKeys
-from .server import DISPATCH_PORT, HTTP_PORT, Offer, describe_hello, push_frame, read_frame
+from .server import DISPATCH_PORT, HTTP_PORT, Downloads, Offer, describe_hello, push_frame, read_frame
 
 _LOG = logging.getLogger(__name__)
 
@@ -43,6 +43,7 @@ class BridgeServers:
         self.canary_ip: str | None = None
         self.connected = threading.Event()
         self.downloaded = threading.Event()
+        self.downloads = Downloads()
         self.log_event = threading.Event()
         self.log_lines: list[str] = []
         self._closed = False
@@ -67,6 +68,7 @@ class BridgeServers:
         self.offer = offer
         self.connected.clear()
         self.downloaded.clear()
+        self.downloads = Downloads()
         self._downloading = False
         self.unit_ip = None
 
@@ -140,7 +142,9 @@ class BridgeServers:
                     if offer is None or path != f"/fw/{offer.name}":
                         self._send_http_error(stream, 404, "Not Found")
                         return
-                    _LOG.info("%s is downloading %s (%d bytes)", peer, offer.name, offer.size)
+                    downloads = self.downloads
+                    number = downloads.begin()
+                    _LOG.info("%s is downloading %s (%d bytes, download %d)", peer, offer.name, offer.size, number)
                     self._downloading = True
                     try:
                         hdr = (
@@ -154,6 +158,7 @@ class BridgeServers:
                             stream.sendall(offer.data[i:i + 16384])
                         stream.shutdown(socket.SHUT_WR)
                         _LOG.info("%s finished the download", peer)
+                        downloads.finish(number)
                         self.downloaded.set()
                     finally:
                         self._downloading = False

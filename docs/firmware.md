@@ -94,7 +94,14 @@ exists.
       then sent to the radar over XMODEM.
   - `filePath` is fetched as-is with esp_http_client, with no extra headers.
     Certificate verification is LIKELY off.
-  - Size and MD5 are checked, with up to 10 tries (`0x400e68f4`).
+  - The download is repeated, up to 10 times, until the *recorded* progress is
+    exactly 100 (`0x400e9918`). Progress is recorded per 10 KB written, and
+    only when it is at least 10 points above the last record (`0x400e9504`),
+    so an image whose last record falls between 91 and 99 is downloaded ten
+    times. Later downloads only add bytes past those already written.
+  - Then the image is verified and the boot slot set, before size and MD5 are
+    compared (`0x400e68f4`). The size compared is the one at the last progress
+    record. The unit reboots either way.
 - **Where the files live:** the Aqara app's API returns the same files' URLs
   on `cdn.aqara.com`, with MD5 and release notes, for devices on your account
   ([radar-firmware-versions.md](radar-firmware-versions.md#getting-official-images)).

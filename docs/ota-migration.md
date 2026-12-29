@@ -295,7 +295,8 @@ firmware copy come back with it.
   port ([Which bridge image](#which-bridge-image)).
 - **"ESP32 serial CRC error" warnings.** The serial link is losing bytes.
   With a `uart0` image, try a lower `--esp32-baud` (230400 or 115200) and a
-  shorter cable. Native USB images don't use a baud rate: try a shorter USB
+  shorter cable. Don't go below 115200: the FP2 allows about 2 minutes for
+  the download, and at 115200 it takes over 70 s. Native USB images don't use a baud rate: try a shorter USB
   data cable, or another USB port without a hub.
 
 **Linux with a Wi-Fi adapter**
@@ -312,6 +313,17 @@ firmware copy come back with it.
 
 **During and after the run**
 
+- **The FP2 downloads the bootstrap over and over, then its setup hotspot is
+  back.** With 2.7.0 and earlier the FP2 downloads the bootstrap ten times
+  before it installs it ([why](#how-it-works)). It gives up about 2 minutes
+  after pairing, which is too soon for ten downloads through a `uart0`
+  image. Nothing was installed, and the FP2 still runs stock. Update the
+  tool: newer versions need one download.
+- **"the FP2 left during download N", or "is back in setup mode".** The FP2
+  gave up before it had the whole image, and still runs its old firmware.
+  Run the tool again with the FP2 close to the adapter or board. If "it is
+  downloading it again" shows up each time, data is getting lost on the way:
+  try a shorter USB cable or another USB port.
 - **The canary never reports in.** The backup firmware points the boot back
   at stock before it does anything else, so the FP2 runs stock again: run
   the tool again. `canary.log` has what it sent.
@@ -350,7 +362,9 @@ the chip on your board and the USB port you plug into:
 - **Flash and memory:** 2 MB of flash or more. No PSRAM needed.
 - **What has been tested:** an ESP32-C3 on its own USB port, end to end. A
   classic ESP32 over a CP2102 has passed `doctor` and pairing, and run the
-  backup canary. The S2, S3 and C6 images build in CI but haven't done a
+  backup canary. The bootstrap didn't install through one with 2.7.0 and
+  earlier ([issue #77](https://github.com/JameZUK/esphome_fp2_ng/issues/77));
+  that is fixed, but not tried on a real FP2 yet. The S2, S3 and C6 images build in CI but haven't done a
   migration yet; please report how it goes.
 - **Speed:** the 16 MB backup takes about a minute over the C3's USB port
   (0.30 to 0.36 MB/s). A `uart0` image runs at 460800 baud by default
@@ -674,6 +688,10 @@ The earlier run with `--no-wifi` took 3 min 10 s, with the same steps up to
 the bootstrap's hotspot. Over an ESP32-C3 board the whole run took about
 3 min 16 s, with the backup at 0.30 to 0.36 MB/s.
 
+All of these ran 2.7.0 or earlier, where the FP2 downloaded the bootstrap ten
+times ([why](#how-it-works)). Newer versions need one download, so that step
+should be about 30 s shorter.
+
 What followed on that unit, from Home Assistant's history:
 
 ![That unit's history in Home Assistant, 14:04 to 14:09, recreated from the recorded states: the radar update entity offers 99 → 100, installs, and reports 100; Radar Version goes from 99 to 100; Radar State goes Init sent, Ready, Init sent after the radar's restart, Ready, Presence; Ambient Light reads 782 lx from the first boot](../images/migration-ha-history.png)
@@ -704,9 +722,20 @@ The stock firmware, read in Ghidra (stock app 1.3.3; 1.3.6 the same):
   starts the stock updater. There is no signature check and no version check
   (CONFIRMED).
 - **Stock updater.** It downloads the image over plain HTTP, writes it to the
-  spare app slot, checks size and MD5, sets the boot slot and reboots
-  (CONFIRMED). The network has to stay up until it reboots: when the
-  prototype's hotspot went down 3 s after the download, the unit kept stock.
+  spare app slot, checks it, sets the boot slot and reboots (CONFIRMED). The
+  network has to stay up until it reboots: when the prototype's hotspot went
+  down 3 s after the download, the unit kept stock.
+- **One download, not ten.** The updater repeats a download, up to ten times,
+  until the progress it *recorded* is exactly 100%. It only records a value
+  at least 10 points above the last one, so many image sizes stick in the
+  90s: our 799,728-byte bootstrap at 92. It installs such an image after the
+  tenth download, if the FP2 hasn't given up on the pairing by then. The tool
+  therefore pads images with `0xFF`, which is what the erased slot holds
+  anyway, to a size that reaches 100. The updater's behaviour is from its
+  code, the same in stock 1.3.2, 1.3.3 and 1.3.6, and matches our runs: 42 to
+  48 s from the push to the reboot for the bootstrap, 16 to 18 s for the
+  larger canary, whose size reaches 100. Padding is tested against a
+  simulation of the updater, not yet on an FP2.
 - **Stock bootloader** (ESP-IDF 4.4.6, no secure boot, no rollback): boots
   ESP-IDF 5.5 apps, Wi-Fi included (CONFIRMED in QEMU and on a unit).
 
@@ -767,7 +796,7 @@ The payloads (`tools/fp2-migrate/payloads`):
 | Adoption in the ESPHome Device Builder | CONFIRMED by a user (issue #63), 2026-12-18: on the same LAN the Device Builder (Home Assistant add-on, ESPHome 2026.12.1) discovered the unit over mDNS, adopted it and installed the full firmware from `examples/fp2-migrated.yaml@v2.5.7` wirelessly. Not discovered on our own runs, where the units were on another VLAN; the hand-written config ([After the migration](#after-the-migration), step 2) CONFIRMED there, and Home Assistant's ESPHome integration then took the API key from the Device Builder |
 | Another machine and stock version | CONFIRMED by a user (issue #63), 2026-12-18: Arch Linux, Python 3.14, one Intel adapter (iwlwifi) running the hotspot, NetworkManager with dnsmasq and systemd-resolved; stock app 1.3.6, radar build 100; `fp2-migrate` 2.5.7. Backup and bootstrap went through once the hotspot address resolved locally; the two runs before stalled on the DNS lookup fixed in v2.6.0 |
 | `--aqara-login`: Aqara's key from the app your account is offered, instead of the CDN copy | CONFIRMED with a real Aqara account (EU), 2026-11-30, `fp2-migrate key`: the login, the account's FP2 list, the download of the app offered to one of them, and the key search, in about 1 s. The offered file was app 1.3.6, the same file as the CDN copy. It finds nothing when all your FP2s are on the latest app. The first try stopped after the key was found, on a cache left owned by root by an earlier run under sudo; fixed in the next release |
-| `--esp32-port`: USB ESP32 radio bridge (macOS, Windows, rootless Linux) | CONFIRMED on three units (ESP32-C3 USB-Serial-JTAG bridge, macOS host, 2026-12-19): `doctor`, full 16 MB flash backup verified by SHA-256 (46–57 s at ~0.30–0.36 MB/s), bootstrap install, and captive-portal Wi-Fi setup (~3 min 16 s end-to-end). Classic ESP32 CP2102 UART0 verified for `doctor` and pairing/canary; other ESP32 chips (S2, S3, C6) are OPEN (covered by host C ASan/UBSan and Python `fake_bridge.py` simulated 16 MB end-to-end tests) |
+| `--esp32-port`: USB ESP32 radio bridge (macOS, Windows, rootless Linux) | CONFIRMED on three units (ESP32-C3 USB-Serial-JTAG bridge, macOS host, 2026-12-19): `doctor`, full 16 MB flash backup verified by SHA-256 (46–57 s at ~0.30–0.36 MB/s), bootstrap install, and captive-portal Wi-Fi setup (~3 min 16 s end-to-end). Classic ESP32 CP2102 UART0 verified for `doctor` and pairing/canary. The bootstrap failed over a classic ESP32 on Windows with 2.7.0 (issue #77, 2026-12-29); the fix is simulated only, so OPEN on hardware. Other ESP32 chips (S2, S3, C6) are OPEN (covered by host C ASan/UBSan and Python `fake_bridge.py` simulated 16 MB end-to-end tests) |
 | ufw, other distributions, other adapters | ufw: the tool opened its ports on a user's run (issue #63), but that run stopped on the DNS stall, so a migration through ufw is OPEN. The rest OPEN |
 
 Unit tests cover the image checks and patching, the key search, the protocol,
