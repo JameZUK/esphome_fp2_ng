@@ -30,6 +30,14 @@ Compared with upstream it:
 
 ## Unreleased
 
+## 2026-12-29: v2.7.1
+
+Release v2.7.1.
+
+A fix for fp2-migrate, and documentation. Update fp2-migrate before you
+migrate an FP2, above all through an ESP32 board. Nothing changes on the
+sensor, in the integration or in the card.
+
 **Fixed**
 
 - fp2-migrate: the FP2 downloads the ESPHome bootstrap once instead of ten
