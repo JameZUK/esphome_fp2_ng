@@ -1,3 +1,4 @@
+import hashlib
 import json
 import socket
 import struct
@@ -8,8 +9,9 @@ from unittest import mock
 from pathlib import Path
 
 from helpers import TEST_IV, TEST_KEY, app_desc, make_image
+from stock_updater import StockUpdater
 
-from fp2migrate import backup, coap, server
+from fp2migrate import backup, coap, espimage, server
 from fp2migrate.crypto import decrypt, encrypt
 from fp2migrate.keys import SharedKeys
 from fp2migrate.net import nm_fields
@@ -69,6 +71,25 @@ class ServersTest(unittest.TestCase):
         self.assertEqual(data, img)
         self.assertTrue(self.srv.downloaded.wait(2))
 
+    def test_the_stock_updater_downloads_an_offer_once(self):
+        # The size of fp2-bootstrap.bin in v2.2.0 to v2.7.0 (issue #77), over the real HTTP server.
+        img = b"\xe9" + bytes(799727)
+
+        def install(offer):
+            self.srv.set_offer(offer)
+            url = f"http://127.0.0.1:{self.srv.http_port}/fw/{offer.name}"
+            updater = StockUpdater(offer.size)
+            flash = updater.run(lambda: urllib.request.urlopen(url, timeout=5).read())
+            self.assertEqual(hashlib.md5(flash).hexdigest(), offer.md5)
+            self.assertEqual(self.srv.downloads.started, updater.downloads)
+            return updater
+
+        with mock.patch.object(server, "pad_image", side_effect=lambda data: data):
+            unpadded = install(server.Offer(img, "fw.bin"))
+        self.assertEqual((unpadded.downloads, unpadded.progress), (10, [10, 20, 30, 40, 51, 61, 71, 81, 92]))
+        padded = install(server.Offer(img, "fw.bin"))
+        self.assertEqual((padded.downloads, padded.progress[-1]), (1, 100))
+
     def test_no_offer_no_push(self):
         query = encrypt(KEYS, b"t=1&sign=x&mac=AABBCCDDEEFF")
         hello = coap.Message(coap.CON, coap.GET, 1, b"\x02" * 8, [(coap.URI_QUERY, query)])
@@ -89,6 +110,32 @@ class ServersTest(unittest.TestCase):
     def test_offer_rejects_non_images(self):
         with self.assertRaises(ValueError):
             server.Offer(b"not an image", "x.bin")
+
+
+class PadImageTest(unittest.TestCase):
+    def test_every_size_is_downloaded_once_and_fits_the_slot(self):
+        slot = bytes(server.MAX_APP + 1)
+        padded = 0
+        for size in [*range(16, server.MAX_APP, 16 * 509), 799728, 816816, server.MAX_APP - 16, server.MAX_APP]:
+            out = server.pad_image(slot[:size])
+            updater = StockUpdater(len(out))
+            updater.run(lambda: out)
+            self.assertEqual(updater.downloads, 1, size)
+            self.assertLessEqual(len(out), server.MAX_APP, size)
+            self.assertEqual(len(out) % 16, 0, size)
+            padded += len(out) != size
+        self.assertGreater(padded, 50)
+
+    def test_padding_is_erased_flash_after_a_valid_app(self):
+        img = make_image([(0x3F400020, app_desc(b"esphome")), (0x40080000, bytes(32768))])
+        offer = server.Offer(img, "fw.bin")
+        self.assertGreater(offer.size, len(img))  # an unlucky size
+        self.assertEqual(offer.data, img + b"\xff" * (offer.size - len(img)))
+        self.assertEqual(offer.md5, hashlib.md5(offer.data).hexdigest())
+        self.assertEqual(espimage.inspect(offer.data).project, "esphome")
+
+    def test_a_lucky_size_is_left_alone(self):
+        self.assertEqual(server.pad_image(bytes(816816)), bytes(816816))
 
 
 class NoReverseLookupTest(unittest.TestCase):

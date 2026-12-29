@@ -30,6 +30,20 @@ Compared with upstream it:
 
 ## Unreleased
 
+**Fixed**
+
+- fp2-migrate: the FP2 downloads the ESPHome bootstrap once instead of ten
+  times. Aqara's updater repeats a download until its recorded progress is
+  exactly 100%, which it never is for some image sizes, our bootstrap's among
+  them. Through an ESP32 board with a USB-to-serial chip, ten downloads took
+  longer than the FP2 waits, so the bootstrap was never installed
+  ([#77](https://github.com/JameZUK/esphome_fp2_ng/issues/77)). The tool now
+  pads images to a size that works, your own included. Other migrations
+  should be about 30 s quicker. Not tried on a real FP2 yet.
+- fp2-migrate says when the FP2 downloads an image again, and when it gave up
+  and still runs its old firmware. It used to say "it is rebooting into the
+  new image".
+
 **Docs**
 
 - Live positions are covered throughout: how to turn recording off step by

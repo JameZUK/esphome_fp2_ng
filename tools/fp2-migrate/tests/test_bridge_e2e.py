@@ -28,10 +28,10 @@ from helpers import (
     make_stock_flash_16mb,
 )
 
-from fp2migrate import cli, keys
+from fp2migrate import cli, keys, server
 from fp2migrate.bridge_net import ESP32Wifi
 from fp2migrate.bridge_transport import BridgeTransport
-from fp2migrate.flows import Session
+from fp2migrate.flows import FlowError, Session
 
 TEST_KEYS = keys.SharedKeys(TEST_KEY, TEST_IV, "test")
 
@@ -91,10 +91,33 @@ class BridgeE2ETest(unittest.TestCase):
             canary_log = (tmp_path / "canary.log").read_text()
             self.assertIn("canary: ready", canary_log)
             self.assertEqual(len(bridge.fp2_downloaded_images), 2)
+            self.assertEqual(bridge.fp2_download_counts, [1, 1])
             self.assertEqual(bridge.fp2_provisioned_wifi, ("MyHomeWiFi", "SuperSecretPass!"))
             self.assertEqual(bridge.fp2_state, "JOINED_USER_WIFI")
             self.assertIsNone(bridge.ap_ssid)
             self.assertGreaterEqual(bridge.reset_count, 2)
+
+    def test_fp2_giving_up_during_a_repeated_download_is_reported(self):
+        """Issue #77: the updater downloads an unpadded image over and over until the FP2 gives up on the
+        pairing. The tool called that "rebooting into the new image"; it must say what happened instead."""
+        with tempfile.TemporaryDirectory() as td:
+            bridge = FakeESP32SerialBridge(TEST_KEYS, make_stock_flash_16mb(), esp_rx_window=8192)
+            bridge.fp2_gives_up_in_download = 3
+            logs: list[str] = []
+            with ESP32Wifi(BridgeTransport(bridge.serial_handle), say=logs.append) as wifi:
+                session = Session(wifi, TEST_KEYS, Path(td), say=logs.append,
+                                  post_leave_delay=0, station_poll_interval=0.02)
+                try:
+                    session.pair(session.wait_setup(timeout=10.0))
+                    with mock.patch.object(server, "pad_image", side_effect=lambda data: data), \
+                            self.assertRaisesRegex(FlowError, "left during download 3, so it didn't install"):
+                        session.migrate(make_bootstrap_image(extra_bytes=32768), "fp2-bootstrap.bin",
+                                        None, None, bootstrap=True)
+                finally:
+                    session.close()
+            self.assertEqual(bridge.fp2_download_counts, [3])
+            self.assertEqual(bridge.fp2_state, "SETUP")
+            self.assertFalse([line for line in logs if "rebooting into the new image" in line], logs)
 
     def test_cli_doctor_and_backup_via_fake_bridge(self):
         """Run `fp2-migrate doctor --esp32-port ...` and `fp2-migrate backup --esp32-port ...`."""

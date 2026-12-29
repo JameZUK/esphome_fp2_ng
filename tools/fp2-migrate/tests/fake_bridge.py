@@ -22,10 +22,16 @@ import threading
 import time
 from urllib.parse import parse_qs, urlparse
 
+from stock_updater import StockUpdater
+
 from fp2migrate import bridge_proto as proto
 from fp2migrate import coap, espimage
 from fp2migrate.crypto import decrypt, encrypt
 from fp2migrate.keys import SharedKeys
+
+
+class _GaveUp(Exception):
+    """The FP2 ran out of time during a download."""
 
 
 class _BytePipe:
@@ -236,6 +242,8 @@ class FakeESP32SerialBridge:
         # Set when the host lists the hotspot's stations and gets none, after the FP2 left it.
         self._host_saw_fp2_leave = threading.Event()
         self.fp2_downloaded_images: list[bytes] = []
+        self.fp2_download_counts: list[int] = []  # downloads it took, per image
+        self.fp2_gives_up_in_download: int | None = None
         self.fp2_provisioned_wifi: tuple[str, str] | None = None
         self.fp2_canary_rebooted = False
 
@@ -505,15 +513,31 @@ class FakeESP32SerialBridge:
         fw_info = json.loads(decrypt(self.keys, push.payload))["sDev"][0]["firmware"][0]
         url = urlparse(fw_info["filePath"])
 
-        # 2. Download firmware over HTTP (:8080)
-        st8080 = self._open_inbound_stream(url.port or 8080, self.FP2_AP_IP, 41002)
-        req = f"GET {url.path} HTTP/1.1\r\nHost: {url.hostname}\r\nConnection: close\r\n\r\n".encode()
-        st8080.send_to_host(req)
-        resp_all = st8080.read_until_host_eof(timeout=30.0)
-        st8080.close_peer()
+        # 2. Download firmware over HTTP (:8080), as often as the stock updater does
+        updater = StockUpdater(fw_info["fileSize"])
 
-        header_raw, _, body = resp_all.partition(b"\r\n\r\n")
-        assert b"200 OK" in header_raw, f"unexpected HTTP response: {header_raw!r}"
+        def fetch() -> bytes:
+            st8080 = self._open_inbound_stream(url.port or 8080, self.FP2_AP_IP, 41002)
+            req = f"GET {url.path} HTTP/1.1\r\nHost: {url.hostname}\r\nConnection: close\r\n\r\n".encode()
+            st8080.send_to_host(req)
+            if updater.downloads == self.fp2_gives_up_in_download:
+                st8080.read_from_host(1000)
+                raise _GaveUp
+            resp_all = st8080.read_until_host_eof(timeout=30.0)
+            st8080.close_peer()
+            header_raw, _, body = resp_all.partition(b"\r\n\r\n")
+            assert b"200 OK" in header_raw, f"unexpected HTTP response: {header_raw!r}"
+            return body
+
+        try:
+            body = updater.run(fetch)
+        except _GaveUp:
+            # About 120 s after pairing: off the hotspot, back to setup mode on the stock firmware.
+            self._fp2_disconnect_station()
+            self.fp2_state = "SETUP"
+            return
+        finally:
+            self.fp2_download_counts.append(updater.downloads)
         assert len(body) == fw_info["fileSize"], f"size mismatch {len(body)} != {fw_info['fileSize']}"
         assert hashlib.md5(body).hexdigest() == fw_info["firmwareMd5"], "MD5 mismatch"
         self.fp2_downloaded_images.append(body)
