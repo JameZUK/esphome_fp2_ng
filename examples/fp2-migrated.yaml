@@ -34,12 +34,18 @@ esp32:
       ignore_efuse_custom_mac: true
 
 wifi:
+  power_save_mode: none            # answer in a few ms; the FP2 has mains power
   ap:
     ssid: "${name} fallback"
 
 captive_portal:
 
 api:
+  # Send each state at once. By default ESPHome collects states for up to 100 ms.
+  batch_delay: 0ms
+  # Don't restart while Home Assistant is away: the radar restarts too, and
+  # finds somebody who sits still only when they move. Wi-Fi has its own timeout.
+  reboot_timeout: 0s
   # The card reads the map with get_map_config and saves edits with
   # set_map_config (docs/dashboard.md).
   actions:
