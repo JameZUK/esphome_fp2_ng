@@ -30,6 +30,11 @@ Compared with upstream it:
 
 ## Unreleased
 
+**Fixed**
+
+- The debug port's `raw` channel no longer drops what follows the first 256
+  bytes read in one loop, as with long frames or after a blocked loop.
+
 ## 2026-12-29: v2.7.1
 
 Release v2.7.1.
