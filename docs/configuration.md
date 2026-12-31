@@ -120,7 +120,7 @@ entities can have any names.
 | `pet_filter_switch` | switch (configuration) | 0x0163 | Pet and non-human target filter. Off at boot. While it is on, presence sensitivity is high whatever `presence_sensitivity` says ([Report enables](#report-enables)) | — |
 | `occupancy_heatmap` | text_sensor (diagnostic) | 0x0117 | Per-minute summary of where people were and in which posture, for the card's [heat map](#occupancy-heat-map) | Occupancy Heatmap |
 | `operating_mode` | select | 0x0116 | Zone Detection, Fall Detection, Sleep Monitoring, Fall + Positioning | Operating Mode |
-| `aqara_fp2_accel.light_sensor` | sensor (lx) | OPT3001 | Ambient light, read about once a second, published on a change over 5% | Ambient Light |
+| `aqara_fp2_accel.light_sensor` | sensor (lx) | OPT3001 | Ambient light, read about once a second, published on a change over 5%. Unknown after 30 reads in a row without an answer | Ambient Light |
 | `aqara_fp2_accel.i2c_errors` | sensor (diagnostic) | I2C bus | Failed I2C transfers since boot, accelerometer and light sensor together, including ones the retry recovered. Updated at most once a minute ([troubleshooting](troubleshooting.md#i2c-bus-is-still-busy-in-the-log)) | I2C Errors |
 | `aqara_fp2_accel.vibration_sensor` | binary_sensor (vibration) | da218B | On while the accelerometer sees vibration, published on change. | — |
 | `aqara_fp2_accel.tilt_angle_sensor` | sensor (°) | da218B | Mounting tilt angle (0° vertical, 90° horizontal), published on a change of 1° or more | — |

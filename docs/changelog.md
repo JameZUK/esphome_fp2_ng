@@ -30,6 +30,12 @@ Compared with upstream it:
 
 ## Unreleased
 
+**Fixed**
+
+- The light sensor is set up again after a failed start, and reads unknown
+  instead of its last value when it stops answering. One failed transfer at
+  boot used to leave it without readings until the next restart.
+
 ## 2026-12-29: v2.7.1
 
 Release v2.7.1.

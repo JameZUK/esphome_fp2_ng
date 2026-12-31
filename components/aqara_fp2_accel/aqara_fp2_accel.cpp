@@ -149,9 +149,14 @@ bool AqaraFP2Accel::opt3001_init_() {
   esp_err_t err = i2c_master_bus_add_device(bus_handle_, &dev_conf, &opt3001_handle_);
   if (err != ESP_OK) {
     ESP_LOGE(TAG, "OPT3001: failed to add I2C device: %s", esp_err_to_name(err));
+    opt3001_handle_ = nullptr;
     return false;
   }
+  return opt3001_configure_();
+}
 
+// At setup, and again every OPT3001_RETRY_MS while the sensor doesn't answer.
+bool AqaraFP2Accel::opt3001_configure_() {
   // Verify manufacturer ID (should be 0x5449 = "TI")
   uint16_t mfr_id = 0;
   if (!opt3001_read_reg_(OPT3001_REG_MANUFACTURER_ID, &mfr_id)) {
@@ -212,8 +217,22 @@ bool AqaraFP2Accel::opt3001_read_reg_(uint8_t reg, uint16_t *value) {
 
 bool AqaraFP2Accel::opt3001_write_reg_(uint8_t reg, uint16_t value) {
   uint8_t buf[3] = {reg, (uint8_t)(value >> 8), (uint8_t)(value & 0xFF)};
-  esp_err_t err = i2c_master_transmit(opt3001_handle_, buf, 3, I2C_XFER_TIMEOUT_MS);
-  return err == ESP_OK;
+  return i2c_transmit_(opt3001_handle_, buf, 3) == ESP_OK;
+}
+
+// Both chips get their settings only once, so a write is tried as often as a
+// read, with the same bus reset in between.
+esp_err_t AqaraFP2Accel::i2c_transmit_(i2c_master_dev_handle_t device, const uint8_t *data, size_t len) {
+  esp_err_t err = ESP_FAIL;
+  for (int attempt = 0; attempt < I2C_READ_ATTEMPTS; attempt++) {
+    err = i2c_master_transmit(device, data, len, I2C_XFER_TIMEOUT_MS);
+    if (err == ESP_OK)
+      break;
+    i2c_last_error_ = err;
+    if (err == ESP_ERR_INVALID_STATE || err == ESP_ERR_TIMEOUT)
+      i2c_master_bus_reset(bus_handle_);
+  }
+  return err;
 }
 
 bool AqaraFP2Accel::opt3001_read_lux_(float *lux) {
@@ -493,7 +512,7 @@ void AqaraFP2Accel::loop() {
   }
 
   // Publish lux from main loop (sensor publish is not thread-safe)
-  if (opt3001_initialized_ && light_sensor_ != nullptr) {
+  if (light_sensor_ != nullptr) {
     float lux = 0.0f;
     bool valid = false;
     if (mutex_ != nullptr) {
@@ -508,6 +527,8 @@ void AqaraFP2Accel::loop() {
       if (std::isnan(last) || std::abs(lux - last) > (last * 0.05f + 0.5f)) {
         light_sensor_->publish_state(lux);
       }
+    } else if (!std::isnan(light_sensor_->get_raw_state())) {
+      light_sensor_->publish_state(NAN);  // the sensor stopped answering: unknown, not the last value
     }
   }
 
@@ -641,15 +662,26 @@ void AqaraFP2Accel::task_loop_() {
           vTaskDelay(pdMS_TO_TICKS(5));  // the yield above only runs when not streaming
         }
         float lux = 0.0f;
+        const bool answered = opt3001_read_lux_(&lux);
+        opt3001_misses_ = answered ? 0 : opt3001_misses_ + 1;
+        const bool lost = opt3001_misses_ >= OPT3001_MAX_MISSES;
         // Re-check after the I2C read so a sample contaminated mid-read is
         // discarded instead of published.
-        if (opt3001_read_lux_(&lux) && !update_lux_led_gate_()) {
+        if (lost || (answered && !update_lux_led_gate_())) {
           if (mutex_ != nullptr) xSemaphoreTake(mutex_, portMAX_DELAY);
           lux_value_ = lux;
-          lux_valid_ = true;
+          lux_valid_ = !lost;
           if (mutex_ != nullptr) xSemaphoreGive(mutex_);
         }
+        if (lost) {
+          ESP_LOGW(TAG, "OPT3001: no answer to %u reads in a row", (unsigned) opt3001_misses_);
+          opt3001_misses_ = 0;
+          opt3001_initialized_ = false;
+        }
       }
+    } else if (opt3001_handle_ != nullptr && millis() - last_opt3001_read_ms_ >= OPT3001_RETRY_MS) {
+      last_opt3001_read_ms_ = millis();
+      opt3001_configure_();
     }
 
     // While streaming, wake every 10 ms from the last wake-up, so the I2C and
@@ -789,12 +821,7 @@ bool AqaraFP2Accel::i2c_read_accel_xyz(int16_t *x, int16_t *y, int16_t *z) {
 bool AqaraFP2Accel::i2c_write_reg(uint8_t reg, uint8_t value) {
   uint8_t write_buf[2] = {reg, value};
 
-  esp_err_t err = i2c_master_transmit(
-    device_handle_,
-    write_buf,
-    2,
-    I2C_XFER_TIMEOUT_MS
-  );
+  esp_err_t err = i2c_transmit_(device_handle_, write_buf, 2);
 
   if (err != ESP_OK) {
     ESP_LOGW(TAG, "Failed to write register 0x%02X: %s", reg, esp_err_to_name(err));
