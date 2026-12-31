@@ -297,8 +297,7 @@ Behaviour that needs a device test first is listed in
 - **Radar OTA:** match stock's trigger handshake (wait for the 0x0127 ACK,
   pulse reset) and find why transfers are slow.
 - **Fall modes:** apply FW2's 5 m row offset to zones, blind zone and card.
-- **Sleep Monitoring:** re-test without `emulate_stock`; flip 0x0171 if it
-  proves inverted.
+- **Sleep Monitoring:** re-test without `emulate_stock`.
 - **Accelerometer:** `calculate_calibration()` is never called; the factory
   corrections from `fctry` are used instead.
 - **Radar reset:** the 0x0124 soft reset could replace the GPIO reset.

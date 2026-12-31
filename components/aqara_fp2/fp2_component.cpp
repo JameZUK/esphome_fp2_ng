@@ -1345,9 +1345,9 @@ void FP2Component::check_sleep_quiet_timeout_() {
   // (comfortably past the 0x0159 ~6 s cadence and well beyond a plausible
   // transient), declare the bed empty and clear the derived sensors.
   //
-  // last_vitals_millis_ is stamped by every 0x0159 frame and every
-  // 0x0167=1 / 0x0171=1 event (see their handlers). Once it's stale we
-  // zero it to avoid re-firing the cascade each loop.
+  // last_vitals_millis_ is stamped by every 0x0159 frame, every 0x0117 with
+  // a target and every 0x0167=1 / 0x0171=0 event (see their handlers). Once
+  // it's stale we zero it to avoid re-firing the cascade each loop.
   if (!sleep_mode_active_ || last_vitals_millis_ == 0) {
     return;
   }
@@ -1379,6 +1379,16 @@ void FP2Component::check_sleep_quiet_timeout_() {
     heart_rate_dev_sensor_->publish_state(NAN);
   }
   hr_window_.clear();
+}
+
+// Sleep Monitoring: FW3 has sent something it sends only for somebody in the bed zone.
+void FP2Component::somebody_in_bed_() {
+  last_vitals_millis_ = millis();
+  global_presence_active_ = true;
+  if (sleep_presence_sensor_ != nullptr)
+    sleep_presence_sensor_->publish_state(true);  // sends only a change
+  if (global_presence_sensor_ != nullptr)
+    global_presence_sensor_->publish_state(true);
 }
 
 void FP2Component::check_initialization_() {
@@ -1548,7 +1558,11 @@ void FP2Component::check_initialization_() {
       enqueue_command_blob2_(AttrId::FALLDOWN_BLIND_ZONE,
           std::vector<uint8_t>(falldown_blind_zone_.begin(), falldown_blind_zone_.end()));
     }
-    }  // end if (!(emulate_stock_ && sleep_mode_active_))
+    } else {
+      // The radar switches its 0x0117 frames off at every start (FW3 0x3dfe).
+      // Presence in bed needs them.
+      enqueue_command_(OpCode::WRITE, AttrId::LOCATION_REPORT_ENABLE, true);  // BOOL
+    }
 
     // 2. Grids — all three must be sent every init for the radar to produce
     //    presence/motion reports.  Send configured grids or empty defaults.
@@ -2853,19 +2867,12 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
         // Sleep zone entry/exit: UINT8
         if (payload.size() >= 4 && payload[2] == 0x00) {
             uint8_t state = payload[3];
-            ESP_LOGI(TAG, "Sleep in/out: %u (%s)", state, state != 0 ? "in" : "out");
-            // Update sleep presence from in/out events too
-            if (sleep_presence_sensor_ != nullptr) {
-                sleep_presence_sensor_->publish_state(state != 0);
-            }
-            // Same global-presence assertion + watermark as SLEEP_PRESENCE.
-            if (state != 0) {
-                last_vitals_millis_ = millis();
-                if (global_presence_sensor_ != nullptr && !global_presence_active_) {
-                    global_presence_active_ = true;
-                    global_presence_sensor_->publish_state(true);
-                }
-            }
+            ESP_LOGI(TAG, "Sleep in/out: %u (%s)", state, state != 0 ? "out" : "in");
+            // "Out" also comes for somebody who is still tracked, 25 cm or
+            // more beside the bed zone, so it ends nothing: 0x0167 = 0 or
+            // the quiet timeout does.
+            if (state == 0)
+                somebody_in_bed_();
         }
         break;
 
@@ -3164,47 +3171,38 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
   //              FUN_00012f4c in fp2_radar_mss.bin (FW1).
   //
   //   FW3 (vital signs, mode 9) via FUN_00006c84:
-  //     blob[0] = 1 (always single-target vitals frame)
+  //     blob[0] = 1, or 0 when the sleeper has left
   //     per target, 14 bytes:
   //       [0]            track_id  (u8)
-  //       [1..2]         HR_bpm * 100  (u16 BE)
-  //       [3..4]         BR_bpm * 100  (u16 BE)
+  //       [1..2]         X         (u16 BE, cm)
+  //       [3..4]         Y         (u16 BE, cm)
   //       [5..13]        zeros
   //     Emitter: FUN_00006c84 @ 0x6c84 in fp2_radar_vitalsigns.bin.
   //     Gated on config+0xb8 == 1 (set by LOCATION_REPORT_ENABLE attr 0x0112).
   //
-  // When sleep_mode_active_ we route to the vitals decode; otherwise to the
-  // tracking decode.
+  // In Sleep Monitoring it only says that somebody is there; otherwise it goes
+  // to the tracking decode.
   // Unthrottled live NDJSON radar stream (zero-cost when no clients connected).
   if (debug_wants_(DEBUG_CH_TARGETS)) {
     debug_emit_targets_(payload);
   }
 
   if (this->sleep_mode_active_) {
-    // 2026-04-22: FW3 canonical vitals channel is SubID 0x0159 (handled in
-    // AttrId::SLEEP_DATA) — ungated, fires every ~6s whenever a track is
-    // allocated. SubID 0x0117 in mode 9 is a secondary 100x-scaled channel
-    // that rarely fires (needs LOCATION_REPORT_ENABLE=1 + target_count>0 +
-    // counter>15 + motion flags). To avoid racing the 0x0159 handler and
-    // clobbering valid readings with NAN or stale scaled values, the HR/BR
-    // sensor publish is disabled here. Keep logging so we can observe if
-    // 0x0117 ever does fire.
+    // FW3 sends one record every 16 frames (1.1 s) while it holds somebody for
+    // in bed; its count is that flag, so walking past the bed gives none
+    // (0x84e). It is the only sign of a person who got up before falling
+    // asleep and lies awake in bed again: FW3 then keeps 0x0167 and 0x0159
+    // back until they sleep (0x6f82). Heart rate and breathing come in 0x0159.
+    // Before init the frame can still be FW1's, from before the mode change.
+    if (init_done_ && payload.size() >= 6 + 14 && payload[5] != 0)
+      somebody_in_bed_();
     if (debug_mode_) {
       char hexbuf[128];
       int n = 0;
       for (size_t i = 0; i < payload.size() && n < 120; i++) {
         n += snprintf(hexbuf + n, sizeof(hexbuf) - n, "%02x ", payload[i]);
       }
-      ESP_LOGD(TAG, "0x0117 FW3 frame (size=%zu): %s (diagnostic only; sensors driven by 0x0159)",
-               payload.size(), hexbuf);
-    }
-    if (payload.size() >= 6 + 14) {
-      uint8_t vcount = payload[5];
-      const int off = 6;
-      uint16_t hr_x100 = ((uint16_t) payload[off + 1] << 8) | payload[off + 2];
-      uint16_t br_x100 = ((uint16_t) payload[off + 3] << 8) | payload[off + 4];
-      ESP_LOGD(TAG, "0x0117 FW3: count=%u tid=%u HR_x100=%u BR_x100=%u (not published)",
-               vcount, payload[off], hr_x100, br_x100);
+      ESP_LOGD(TAG, "0x0117 FW3 frame (size=%zu): %s", payload.size(), hexbuf);
     }
     return;
   }
