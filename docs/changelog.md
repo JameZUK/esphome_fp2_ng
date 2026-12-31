@@ -30,6 +30,12 @@ Compared with upstream it:
 
 ## Unreleased
 
+**Fixed**
+
+- A radar frame that lost bytes on the wire no longer takes the next one with
+  it. The radar sends each presence change only once, so the second loss could
+  leave presence or a zone wrong until the next visit.
+
 ## 2026-12-29: v2.7.1
 
 Release v2.7.1.

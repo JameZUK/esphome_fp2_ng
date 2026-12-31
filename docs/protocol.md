@@ -47,7 +47,9 @@ header                   payload      CRC     (examples)
 ```
 
 The component's parser resyncs on the next `0x55` after a bad version and
-drops a partial frame after 50 ms of silence.
+gives up a partial frame after 50 ms of silence. When it gives up a frame, or
+HCheck or CRC is wrong, it parses the bytes behind that header again: a frame
+that lost bytes has swallowed the start of the next one.
 
 ### Sequence numbers
 

@@ -805,6 +805,8 @@ protected:
   void send_next_command_();
   void push_command_(FP2Command &&cmd);
   void handle_incoming_byte_(uint8_t byte);
+  void parse_byte_(uint8_t byte);
+  void parse_damaged_();
   const char* get_mounting_position_string_();
   void handle_parsed_frame_(uint8_t type, AttrId attr_id,
                             const std::vector<uint8_t> &payload);
@@ -1135,6 +1137,7 @@ protected:
   uint16_t rx_len_;
   std::vector<uint8_t> rx_payload_;
   uint16_t rx_crc_;
+  std::vector<uint8_t> rx_damaged_;  // what followed the header of a damaged frame, to be parsed again
 
   // Rolling checksum for header
   uint16_t header_sum_{0};

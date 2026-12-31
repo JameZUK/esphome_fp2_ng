@@ -989,7 +989,12 @@ void FP2Component::loop() {
   // swallow the start of the next one: drop partial frames after 50 ms of
   // silence. At 890 kbaud a whole 4 KB frame takes ~46 ms.
   if (state_ != SYNC && available() == 0 && millis() - last_rx_byte_millis_ > 50) {
+    if (state_ > H_CHECK)
+      rx_damaged_ = rx_payload_;
+    if (state_ == CRC_H)
+      rx_damaged_.push_back(rx_crc_);
     state_ = SYNC;
+    parse_damaged_();
   }
 
   int bytes_read = 0;
@@ -1648,6 +1653,29 @@ void FP2Component::send_reverse_response_(AttrId attr_id, uint8_t byte_val) {
 }
 
 void FP2Component::handle_incoming_byte_(uint8_t byte) {
+  parse_byte_(byte);
+  if (!rx_damaged_.empty())
+    parse_damaged_();
+}
+
+// A damaged frame has mostly lost some bytes, and then the start of the next
+// frame was taken for its end. The radar never repeats a report, so parse
+// everything behind the damaged header again. Every round is shorter.
+void FP2Component::parse_damaged_() {
+  while (!rx_damaged_.empty()) {
+    std::vector<uint8_t> bytes = std::move(rx_damaged_);
+    rx_damaged_.clear();
+    for (size_t i = 0; i < bytes.size(); i++) {
+      parse_byte_(bytes[i]);
+      if (!rx_damaged_.empty()) {  // damaged as well: its bytes first, then the rest
+        rx_damaged_.insert(rx_damaged_.end(), bytes.begin() + i + 1, bytes.end());
+        break;
+      }
+    }
+  }
+}
+
+void FP2Component::parse_byte_(uint8_t byte) {
   if (state_ == SYNC) {
     if (byte == 0x55) {
       state_ = VER_H;
@@ -1696,18 +1724,16 @@ void FP2Component::handle_incoming_byte_(uint8_t byte) {
 
   case H_CHECK: {
     uint8_t expected = (uint8_t)(~((header_sum_ - 1)));
-    if (byte != expected) {
+    if (byte != expected)
       ESP_LOGW(TAG, "Header Checksum Fail: Exp %02X, Got %02X", expected, byte);
+    if (byte != expected || rx_len_ > 4096) {  // sanity limit, with room for BLOBs
+      rx_damaged_ = {rx_seq_, rx_opcode_, (uint8_t) (rx_len_ >> 8), (uint8_t) rx_len_, byte};
       state_ = SYNC;
+    } else if (rx_len_ == 0) {
+      state_ = CRC_L;
     } else {
-      if (rx_len_ > 4096) { // Sanity check, increased for potential BLOBs
-        state_ = SYNC;
-      } else if (rx_len_ == 0) {
-        state_ = CRC_L;
-      } else {
-        rx_payload_.reserve(rx_len_);
-        state_ = PAYLOAD;
-      }
+      rx_payload_.reserve(rx_len_);
+      state_ = PAYLOAD;
     }
     break;
   }
@@ -1742,6 +1768,9 @@ void FP2Component::handle_incoming_byte_(uint8_t byte) {
       }
     } else {
       ESP_LOGW(TAG, "CRC Fail: Exp %04X, Got %04X", calc, rx_crc_);
+      rx_damaged_ = rx_payload_;
+      rx_damaged_.push_back(rx_crc_ & 0xFF);
+      rx_damaged_.push_back(byte);
     }
     state_ = SYNC;
     break;
