@@ -107,8 +107,8 @@ static std::string proximity_event_name(uint8_t state) {
     case 1: return "none";
     case 2:
     case 4: return "motion";
-    case 6: return "receding";
-    case 7: return "approaching";
+    case 6: return "approaching";  // nearer than the closing distance (FW1 0x1c234)
+    case 7: return "receding";     // farther than that distance + 1 m again
     default: return "code_" + std::to_string(state);
   }
 }
@@ -2026,9 +2026,9 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
 
     case AttrId::MOTION_DETECT:
         // FW1 (FUN_0001c18c) emits 0 = targets appeared, 1 = all gone,
-        // 7 = a target came within CLOSING_SETTING+1 m, 6 = it moved beyond.
+        // 6 = a target came within the closing distance, 7 = it is 1 m beyond again.
         // Stock radar_motion_detect (0x400e1ff4) treats {0,2,4,6,7} as
-        // active. The old even/odd rule turned motion OFF on 7 (approaching).
+        // active. The old even/odd rule turned motion OFF on 7 (receding).
         if (payload.size() == 4 && payload[2]  == 0x00) {
             uint8_t state = payload[3];
             bool active = state == 0 || state == 2 || state == 4 || state == 6 || state == 7;
