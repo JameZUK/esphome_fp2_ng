@@ -28,6 +28,14 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
+## Unreleased
+
+**Fixed**
+
+- A zone that is deleted or emptied while somebody is in it turns off. The
+  radar forgets such a zone without a last report, so it stayed occupied until
+  the whole room was empty.
+
 ## 2027-01-01: v2.9.0
 
 Release v2.9.0.

@@ -123,6 +123,17 @@ struct FP2Zone : public Component {
     }
   }
 
+  // Nobody is in the zone, and the radar doesn't say so by itself.
+  void publish_empty() {
+    this->publish_presence(false);
+    this->publish_motion(false);
+    this->publish_approach(false);
+    if (this->posture_sensor != nullptr)
+      this->posture_sensor->publish_state("none");
+    if (this->zone_people_count_sensor != nullptr)
+      this->zone_people_count_sensor->publish_state(0);
+  }
+
   void publish_map(const std::string &map_hex) {
     if (this->map_sensor != nullptr) {
       this->map_sensor->publish_state(map_hex);

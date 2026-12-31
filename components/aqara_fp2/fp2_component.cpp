@@ -239,11 +239,7 @@ void FP2Component::publish_mode_scoped_sensor_reset_(uint8_t scene_mode) {
     // No presence/motion/counting/posture in Sleep mode — FW3 doesn't
     // emit 0x0103/0x0115/0x0154/0x0155/0x0174/0x0175 for zones.
     for (auto &z : zones_) {
-      z->publish_presence(false);
-      z->publish_motion(false);
-      z->publish_approach(false);
-      if (z->posture_sensor != nullptr)          z->posture_sensor->publish_state("none");
-      if (z->zone_people_count_sensor != nullptr) z->zone_people_count_sensor->publish_state(0);
+      z->publish_empty();
     }
     if (global_motion_sensor_ != nullptr)     global_motion_sensor_->publish_state(false);
     if (people_count_sensor_ != nullptr)      people_count_sensor_->publish_state(0);
@@ -4186,6 +4182,10 @@ void FP2Component::send_zone_(FP2Zone *zone, bool send_activation) {
       enqueue_command_(OpCode::WRITE, AttrId::ZONE_CLOSE_AWAY_ENABLE, close_away);
     }
   }
+  // The radar forgets the zone without a last report (0x0202, or an empty
+  // grid: FW1 FUN_0000ca10), also when somebody is in it.
+  if (std::all_of(zone->grid.begin(), zone->grid.end(), [](uint8_t b) { return b == 0; }))
+    zone->publish_empty();
   zone->publish_map(grid_to_hex_card_format(zone->grid));
 }
 
