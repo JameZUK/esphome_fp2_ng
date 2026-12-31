@@ -30,6 +30,12 @@ Compared with upstream it:
 
 ## Unreleased
 
+**Fixed**
+
+- `fp2-migrate` tries up to five times to join the FP2's hotspots. One failed
+  try stopped the run, although ESPHome was already on the FP2 and only its
+  Wi-Fi was missing.
+
 ## 2026-12-29: v2.7.1
 
 Release v2.7.1.

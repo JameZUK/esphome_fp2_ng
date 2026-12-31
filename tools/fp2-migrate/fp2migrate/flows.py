@@ -33,6 +33,7 @@ from .server import Offer, Servers
 BOOTSTRAP_AP_SSID = "fp2-migrate-setup"  # payloads/bootstrap/fp2-bootstrap.yaml
 BOOTSTRAP_AP_IP = "192.168.4.1"  # ESPHome's soft-AP address
 SETUP_WAIT = 20 * 60
+JOIN_TRIES = 5
 TRY_AGAIN = ("Run the tool again with the FP2 close to the Wi-Fi adapter or ESP32 board. With a board, a shorter "
              "USB cable or another USB port can help too.")
 
@@ -52,10 +53,11 @@ def _wait(event, seconds: float, what: str) -> None:
 
 class Session:
     def __init__(self, wifi: Wifi, keys: SharedKeys, workdir: Path, say=print,
-                 post_leave_delay: float = 15.0, station_poll_interval: float = 1.0):
+                 post_leave_delay: float = 15.0, station_poll_interval: float = 1.0, join_pause: float = 2.0):
         self.wifi, self.keys, self.workdir, self.say = wifi, keys, workdir, say
         self._post_leave_delay = post_leave_delay
         self._station_poll_interval = station_poll_interval
+        self._join_pause = join_pause
         self.hotspot_ssid = f"fp2-migrate-{_token(4).lower()}"
         self.hotspot_psk = _token(16)
         self._servers = None
@@ -104,10 +106,20 @@ class Session:
         self.say(f"Found {ssid} (channel {chan})")
         return ssid
 
+    def _join(self, ssid: str, name: str) -> tuple[str, str]:
+        # One failed try says little: on 2026-12-31 an ESP32 bridge joined the bootstrap's hotspot only at the fourth.
+        for _ in range(JOIN_TRIES - 1):
+            try:
+                return self.wifi.join(ssid, name=name)
+            except NetError as err:
+                self.say(f"  ({err}; trying again)")
+                time.sleep(self._join_pause)
+        return self.wifi.join(ssid, name=name)
+
     def pair(self, setup_ssid: str) -> None:
         self.setup_ssid = setup_ssid
         try:
-            ip, gw = self.wifi.join(setup_ssid, name="setup")
+            ip, gw = self._join(setup_ssid, name="setup")
         except NetError as err:
             raise FlowError(f"couldn't join {setup_ssid}: {err}") from err
         self.say(f"Joined it as {ip}; sending the pairing message")
@@ -198,7 +210,11 @@ class Session:
         if not wifi_ssid:
             self.say(f"ESPHome is running. Join {BOOTSTRAP_AP_SSID} from a phone and pick your Wi-Fi there.")
             return
-        self.wifi.join(BOOTSTRAP_AP_SSID, name="bootstrap")
+        try:
+            self._join(BOOTSTRAP_AP_SSID, name="bootstrap")
+        except NetError as err:
+            raise FlowError(f"{err}. ESPHome is running on the FP2, only the Wi-Fi step is left: join "
+                            f"{BOOTSTRAP_AP_SSID} from a phone and pick your Wi-Fi there.") from err
         q = urllib.parse.urlencode({"ssid": wifi_ssid, "psk": wifi_psk or ""})
         try:
             http_conn = getattr(self.wifi, "http_connection", None)
