@@ -600,10 +600,9 @@ mode except Fall Detection, whatever **Report Targets** says.
   code, before it is ready. The component sends its settings once, at the
   next heartbeat, once the radar is running (about 3 s after a reset).
   `radar_state` shows `Ready` when the radar has acknowledged them all, under
-  a second later. It publishes "no occupancy" states once per radar boot
+  a second later. Once per radar boot it publishes the first states: what the
+  radar has reported by then, and "no occupancy" for the rest
   ([protocol.md](protocol.md#component)).
-- **After flashing,** target tracking starts at once, but presence reports
-  can take a few minutes.
 - **Watchdog.** If no radar frame arrives for 60 s, the component resets the
   radar (needs `radar_reset_pin`) and re-runs init. After three tries it
   reports `Lost` and retries every 10 minutes. Without a reset pin it only
