@@ -15,6 +15,7 @@ esphome_fp2_ng/
 │   │   ├── fp2_component.cpp    # UART protocol, init, report handlers, map API,
 │   │   │                        # radar OTA, debug-port glue
 │   │   ├── debug_server.cpp/.h  # the encrypted debug port (Noise, channels, commands)
+│   │   ├── fine_zones.h         # fine_zones: who is in which, without ESPHome includes
 │   │   └── partitions_fp2.csv   # 16 MB partition table (keeps mcu_ota and fctry)
 │   └── aqara_fp2_accel/
 │       ├── __init__.py          # accelerometer and light sensor schema
@@ -27,6 +28,7 @@ esphome_fp2_ng/
 ├── firmware/radar/manifest.json # the update entity's default manifest
 ├── tests/aqara_fp2/             # tests for that integration (pytest)
 ├── tests/aqara_fp2_accel/       # tests for the accelerometer logic (g++)
+├── tests/fine_zones/            # tests for fine_zones (g++)
 ├── .github/workflows/           # CI: hassfest, HACS validation, tests, card copy check
 ├── card.js                      # Lovelace card (HACS frontend plugin, see hacs.json)
 ├── fp2-card-test.html           # card test page with a fake Home Assistant and sensor
@@ -232,6 +234,13 @@ The accelerometer's Sensor Moved logic is tested on the PC and needs only g++:
 
 ```bash
 python3 -m unittest tests.aqara_fp2_accel.test_position_watch
+```
+
+The logic of [`fine_zones`](configuration.md#fine-zones) is tested on the PC
+and needs only g++:
+
+```bash
+python3 -m unittest tests.fine_zones.test_fine_zones
 ```
 
 The integration serves its own copy of the card. After changing `card.js`,

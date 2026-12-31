@@ -40,6 +40,9 @@ Compared with upstream it:
 - The radar's [debug text](configuration.md#radar-debug-text), the
   [radar viewer](dashboard.md#radar-viewer) and its
   [Echoes](dashboard.md#echoes) also work with radar build 99.
+- `fine_zones`: zones of any shape, given by their corners in cm, for places
+  that the radar's 50 cm cells can't tell apart, such as a toilet and the sink
+  beside it ([configuration.md](configuration.md#fine-zones)).
 
 **Fixed**
 

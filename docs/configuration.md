@@ -66,6 +66,7 @@ The full block is in [install.md](install.md#5-write-a-first-config).
 | `global_zone` | block | — | `presence_sensitivity` (`low`, `medium`, `high`; default `medium`; 0x0111) and the `presence` and `motion` entities |
 | `zones` | list, max 30 | — | Detection zones. See [Zones and grids](#zones-and-grids) |
 | `zone_slots` | 0–30 | 4 | Spare zones for the card's **Add zone**: zones added, named and deleted from the card with no YAML. See [Zones added from the card](#zones-added-from-the-card) |
+| `fine_zones` | list, max 32 | — | Zones of any shape, for places that 50 cm cells can't tell apart. See [Fine zones](#fine-zones) |
 | `edge_grid` | grid | empty | Cells the radar ignores |
 | `interference_grid` | grid | empty | Spots with moving objects |
 | `exit_grid` | grid | empty | Entrances. Empty lets the radar learn them. A grid it has learned stays in force until you draw one |
@@ -442,6 +443,61 @@ leave less room under 30.
   entities in Home Assistant yourself. `zone_slots: 0` turns the feature off;
   **Add zone** then gives YAML to add instead.
 
+### Fine zones
+
+The radar's zones are made of cells half a metre wide. In a small room that
+is too coarse: a toilet and a sink can share a cell. But the radar also
+reports in cm where each person is, and `fine_zones` compares those places
+with shapes of your own:
+
+```yaml
+aqara_fp2:
+  fine_zones:
+    - name: "At the Sink"
+      corners: [[100, 80], [180, 80], [180, 150], [100, 150]]
+    - name: "At the Toilet"
+      corners: [[100, 155], [150, 155], [180, 190], [180, 240], [100, 240]]
+```
+
+Each one is an occupancy sensor and takes the options of any ESPHome binary
+sensor, such as `filters`. `corners` lists 3 to 32 corners in order around
+the zone, each as `[x, y]` in cm: y is the distance out from the sensor, and
+x runs across it, from 400 at column 0 of a 20 × 16 grid to −400.
+
+**Measure the places, don't take them from a floor plan.** Stand, or sit,
+where people do and read x and y with
+[`fp2_debug.py`](../scripts/README.md#fp2_debugpy), which prints them live.
+The radar sees the upper body and is 10–30 cm off, for a child not by the same
+amount as for a grown-up, and a person who keeps still stays at one place to
+the cm. Places less than about 30 cm apart can't be told apart.
+
+- **On** with the first report from inside. Places come every 0.75 s, and a
+  person who walks is about a metre further on by then. So a zone that lies
+  between two places counts too: it is on for the second report, usually
+  0.75 s, when they have just left it. To leave out people who only walk
+  through, add the filter `delayed_on: 2s`.
+- **Off** when it reports them more than 15 cm outside, when it stops
+  tracking them, or 3 s after its last report. How long it keeps somebody who
+  sits still is up to the radar's own zones, so draw one at `high` over the
+  whole area ([Counting more than one person](#counting-more-than-one-person)).
+- **Only a sign of life puts somebody into a zone.** The radar goes on reporting
+  people it has lost, now and then at a place where they were before. So a
+  report with speed 0 doesn't count, nor does a step of more than 70 cm back
+  the way they came. Somebody who turns round and walks back that fast is in
+  again one report later.
+- **Animals don't count** while `pet_filter_switch` is on. A person who is new
+  counts once the radar has decided about them, at least 1.3 s after its first
+  report.
+- **What it gets wrong.** The radar reports somebody new after about a second
+  of walking, so a zone right at the door may lie behind them by then. When
+  two people meet, it sometimes takes one for the other, and a zone between
+  them comes on for 0.75 s.
+- Each time a fine zone changes, the log (level `DEBUG`) says where everybody
+  is.
+
+Fine zones work in Zone Detection. They don't count towards the radar's 30
+zones, and the card doesn't show them.
+
 ### Grid types
 
 | Grid | Key | SubID | Set cells mean | If unset |
@@ -759,6 +815,8 @@ presence reads *unknown*. `presence_when_lost` changes that:
   `none`. A fall alarm stays: only the radar ends it.
 - When the radar answers again, presence is off until it reports somebody.
 - In Sleep Monitoring presence goes off sooner, after 60 s without a signal.
+- [Fine zones](#fine-zones) go off 3 s after the last report, also with `keep`.
+  With `unknown` they are unknown too while it is `Lost`.
 - **`unknown` reaches only Home Assistant,** where the card says Unknown. MQTT,
   the sensor's own web page and automations on the sensor keep the last state.
   In Home Assistant, an automation that waits for `off` doesn't run: to switch

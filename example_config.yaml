@@ -157,6 +157,12 @@ aqara_fp2:
       zone_map_sensor:
         name: "Bed Zone Grid"
 
+  # Zones of any shape, for places that 50 cm cells can't tell apart. Corners
+  # are [x, y] in cm (docs/configuration.md#fine-zones).
+  # fine_zones:
+  #   - name: "At the Desk"
+  #     corners: [[-40, 120], [60, 120], [60, 210], [-40, 210]]
+
   # Live map and modes
   target_tracking:
     name: "Targets"
