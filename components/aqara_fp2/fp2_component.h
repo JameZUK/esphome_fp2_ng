@@ -91,7 +91,7 @@ struct FP2Zone : public Component {
 
   void publish_presence(bool state) {
     this->presence = state;
-    this->contradicted_since = 0;
+    this->contradicted = false;
     if (this->presence_sensor != nullptr) {
       this->presence_sensor->publish_state(state);
     }
@@ -123,7 +123,8 @@ struct FP2Zone : public Component {
   bool presence{false};
   bool motion{false};
   bool approach{false};
-  uint32_t contradicted_since{0};  // millis() since when the target records contradict `presence`; 0 = they agree
+  bool contradicted{false};        // the target records say otherwise than `presence`,
+  uint32_t contradicted_since{0};  // since this millis()
   esphome::binary_sensor::BinarySensor *presence_sensor{nullptr};
   esphome::binary_sensor::BinarySensor *motion_sensor{nullptr};
   esphome::binary_sensor::BinarySensor *approach_sensor{nullptr};

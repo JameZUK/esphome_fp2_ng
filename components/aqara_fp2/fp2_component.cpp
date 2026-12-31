@@ -1865,13 +1865,13 @@ void FP2Component::check_zone_presence_(FP2Zone *zone, const std::vector<uint8_t
     seen = std::max(seen, target_in_zone(&targets[off], *zone));
   const bool occupied = seen == InZone::YES;
   if (!presence_checkable_() || seen == InZone::MAYBE || occupied == zone->presence) {
-    zone->contradicted_since = 0;
+    zone->contradicted = false;
     return;
   }
-  const uint32_t now = millis();
-  if (zone->contradicted_since == 0) {
-    zone->contradicted_since = now | 1;
-  } else if (now - zone->contradicted_since > ZONE_CONTRADICTION_MS) {
+  if (!zone->contradicted) {
+    zone->contradicted = true;
+    zone->contradicted_since = millis();
+  } else if (millis() - zone->contradicted_since > ZONE_CONTRADICTION_MS) {
     ESP_LOGW(TAG, "Zone %u: a presence report was lost; the target records say it is %s", zone->id,
              occupied ? "occupied" : "empty");
     zone->publish_presence(occupied);
@@ -5108,7 +5108,7 @@ void FP2Component::forget_radar_reports_() {
   if (!sleep_mode_active_)  // the sleeper's presence runs on last_vitals_millis_
     global_presence_active_ = false;
   for (auto *z : zones_)
-    z->presence = z->motion = z->approach = false;
+    z->presence = z->motion = z->approach = z->contradicted = false;
   reported_ = {};
 }
 
