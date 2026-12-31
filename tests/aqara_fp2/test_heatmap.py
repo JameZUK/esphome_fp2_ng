@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import base64
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest.mock import patch
 
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.aqara_fp2.const import CONF_KEEP_DAYS, CONF_KIND, DOMAIN, KIND_HEATMAP
 from custom_components.aqara_fp2.heatmap import (
@@ -19,8 +19,9 @@ from custom_components.aqara_fp2.heatmap import (
 )
 from homeassistant import config_entries
 from homeassistant.const import CONF_ENTITY_ID
-from homeassistant.core import HomeAssistant, State
+from homeassistant.core import HomeAssistant, ServiceCall, State, SupportsResponse
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr, entity_registry as er, issue_registry as ir
 from homeassistant.util import dt as dt_util
 
@@ -156,6 +157,89 @@ async def test_local_hours_follow_the_time_zone(hass: HomeAssistant, fp2_entity,
     await push(hass, freezer, "2026-07-06 08:30:00+00:00", summary(1, [(1, 1, 30)]))  # 09:30 local
     assert (await archive.async_query(None, None, [9], None, None))["cells"] == [[1, 1, 30]]
     assert (await archive.async_query(None, None, [8], None, None))["cells"] == []
+
+
+# ---------- the sensor's mount ----------
+
+
+@pytest.fixture
+def fp2_map(hass: HomeAssistant, fp2_entity) -> dict:
+    """What the sensor's get_map_config answers; "offline" makes it fail, as ESPHome does."""
+    esp = hass.config_entries.async_get_entry(fp2_entity.config_entry_id)
+    hass.config_entries.async_update_entry(esp, data={"device_name": "fp2-office"})
+    answer = {"version": 2, "mounting_position": "wall", "left_right_reverse": False}
+
+    async def get_map_config(call: ServiceCall) -> dict:
+        if answer.get("offline"):
+            raise HomeAssistantError("not connected")
+        return dict(answer)
+
+    hass.services.async_register(
+        "esphome", "fp2_office_get_map_config", get_map_config, supports_response=SupportsResponse.ONLY
+    )
+    return answer
+
+
+async def test_mount_change_is_noted(hass: HomeAssistant, fp2_entity, fp2_map, freezer) -> None:
+    """Asked once an hour. A sensor that is offline or restarts hasn't changed,
+    nor has the first mount known."""
+    freezer.move_to("2026-11-10 09:20:00+00:00")
+    entry = heat_entry(fp2_entity)
+    archive = await setup_entry(hass, entry)
+    await push(hass, freezer, "2026-11-10 09:25:00+00:00", summary(1, [(1, 1, 30)]))
+
+    async def an_hour_later(**changed) -> str | None:
+        fp2_map.update(changed)
+        freezer.tick(timedelta(hours=1))
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done(wait_background_tasks=True)
+        return archive.mount_since and dt_util.utc_from_timestamp(archive.mount_since * 3600).strftime("%H:%M")
+
+    assert await an_hour_later() is None
+    assert await an_hour_later(offline=True) is None
+    assert await an_hour_later(offline=False) is None
+    # 13:25: mirrored since some time after 12:25, so 14:00 is the first hour
+    # that is all from after it.
+    assert await an_hour_later(left_right_reverse=True) == "14:00"
+    assert await an_hour_later() == "14:00"
+    assert await an_hour_later(mounting_position="left_upper_corner") == "16:00"
+    assert await an_hour_later(offline=True) == "16:00"
+
+    # Both are kept over a restart of Home Assistant, here a reload.
+    fp2_map["offline"] = False
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    archive = entry.runtime_data
+    assert await an_hour_later() == "16:00"
+    # What was counted before a change stays: only Suggest zones leaves it out.
+    assert archive.coverage()["hours"] == 1
+
+
+async def test_mount_since_command(hass: HomeAssistant, fp2_entity, fp2_map, hass_ws_client) -> None:
+    """The card gets the time of the last change, and one saved just now counts."""
+    await setup_entry(hass, heat_entry(fp2_entity))
+    client = await hass_ws_client(hass)
+
+    async def ask(entity_id: str = HEAT) -> dict:
+        await client.send_json_auto_id({"type": "aqara_fp2/mount_since", "entity_id": entity_id})
+        return await client.receive_json()
+
+    assert (await ask())["result"] == {"entity_id": HEAT, "since": None}
+    fp2_map["offline"] = True
+    assert (await ask())["result"]["since"] is None
+    fp2_map.update(offline=False, left_right_reverse=True)
+    before = dt_util.utcnow()
+    since = dt_util.parse_datetime((await ask())["result"]["since"])
+    assert since.minute == since.second == 0 and timedelta(0) < since - before <= timedelta(hours=1)
+    assert dt_util.parse_datetime((await ask())["result"]["since"]) == since
+    assert (await ask("sensor.nope"))["error"]["code"] == "not_found"
+
+
+async def test_mount_of_a_sensor_without_map_actions(hass: HomeAssistant, fp2_entity, hass_ws_client) -> None:
+    await setup_entry(hass, heat_entry(fp2_entity))
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id({"type": "aqara_fp2/mount_since", "entity_id": HEAT})
+    assert (await client.receive_json())["result"]["since"] is None
 
 
 # ---------- storage ----------

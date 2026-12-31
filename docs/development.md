@@ -27,6 +27,7 @@ esphome_fp2_ng/
 ├── firmware/radar/manifest.json # the update entity's default manifest
 ├── tests/aqara_fp2/             # tests for that integration (pytest)
 ├── tests/aqara_fp2_accel/       # tests for the accelerometer logic (g++)
+├── tests/card/                  # tests for the card's Suggest zones (Node.js)
 ├── .github/workflows/           # CI: hassfest, HACS validation, tests, card copy check
 ├── card.js                      # Lovelace card (HACS frontend plugin, see hacs.json)
 ├── fp2-card-test.html           # card test page with a fake Home Assistant and sensor
@@ -232,6 +233,13 @@ The accelerometer's Sensor Moved logic is tested on the PC and needs only g++:
 
 ```bash
 python3 -m unittest tests.aqara_fp2_accel.test_position_watch
+```
+
+The card's **Suggest zones** has its own tests, on made-up rooms. They need
+only Node.js:
+
+```bash
+python3 -m unittest tests.card.test_suggest_zones
 ```
 
 The integration serves its own copy of the card. After changing `card.js`,

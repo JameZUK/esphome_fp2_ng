@@ -171,6 +171,8 @@ const ROLES = {
   sleep_presence: ["binary_sensor", ["sleep_presence"]],
   fall: ["binary_sensor", ["fall_detected"]],
   heatmap: ["sensor", ["occupancy_heatmap"]],
+  mounting_position: ["sensor", ["mounting_position"]],
+  confirm_position: ["button", ["confirm_position"]],
   radar_update: ["update", ["radar_firmware"]],
   calibrate_edge: ["button", ["calibrate_room_boundaries"]],
   delete_false_targets: ["button", ["delete_false_targets"]],
@@ -561,6 +563,23 @@ function decodeHeat(b64) {
   }
 }
 
+// Recorder history: when a row was written, in ms.
+const rowTime = (row) => (row.lu ? row.lu * 1000 : Date.parse(row.last_updated || row.last_changed || ""));
+
+// When a sensor's value last changed, in ms, by its rows from the recorder, or
+// 0. A restart or a lost connection is no change, and neither is the first
+// value known, which may be as old as the sensor.
+function lastChange(rows) {
+  let value = "", at = 0;
+  for (const row of rows || []) {
+    const now = row.s ?? row.state;
+    if (!now || now === "unknown" || now === "unavailable") continue;
+    if (value && now !== value) at = rowTime(row);
+    value = now;
+  }
+  return at;
+}
+
 function fmtDuration(secs) {
   const s = Math.round(secs);
   if (s < 60) return `${s} s`;
@@ -570,6 +589,146 @@ function fmtDuration(secs) {
   if (hrs < 24) return mm ? `${hrs} h ${mm} min` : `${hrs} h`;
   const d = Math.floor(hrs / 24), hh = hrs % 24;
   return hh ? `${d} d ${hh} h` : `${d} d`;
+}
+
+// ---------- suggested zones ----------
+
+const STAY_SECS = 600; // in one heat cell on one day; sitting or lying counts tenfold
+const STAY_DAYS = 3;
+const SEAT_SECS = 900; // a place where people stay this long on a day of use is a seat
+
+// Places where people stay, as new zones for the map editor. No DOM and no
+// Home Assistant in here.
+//   days: for each day a list of [heat cell, posture, seconds]
+//   map:  the editor's grid { cols, rows, off }, its layers as cells { zones,
+//         excluded, interference, entrances }, the zone names in use and the
+//         spare zones left { names, slots }
+// Returns { zones: [{ cells, name, type, sensitivity, reason }], more: places
+// left out for want of a spare zone, still: heat cells left out because
+// whatever is there hardly moves, span: the days since the first one with data,
+// note: why there are no zones }.
+//
+// Days count, not hours. Everyone who leaves is still tracked at the door for
+// about 10 s, so over a month a doorway collects more hours than a sofa used
+// once a week, but on no day does one square of it reach STAY_SECS.
+function suggestZones(days, map) {
+  const { cols, rows, off } = map;
+  // The map cell a heat cell lies in, or null outside the grid.
+  const cellOf = (i) => {
+    const x = Math.floor((i % HEAT_COLS) / 2) - off, y = Math.floor(Math.floor(i / HEAT_COLS) / 2);
+    return i < HEAT_CELLS && x >= 0 && x < cols && y < rows ? [x, y] : null;
+  };
+  // The heat cells up to r away from one, itself included.
+  const around = (i, r) => {
+    const x = i % HEAT_COLS, y = Math.floor(i / HEAT_COLS), out = [];
+    for (let b = Math.max(0, y - r); b <= Math.min(HEAT_ROWS - 1, y + r); b++)
+      for (let a = Math.max(0, x - r); a <= Math.min(HEAT_COLS - 1, x + r); a++) out.push(b * HEAT_COLS + a);
+    return out;
+  };
+  const sum = (v, list) => list.reduce((n, i) => n + v[i], 0);
+
+  // Per day, the heat cells somebody stayed in. Time from before a cell was
+  // excluded doesn't count.
+  const [secs, sitting, lying, daysStayed] = Array.from({ length: 4 }, () => new Float64Array(HEAT_CELLS));
+  const stays = days.map((entries) => {
+    const score = new Map(), stayed = new Set();
+    for (const [i, posture, s] of entries) {
+      const c = cellOf(i), rests = posture === 1 || posture === 3;
+      if (!c || map.excluded[c[1]][c[0]]) continue;
+      secs[i] += s;
+      if (rests) (posture === 1 ? sitting : lying)[i] += s;
+      score.set(i, (score.get(i) || 0) + (rests ? 10 * s : s));
+    }
+    for (const [i, s] of score) if (s >= STAY_SECS) { stayed.add(i); daysStayed[i]++; }
+    return stayed;
+  });
+
+  // The free part of an area, in one piece of 4 map cells or more, that has the
+  // most of these heat cells' time in it.
+  const taken = map.zones.map((r, y) => r.map((v, x) => v || map.excluded[y][x] || map.interference[y][x] || map.entrances[y][x]));
+  const freePart = (area, core) => {
+    const free = area.map((r, y) => r.map((v, x) => v && !taken[y][x]));
+    let best = { cells: [], time: 0 };
+    for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
+      if (!free[y][x]) continue;
+      const cells = [[x, y]], part = emptyCells(cols, rows);
+      free[y][x] = false;
+      for (const [a, b] of cells) {
+        part[b][a] = true;
+        for (const [c, d] of [[a - 1, b], [a + 1, b], [a, b - 1], [a, b + 1]]) if (free[d]?.[c]) { free[d][c] = false; cells.push([c, d]); }
+      }
+      const time = sum(secs, core.filter((i) => { const [c, d] = cellOf(i); return part[d][c]; }));
+      if (cells.length >= 4 && time > best.time) best = { cells: part, time };
+    }
+    return best;
+  };
+
+  // The place around the busiest heat cell, then around the busiest one left,
+  // and so on. A place reaches 1 m from there at most, so that a desk doesn't
+  // swallow the sofa beside it.
+  const places = [], still = [];
+  let noRoom = 0;
+  const open = new Set([...daysStayed.keys()].filter((i) => daysStayed[i]).sort((a, b) => daysStayed[b] - daysStayed[a] || secs[b] - secs[a]));
+  for (const first of open) {
+    const reach = new Set(around(first, 4)), group = new Set([first]);
+    for (const i of group) for (const j of around(i, 1)) if (open.has(j) && reach.has(j)) group.add(j);
+    // Its core: the heat cells that hold 90% of its time.
+    const core = [];
+    let left = 0.9 * sum(secs, [...group]);
+    for (const i of [...group].sort((a, b) => secs[b] - secs[a])) {
+      if (left <= 0) break;
+      core.push(i);
+      left -= secs[i];
+    }
+    // Next to a heat cell of an earlier place with twice the time of its own
+    // busiest one, it is only the edge of that place.
+    const edge = around(core[0], 1).some((i) => daysStayed[i] && !open.has(i) && secs[i] > 2 * secs[core[0]]);
+    // Its area: the map cells around the core, with a margin of 25 cm. What
+    // lies outside can be part of the next place.
+    const nearby = [...new Set(core.flatMap((i) => around(i, 1)))], area = emptyCells(cols, rows);
+    for (const c of nearby.map(cellOf)) if (c) area[c[1]][c[0]] = true;
+    open.forEach((i) => { const [x, y] = cellOf(i); if (area[y][x]) open.delete(i); });
+    const total = sum(secs, core), on = days.filter((_, d) => core.some((i) => stays[d].has(i))), used = on.length;
+    if (used < STAY_DAYS || edge) continue;
+    const { cells, time: held } = freePart(area, core);
+    if (held < 0.5 * total) {
+      noRoom++; // most of it has a zone, or can't have one
+      continue;
+    }
+    // Nobody sits in exactly the same spot every day: when nearly all the time
+    // around here lies within half a metre, it is more likely a fan or a plant.
+    const half = (i) => [i, i + 1, i + HEAT_COLS, i + HEAT_COLS + 1].reduce((n, j) => n + (group.has(j) ? secs[j] : 0), 0);
+    if (Math.max(...nearby.map(half)) > 0.97 * sum(secs, nearby)) {
+      still.push(core[0]);
+      continue;
+    }
+    cells.forEach((r, y) => r.forEach((v, x) => { if (v) taken[y][x] = true; }));
+    // Its time on the days that count: people who only pass on the others
+    // would make a short stay look longer.
+    const time = on.flat().reduce((n, [i, , s]) => n + (core.includes(i) ? s : 0), 0);
+    places.push({ cells, used, time, sat: sum(sitting, core) / total, lay: sum(lying, core) / total });
+  }
+
+  places.sort((a, b) => b.used - a.used || b.time - a.time);
+  const names = new Set(map.names.map((n) => n.trim().toLowerCase()));
+  const zones = places.slice(0, map.slots).map(({ cells, used, time, sat, lay }) => {
+    const posture = lay >= 0.5 ? "mostly lying" : sat >= 0.5 ? "mostly sitting" : lay >= 0.1 ? "partly lying" : sat >= 0.1 ? "partly sitting" : "";
+    // The radar can call somebody at a desk "standing" nearly all the time, so
+    // a long stay makes a seat too.
+    const base = lay >= 0.5 ? "Bed" : sat + lay >= 0.5 || time / used >= SEAT_SECS ? "Seat" : "Place";
+    let name = base;
+    for (let n = 2; names.has(name.toLowerCase()); n++) name = `${base} ${n}`;
+    names.add(name.toLowerCase());
+    const spent = time < 5400 ? fmtDuration(time) : `${Math.round(time / 3600)} h`;
+    return { cells, name, type: base === "Bed" ? "bed" : "", sensitivity: base === "Place" ? 2 : 3, reason: `${spent} on ${used} days${posture ? `, ${posture}` : ""}` };
+  });
+  const seen = days.filter((d) => d.length).length, span = seen && days.length - days.findIndex((d) => d.length);
+  const note = places.length ? ""
+    : seen < STAY_DAYS ? `The heat map has ${seen ? `only ${seen} day${seen > 1 ? "s" : ""} of` : "no"} data yet. Suggestions need ${STAY_DAYS} different days on which people stayed in the same place.`
+    : still.length ? "Nothing to suggest."
+    : noRoom ? "Every place where people stay already has a zone, or is an entrance or interference."
+    : `Nothing to suggest: in the last ${span} days, nobody stayed in the same place for long on ${STAY_DAYS} different days. Walking through doesn't count.`;
+  return { zones, more: places.length - zones.length, still, span, note };
 }
 
 class AqaraFP2Card extends HTMLElement {
@@ -855,6 +1014,14 @@ class AqaraFP2Card extends HTMLElement {
   // A spare zone (zone_slots) is in use once it has cells or its own name.
   _slotInUse(ez) {
     return !!ez.adding || countCells(ez.cells) > 0 || (!!ez.label.trim() && ez.label.trim() !== ez.yamlLabel);
+  }
+
+  // Makes a spare zone a new one. beforeAdd is kept for "Don't add this zone":
+  // the slot as it was just before, which may be a zone deleted earlier in
+  // this edit.
+  _addInSlot(ez, values) {
+    ez.beforeAdd = { label: ez.label, cells: cloneCells(ez.cells), type: ez.type || "", sensitivity: ez.sensitivity };
+    Object.assign(ez, { adding: true, label: "", type: "", reason: "", ...values });
   }
 
   // The zone the editor selects when the current one goes: the first one in
@@ -2347,7 +2514,8 @@ class AqaraFP2Card extends HTMLElement {
     return slot;
   }
 
-  async _heatFromRecorder(id, rangeKey, start, end, tod, days, zoneCells) {
+  // The recorder's summaries, [{ t, entries }], kept for a minute.
+  async _heatRows(id, rangeKey, start, end) {
     const rowsKey = `${id}|${rangeKey}`;
     if (this._heat.rowsKey !== rowsKey || Date.now() - (this._heat.rowsAt || 0) > 60000) {
       const res = await this._hass.callWS({
@@ -2362,15 +2530,18 @@ class AqaraFP2Card extends HTMLElement {
       });
       const rows = [];
       for (const row of res?.[id] || []) {
-        const entries = decodeHeat(row.s ?? row.state);
-        const t = row.lu ? row.lu * 1000 : Date.parse(row.last_updated || row.last_changed || "");
+        const entries = decodeHeat(row.s ?? row.state), t = rowTime(row);
         if (entries && !isNaN(t)) rows.push({ t, entries });
       }
       Object.assign(this._heat, { rows, rowsKey, rowsAt: Date.now() });
     }
+    return this._heat.rows;
+  }
+
+  async _heatFromRecorder(id, rangeKey, start, end, tod, days, zoneCells) {
     const d = this._emptyHeat(start, "recorder");
     const zoneSet = zoneCells ? new Set(zoneCells) : null;
-    for (const { t, entries } of this._heat.rows) {
+    for (const { t, entries } of await this._heatRows(id, rangeKey, start, end)) {
       const [wd, hr] = this._localSlot(t);
       if ((tod && !tod.includes(hr)) || (days && !days.includes(wd))) continue;
       if (d.first === null || t < d.first) d.first = t;
@@ -2381,6 +2552,70 @@ class AqaraFP2Card extends HTMLElement {
       }
     }
     return d;
+  }
+
+  // Since when the sensor hangs as it does now: the first full hour, in ms, or 0
+  // if no change is known. With another mount, mirror or position, the same heat
+  // cell is another place in the room. The Aqara FP2 integration keeps note of
+  // the mount and the mirror; the recorder has the mount only, and only for its
+  // keep_days. A new position starts with the last press of Confirm Position.
+  async _hangsSince(id, start, end) {
+    const { mounting_position: mount, confirm_position: confirm } = this._resolve().roles;
+    const ask = async (msg, read) => {
+      try {
+        return read(await this._hass.callWS(msg));
+      } catch (err) {
+        if (!["unknown_command", "not_found"].includes(err?.code)) throw err;
+        return 0;
+      }
+    };
+    const changes = await Promise.all([
+      Date.parse(this._state(confirm)?.state), // a button's state is its last press
+      ask({ type: "aqara_fp2/mount_since", entity_id: id }, (res) => Date.parse(res?.since)),
+      this._state(mount) && ask({
+        type: "history/history_during_period",
+        start_time: new Date(start).toISOString(),
+        end_time: new Date(end).toISOString(),
+        entity_ids: [mount],
+        minimal_response: true,
+        no_attributes: true,
+      }, (res) => lastChange(res?.[mount])),
+    ]);
+    return Math.ceil(Math.max(...changes.map((t) => t || 0)) / 3600000) * 3600000;
+  }
+
+  // The last 30 days for suggestZones(), one list of [cell, posture, seconds]
+  // per day, whatever the heat map's own range and filters are. A day ends at
+  // 4 in the morning, so an evening that runs past midnight is one day. What is
+  // from before the sensor hung as it does now is left out; since says so, or 0.
+  async _heatByDay(id) {
+    const hour = 3600000, day = 24 * hour, end = Date.now();
+    let start = Math.floor(end / hour) * hour; // the archive keeps whole hours
+    while (this._localSlot(start)[1] !== 4) start -= hour;
+    start -= 29 * day;
+    const hangs = await this._hangsSince(id, start, end), since = hangs > start ? hangs : 0;
+    const days = Array.from({ length: 30 }, () => []);
+    if (this._heat.source !== "recorder") {
+      // The archive's end hour counts too, so a day stops just before the next.
+      const ask = async (i) => {
+        const from = Math.max(since, start + i * day), to = Math.min(end, start + (i + 1) * day - 1);
+        if (from > to) return;
+        const res = await this._hass.callWS({ type: "aqara_fp2/heatmap", entity_id: id, start: new Date(from).toISOString(), end: new Date(to).toISOString() });
+        days[i] = res?.cells || [];
+        this._heat.source = "archive";
+      };
+      try {
+        await ask(29); // on its own: without the integration, one refusal is enough
+        await Promise.all(days.slice(1).map((_, i) => ask(i)));
+        return { days, since };
+      } catch (err) {
+        if (!["unknown_command", "not_found"].includes(err?.code)) throw err;
+        this._heat.source = "recorder";
+      }
+    }
+    for (const { t, entries } of await this._heatRows(id, "30d", new Date(end - 30 * day), new Date(end)))
+      if (t >= since) for (const e of entries) days[Math.floor((t - start) / day)]?.push([e.cell, e.posture, e.secs]);
+    return { days, since };
   }
 
   // Seconds per heat cell for the posture filter.
@@ -2672,6 +2907,8 @@ class AqaraFP2Card extends HTMLElement {
       conflict: null,
       forceSave: false,
       restore: null,
+      suggesting: false, // Suggest zones is reading the heat map
+      suggested: null, // what it said
     };
     this._edit.restore = this._readStash();
     this._watchWindow(true);
@@ -2720,7 +2957,7 @@ class AqaraFP2Card extends HTMLElement {
       objects: e.objects ? JSON.parse(JSON.stringify(e.objects)) : null,
       objSel: e.objSel,
       zones: e.zones.map((z) => ({
-        cells: cloneCells(z.cells), sensitivity: z.sensitivity, label: z.label, color: z.color || 0, type: z.type || "", adding: !!z.adding,
+        cells: cloneCells(z.cells), sensitivity: z.sensitivity, label: z.label, color: z.color || 0, type: z.type || "", adding: !!z.adding, reason: z.reason || "",
         beforeAdd: z.beforeAdd ? { label: z.beforeAdd.label, cells: cloneCells(z.beforeAdd.cells), type: z.beforeAdd.type || "", sensitivity: z.beforeAdd.sensitivity } : null,
       })),
       drafts: e.drafts.map((d) => ({ cells: cloneCells(d.cells), sensitivity: d.sensitivity, label: d.label, type: d.type || "" })),
@@ -2746,7 +2983,7 @@ class AqaraFP2Card extends HTMLElement {
     snap.zones.forEach((sz, i) => {
       const z = e.zones[i];
       if (!z) return;
-      Object.assign(z, { cells: cloneCells(sz.cells), sensitivity: sz.sensitivity, label: sz.label, color: sz.color || 0, type: sz.type || "", adding: sz.adding });
+      Object.assign(z, { cells: cloneCells(sz.cells), sensitivity: sz.sensitivity, label: sz.label, color: sz.color || 0, type: sz.type || "", adding: sz.adding, reason: sz.reason || "" });
       if (sz.beforeAdd) z.beforeAdd = { label: sz.beforeAdd.label, cells: cloneCells(sz.beforeAdd.cells), type: sz.beforeAdd.type || "", sensitivity: sz.beforeAdd.sensitivity };
       else delete z.beforeAdd;
     });
@@ -2755,6 +2992,7 @@ class AqaraFP2Card extends HTMLElement {
     e.yaml = null;
     e.error = null;
     e.conflict = null;
+    e.suggested = null;
   }
 
   // Call just before a change: it becomes one undo step.
@@ -3047,6 +3285,7 @@ class AqaraFP2Card extends HTMLElement {
         continue;
       }
       ez.cells = fromFile(z.grid, ez.cells);
+      ez.reason = "";
       if ([1, 2, 3].includes(z.sensitivity)) ez.sensitivity = z.sensitivity;
       // An empty name in the file means the zone's YAML name.
       if (ez.canRename && typeof z.label === "string") ez.label = z.label || ez.yamlLabel || ez.label;
@@ -3222,6 +3461,70 @@ class AqaraFP2Card extends HTMLElement {
     return { layers, zones, mount, settings, objects, count: layers.length + zones.length + (mount ? 1 : 0) + settings.length + (objects ? 1 : 0) };
   }
 
+  // Suggest zones: the places where people stay, by the heat map, as new zones
+  // in the sensor's spare ones. One undo step, and nothing is saved.
+  async _suggestZones() {
+    const e = this._edit, id = this._resolve().roles.heatmap;
+    const spare = () => e.zones.filter((z) => z.slot && !this._slotInUse(z));
+    const done = (suggested, focus = '[data-act="suggest-zones"]') => {
+      Object.assign(e, { suggesting: false, suggested });
+      if (this._edit !== e) return;
+      this._renderStatic();
+      this._renderEditor();
+      this._els.editor.querySelector(focus)?.focus({ preventScroll: true });
+    };
+    if (e.suggesting || e.saving) return;
+    if (!this._state(id)) return done({ missing: "heatmap" });
+    if (!spare().length) return done({ missing: "slot" });
+    if (this._changes().mount) return done({ missing: "mount" });
+    e.suggesting = true;
+    this._renderEditor();
+    let days, since;
+    try {
+      ({ days, since } = await this._heatByDay(id));
+    } catch (err) {
+      return done({ error: `Couldn't load the history: ${err?.message || err}` });
+    }
+    while (this._paint && this.isConnected) await new Promise((next) => setTimeout(next, 100)); // not in the middle of a stroke
+    if (this._edit !== e || this._paint || e.saving) return done(null);
+    const cells = this._emptyCells();
+    for (const z of [...e.zones, ...e.drafts]) z.cells.forEach((r, y) => r.forEach((v, x) => (cells[y][x] ||= v)));
+    const free = spare();
+    const { zones, ...found } = suggestZones(days, {
+      cols: this._gridCols, rows: this._gridRows, off: this._off,
+      zones: cells, excluded: e.layers.edge, interference: e.layers.interference, entrances: e.layers.exit,
+      names: [...e.zones, ...e.drafts].map((z) => z.label), slots: free.length,
+    });
+    const said = { ...found, since };
+    if (!zones.length) return done({ ...said, recorder: this._heat.source === "recorder" });
+    this._record();
+    zones.forEach((z, i) => this._addInSlot(free[i], { cells: z.cells, label: z.name, type: free[i].canType ? z.type : "", sensitivity: z.sensitivity, reason: z.reason }));
+    Object.assign(e, { layer: "zones", zone: e.zones.indexOf(free[0]), yaml: null, error: null });
+    e.rev++;
+    done({ added: zones.length, ...said }, `[data-zone="${e.zone}"]`);
+  }
+
+  // What Suggest zones said, until the next click.
+  _suggestedNote({ missing, error, note, recorder, added, more, still, span, since }) {
+    const one = added === 1, text = (...kids) => h("div", { class: `note${error ? " warn-note" : ""}`, role: "status" }, h("div", {}, ...kids));
+    if (missing === "heatmap")
+      return text("Suggestions come from the heat map, but no occupancy heat map entity was found. Add ", h("code", { text: "occupancy_heatmap" }),
+        " to the device YAML (see docs/dashboard.md in the esphome_fp2_ng repo) and try again after a few days.");
+    if (missing === "slot")
+      return text("This sensor has no spare zone left (", h("code", { text: "zone_slots" }), " in its YAML). Delete a zone you don't need to make room for a suggestion.");
+    if (missing === "mount")
+      return text("Save the new mount first. The heat map was made with the old one, so suggestions start again with the days after the change.");
+    const cut = since ? ` Days before ${new Date(since - 1).toLocaleDateString(undefined, { day: "numeric", month: "long" })} don't count: the sensor's mount, mirror or position was changed then.` : "";
+    const skipped = !still?.length ? ""
+      : ` Skipped ${still.length > 1 ? `${still.length} spots` : "a spot"} (${still.map((c) => this._heatCellPlace(c)).join("; ")}): whatever is there hardly moves, like a fan or a plant. Mark it as interference, or add a zone if somebody sits there.`;
+    if (!added)
+      return text(error || `${note}${cut}${skipped}${recorder ? " The recorder only keeps its keep_days. The Aqara FP2 integration's heat-map history keeps it longer." : ""}`);
+    return text(h("b", { text: `Suggested ${added} zone${one ? "" : "s"}` }),
+      ` where people stayed in the last ${span} days.${cut} Check ${one ? "its" : "each one's"} name and area: a busy walkway, a curtain or a pet's bed can look the same. If the sensor was moved or mirrored in that time, delete zones where things used to be.`,
+      countCells(this._edit.layers.edge) ? "" : " Nothing is excluded on this map yet, so a zone behind a wall is a reflection.",
+      more ? ` ${more} more place${more > 1 ? "s have" : " has"} no spare zone left.` : "", skipped, ` Undo takes ${one ? "it" : "them"} back.`);
+  }
+
   // The selected zone in the editor: one of the sensor's, or a new one.
   _editZone() {
     const e = this._edit;
@@ -3263,7 +3566,7 @@ class AqaraFP2Card extends HTMLElement {
     const hints = {
       zones: zones.some((z) => !z.unused)
         ? "Draw the selected zone on the map: start on a painted cell to erase. Each zone is one area with its own entities: for another desk or area, use Add zone."
-        : "No zones yet. Use Add zone to draw one.",
+        : "No zones yet. Use Add zone to draw one, or Suggest zones to start from where people stay.",
       edge: "Cells the radar ignores, such as space outside the room or behind a wall. Start on a painted cell to erase. Leave empty to track everywhere. Room: drag the room's outline, and everything outside it is excluded.",
       interference: "Spots with moving objects (fans, curtains, plants) that cause false targets. Start on a painted cell to erase.",
       exit: "Doorways. People leaving through these cells are cleared faster. Start on a painted cell to erase.",
@@ -3337,7 +3640,10 @@ class AqaraFP2Card extends HTMLElement {
           title: full ? `The radar takes at most ${MAX_ZONES} zones`
             : spare ? `Draw and name a new zone: ${spare} spare zone${spare > 1 ? "s" : ""} left on the sensor`
             : "No spare zone left on the sensor (zone_slots): a new zone is drawn here and added in YAML" },
-          icon("mdi:plus"), "Add zone", h("small", { text: full ? "" : spare ? `${spare} left` : "YAML" }))));
+          icon("mdi:plus"), "Add zone", h("small", { text: full ? "" : spare ? `${spare} left` : "YAML" })),
+        h("button", { class: "zone-pick add", dataset: { act: "suggest-zones" }, disabled: e.suggesting || e.saving, title: "Add new zones where the heat map shows that people stay" },
+          icon("mdi:lightbulb-on-outline"), e.suggesting ? "Looking…" : "Suggest zones")));
+      if (e.suggested) children.push(this._suggestedNote(e.suggested));
       const ez = this._editZone();
       const isDraft = e.zone >= e.zones.length;
       if (ez && (ez.canRename || isDraft)) {
@@ -3394,7 +3700,8 @@ class AqaraFP2Card extends HTMLElement {
       }
       if (ez && ez.adding) {
         children.push(h("div", { class: "note" },
-          h("div", {}, h("b", { text: "New zone. " }), "Name it and paint its area, then press ", h("b", { text: "Save" }),
+          h("div", {}, ...(ez.reason ? [h("b", { text: "Suggested zone" }), `: ${ez.reason}. Change its name and area as you like, then press `]
+            : [h("b", { text: "New zone. " }), "Name it and paint its area, then press "]), h("b", { text: "Save" }),
             ". It is stored on the sensor, and its presence, motion and people-count entities are added to Home Assistant under that name."),
           h("div", { class: "row" }, btn({ dataset: { act: "cancel-add" } }, icon("mdi:close"), "Don't add this zone"))));
       } else if (ez && !isDraft && ez.slot) {
@@ -3483,6 +3790,7 @@ class AqaraFP2Card extends HTMLElement {
     const b = ev.target.closest("button");
     if (!b || b.disabled) return;
     if (!["discard-yes", "discard-no"].includes(b.dataset.act)) e.confirmDiscard = false;
+    e.suggested = null;
     if (b.dataset.tab) {
       e.layer = b.dataset.tab;
       e.yaml = null;
@@ -3659,11 +3967,7 @@ class AqaraFP2Card extends HTMLElement {
           // A spare zone if there is one; otherwise a YAML draft.
           const free = e.zones.findIndex((z) => z.slot && !this._slotInUse(z));
           if (free >= 0) {
-            const ez = e.zones[free];
-            // Kept for "Don't add this zone": the slot as it was just before,
-            // which may be a zone deleted earlier in this edit.
-            ez.beforeAdd = { label: ez.label, cells: cloneCells(ez.cells), type: ez.type || "", sensitivity: ez.sensitivity };
-            Object.assign(ez, { adding: true, label: "", cells: this._emptyCells(), type: "" });
+            this._addInSlot(e.zones[free], { cells: this._emptyCells() });
             e.zone = free;
           } else {
             e.drafts.push({ cells: this._emptyCells(), sensitivity: 2, label: "" });
@@ -3674,6 +3978,9 @@ class AqaraFP2Card extends HTMLElement {
           e.error = null;
           break;
         }
+        case "suggest-zones":
+          this._suggestZones();
+          return;
         case "cancel-add":
         case "delete-zone": {
           const ez = this._editZone();
@@ -3685,6 +3992,7 @@ class AqaraFP2Card extends HTMLElement {
             const prev = ez.beforeAdd || { label: o.label, cells: o.cells, type: o.type, sensitivity: o.sensitivity };
             Object.assign(ez, { adding: false, label: prev.label, cells: cloneCells(prev.cells), type: prev.type || "", sensitivity: prev.sensitivity || ez.sensitivity });
           } else Object.assign(ez, { adding: false, label: "", cells: this._emptyCells(), type: "" });
+          ez.reason = "";
           delete ez.beforeAdd;
           e.zone = this._fallbackZone(e);
           e.yaml = null;

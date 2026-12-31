@@ -66,6 +66,10 @@ The heat-map history entry keeps them longer:
 - **Sensor:** **Heat-map history**, on the FP2's device page, shows how many
   days are kept. Its attributes give the first and last hour, the size on disk
   and the state of the recorder copy.
+- **Mount:** once an hour it asks the sensor for its mounting position and
+  mirror, and notes when they changed, so that the card's
+  [Suggest zones](dashboard.md#suggest-zones) leaves out the days before. The
+  totals themselves stay.
 
 With the entry, the card's heat map offers ranges up to all history, and its
 time-of-day, weekday and "when" views use the stored hours. Without it, the
@@ -102,6 +106,17 @@ The reply:
 - **Times** are person-time in seconds.
 - **Errors:** `not_found` means no heat-map history entry exists for that
   sensor.
+
+`aqara_fp2/mount_since`, with the same `entity_id`, asks the sensor for its
+mount and answers since when it has had it:
+
+```json
+{"entity_id": "sensor.fp2_bedroom_occupancy_heatmap",
+ "since": "2026-11-20T18:00:00+00:00"}
+```
+
+The time is the first full hour after the change was noticed. `null` means that
+no change is known: the integration notices changes from its first check on.
 
 ## Live positions
 
