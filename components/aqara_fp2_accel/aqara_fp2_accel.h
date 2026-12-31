@@ -54,7 +54,7 @@ struct AccelState {
   uint8_t deb_invalid{0};
   uint8_t deb_side{0};
   uint8_t deb_side_rev{0};
-  int32_t last_acc_sum{0};
+  int32_t last_acc_sum{-1};  // none yet
   uint8_t vib_high_cnt{0};
   uint8_t vib_low_cnt{0};
   bool is_vibrating{false};

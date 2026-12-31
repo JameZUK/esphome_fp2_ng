@@ -1059,6 +1059,11 @@ void AqaraFP2Accel::acc_data_deal(int32_t acc_raw_x, int32_t acc_raw_y, int32_t 
     xSemaphoreTake(mutex_, portMAX_DELAY);
   }
 
+  // At rest the sum isn't 0: it contains the squares of the factory
+  // corrections. So the first one only sets the level.
+  if (acc_state_.last_acc_sum < 0)
+    acc_state_.last_acc_sum = acc_mag_sum;
+
   uint32_t delta_sum;
   if (acc_mag_sum < acc_state_.last_acc_sum) {
     delta_sum = acc_state_.last_acc_sum - acc_mag_sum;

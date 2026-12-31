@@ -39,6 +39,8 @@ Compared with upstream it:
   not answer, the radar was told a tilt of 0° when it asked, and turned
   everything it sees by 90° until its next reset. It is now told 90°, which
   turns nothing, and the first samples come faster.
+- **Vibration** no longer comes on for 10 seconds after every start on units
+  with larger factory corrections of the accelerometer.
 
 ## 2026-12-29: v2.7.1
 
