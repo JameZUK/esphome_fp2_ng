@@ -219,11 +219,13 @@ presence comes from 0x0167, 0x0171 and 0x0159 (CONFIRMED).
 
 ### People counting
 
-Live counts come from 0x0164 (total) and the 0x0117 zone byte (per zone).
+Live counts come from 0x0164 (total) and the 0x0117 zone byte (per zone). FW2
+sends none of the reports in this table (CONFIRMED: no call of its sender,
+`0x11dd4`, uses their SubIDs).
 
 | SubID | Name | Type | Dir | Meaning | Notes / evidence |
 |-------|------|------|-----|---------|------------------|
-| 0x0164 | REALTIME_PEOPLE | UINT32 | R→E | Live total | FW1 `0x253c0`, on change, at most every 8 frames while 0x0112 = 1. Needs 0x0162. The component's `people_count`. |
+| 0x0164 | REALTIME_PEOPLE | UINT32 | R→E | Live total | FW1 `0x253c0`, on change, at most every 8 frames while 0x0112 = 1. Needs 0x0162. The number of 0x0117 records in the same frame, less those the pet filter drops (`0x20a98`), so the component corrects `people_count` from the records after 3 s. |
 | 0x0165 | ONTIME_PEOPLE_NUMBER | UINT32 | R→E | Most people seen in the last 400 frames (~60 s) | FW1 `0x1f408`, on change (window peak at `0x08028adc`). Needs 0x0162. Published to `peak_people_count` when configured. |
 | 0x0175 | ZONE_PEOPLE_NUMBER | UINT16 | R→E | `[zone << 8 \| count]`, per-zone peak over ~60 s | FW1 `0x1f408`, on change. Needs 0x0162. Stays up for a minute after a zone empties. Logged only. |
 | 0x0166 | REALTIME_COUNT | UINT32 | R→E | New tracks since the last 0x0166 | FW1 `0x1670c` adds 1 per new track; `0x25368` sends the count only when it is non-zero, then zeroes it, so there is no report of 0. Needs 0x0158. Published to `new_tracks_count` when configured. |

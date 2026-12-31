@@ -2200,7 +2200,7 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
                 | ((uint32_t) payload[6]);
             ESP_LOGD(TAG, "Received realtime people report: %u", (unsigned) count);
             // Live total (FW1 FUN_000253c0, sent on change at most every 8
-            // frames while 0x0112 is on). The only source for people_count.
+            // frames while 0x0112 is on). See check_people_count_().
             if (people_count_sensor_ != nullptr) {
                 people_count_sensor_->publish_state((float) count);
             }
@@ -2618,6 +2618,33 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
   }
 }
 
+// FW1 sends the people total (0x0164) once per change, FW2 never. It is the
+// number of target records in the same frame, less those the pet filter drops
+// (FW1 0x81dc, 0x20a98, 0x834c). So if the records have said something else
+// for three seconds, a report was lost, or this is FW2.
+void FP2Component::check_people_count_(const std::vector<uint8_t> &targets) {
+  static constexpr uint32_t SETTLE_MS = 3000;
+  if (people_count_sensor_ == nullptr)
+    return;
+  uint8_t people = 0;
+  bool known = true;
+  for (size_t off = 6; off + 14 <= targets.size(); off += 14) {
+    const uint8_t status = targets[off + 11];  // pet filter: 1 animal, 0xFF no class yet
+    people += status == 0;
+    known &= status != 0xFF;
+  }
+  if (!known || people == people_count_sensor_->get_raw_state()) {
+    people_contradicted_ = false;
+  } else if (!people_contradicted_) {
+    people_contradicted_ = true;
+    people_contradicted_since_ = millis();
+  } else if (millis() - people_contradicted_since_ > SETTLE_MS) {
+    people_contradicted_ = false;
+    ESP_LOGD(TAG, "People count from the target records: %u", people);
+    people_count_sensor_->publish_state((float) people);
+  }
+}
+
 void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &payload) {
   // Payload: [SubID 2] [Type 0x06(BLOB2)] [Len 2] [data...]
   if (payload.size() < 6 || payload[2] != 0x06) {
@@ -2769,6 +2796,8 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
       }
     }
   }
+
+  check_people_count_(payload);
 
   if (heatmap_sensor_ != nullptr)
     heatmap_add_frame_(payload);

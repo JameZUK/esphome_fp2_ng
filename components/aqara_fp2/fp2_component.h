@@ -813,6 +813,7 @@ protected:
   void handle_ack_(AttrId attr_id, const std::vector<uint8_t> &payload);
   void handle_report_(AttrId attr_id, const std::vector<uint8_t> &payload);
   void handle_location_tracking_report_(const std::vector<uint8_t> &payload);
+  void check_people_count_(const std::vector<uint8_t> &targets);
   void handle_temperature_report_(const std::vector<uint8_t> &payload);
   void handle_response_(AttrId attr_id, const std::vector<uint8_t> &payload);
   void handle_reverse_read_request_(AttrId attr_id);
@@ -1085,6 +1086,8 @@ protected:
   static const char *calibration_state_name_(CalibState state);
   sensor::Sensor *radar_temperature_sensor_{nullptr};
   sensor::Sensor *people_count_sensor_{nullptr};
+  bool people_contradicted_{false};        // the target records say another number,
+  uint32_t people_contradicted_since_{0};  // since this millis()
   std::array<uint8_t, 10> track_zone_{};  // track ID -> zone ID from the latest 0x0117 frame (0 = none)
   text_sensor::TextSensor *radar_software_sensor_{nullptr};
   binary_sensor::BinarySensor *fall_detection_sensor_{nullptr};
