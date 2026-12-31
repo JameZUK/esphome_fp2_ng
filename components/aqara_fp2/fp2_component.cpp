@@ -555,7 +555,9 @@ bool FP2Component::set_operating_mode(const std::string &mode) {
                      !fall_only_mode_active_);  // BOOL: 0 for fall-only, 1 for +positioning
   }
 
-  // WORK_MODE write triggers flash save + radar self-restart
+  // WORK_MODE write triggers flash save + radar self-restart, unless the radar
+  // runs that mode already. The answer to the READ tells (handle_ack_()).
+  enqueue_read_(AttrId::WORK_MODE);
   enqueue_command_(OpCode::WRITE, (AttrId) 0x0116, scene_mode);
   bool work_mode_queued = !command_queue_.empty() && (uint16_t) command_queue_.back().attr_id == 0x0116;
   if (!work_mode_queued) {
@@ -1796,6 +1798,10 @@ void FP2Component::handle_parsed_frame_(uint8_t type, AttrId attr_id,
       // populate from the READ response. FW3 (Sleep) doesn't emit
       // unsolicited 0x0128 REPORTs — the READ reply is the only source.
       switch (attr_id) {
+        case AttrId::WORK_MODE:
+          if (payload.size() == 4 && payload[2] == 0x00)
+            radar_mode_ = payload[3];
+          break;
         case AttrId::TEMPERATURE:
           handle_temperature_report_(payload);
           break;
@@ -1821,6 +1827,13 @@ void FP2Component::handle_ack_(AttrId attr_id, const std::vector<uint8_t> &paylo
       ESP_LOGD(TAG, "ACK OK: 0x%04X (queue=%d)", (uint16_t) attr_id, (int)command_queue_.size());
     }
     waiting_for_ack_attr_id_ = AttrId::INVALID;
+    if (awaiting_mode_restart_ && (uint16_t) attr_id == 0x0116 && radar_mode_ == active_scene_mode_) {
+      // It runs this mode already (the same option again, or the other Fall
+      // mode), so it doesn't restart, and it reports only changes: send it
+      // the settings again and leave every state alone.
+      ESP_LOGI(TAG, "The radar already runs work mode %u: no restart", radar_mode_);
+      awaiting_mode_restart_ = false;
+    }
     if (awaiting_mode_restart_ && (uint16_t) attr_id == 0x0116) {
       // The radar accepted WORK_MODE and is restarting into the new image:
       // the next heartbeat starts a fresh boot.
@@ -1851,6 +1864,26 @@ void FP2Component::handle_ack_(AttrId attr_id, const std::vector<uint8_t> &paylo
     ESP_LOGW(TAG, "Unexpected ACK 0x%04X (Waiting for 0x%04X)", (uint16_t) attr_id,
              (uint16_t) waiting_for_ack_attr_id_);
   }
+}
+
+// The radar has just started: only its boot code sends 0x0116 as a report, once,
+// right after the boot heartbeat (FW1 0x3a54, FW2 0x124e, FW3 0x3e42). It knows
+// nobody now, and 0x0112 is off until init runs.
+void FP2Component::radar_started_(uint8_t work_mode) {
+  if (awaiting_mode_restart_ && waiting_for_ack_attr_id_ == AttrId::WORK_MODE && work_mode == active_scene_mode_) {
+    ESP_LOGW(TAG, "The radar took work mode %u, but its ACK was lost", work_mode);
+    radar_mode_ = 0;  // it did restart, whatever it ran before
+    handle_ack_(AttrId::WORK_MODE, {0x01, 0x16, 0x00, 0x00});
+  } else if (init_done_) {
+    ESP_LOGW(TAG, "The radar restarted by itself (work mode %u): sending its settings again", work_mode);
+    reset_protocol_state_();
+  } else {
+    ESP_LOGI(TAG, "Radar started in work mode %u", work_mode);
+  }
+  radar_mode_ = work_mode;
+  heartbeats_this_boot_ = 1;  // the boot heartbeat; init follows the next one
+  forget_radar_reports_();  // also when it restarted during a mode change, before it got the new mode
+  boot_states_published_ = false;
 }
 
 void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &payload) {
@@ -1954,7 +1987,7 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
 
     case AttrId::WORK_MODE:
         if (payload.size() == 4 && payload[2] == 0x00) {
-            ESP_LOGI(TAG, "Received work mode report: %u", payload[3]);
+            radar_started_(payload[3]);
         }
         break;
 

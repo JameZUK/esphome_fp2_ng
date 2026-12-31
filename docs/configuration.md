@@ -459,6 +459,8 @@ goes `Booting` → `Init sent` → `Ready` (`Sleep` in Sleep
 Monitoring). Entities the new mode doesn't produce are cleared: sleep
 entities outside Sleep Monitoring, `fall_detection` outside the fall modes,
 and zone, motion, count, posture and target entities in Sleep Monitoring.
+Picking the active mode again, or the other fall mode, doesn't restart the
+radar: presence and zones keep their states.
 
 The ESP32 saves the mode and restores it at boot; the radar keeps its own
 copy. If they disagree (for example after running stock firmware), select

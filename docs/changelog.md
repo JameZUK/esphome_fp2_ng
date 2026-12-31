@@ -43,6 +43,12 @@ Compared with upstream it:
   output, so a report from before the reset can't be taken for a new one.
 - `radar_state` reads `Presence`, not `Ready`, when someone is there as the
   settings go out.
+- Picking the **Operating Mode** that is already active, or going from one fall
+  mode to the other, no longer marks an occupied room as empty. The radar does
+  not restart then, and reports presence only when it changes.
+- A radar that restarts by itself is noticed at once and gets its settings
+  again. Until now presence kept its old state and the target stream stayed
+  off.
 
 ## 2026-12-29: v2.7.1
 
