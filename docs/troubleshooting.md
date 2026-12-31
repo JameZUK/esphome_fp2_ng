@@ -168,8 +168,10 @@ retries every 10 minutes.
 
 ### Operating Mode doesn't match what the radar does
 The mode is saved on both the ESP32 and the radar, and they can disagree (for
-example after a spell on stock firmware). Select another mode, then the one
-you want.
+example after a spell on stock firmware). The component asks the radar after
+every radar start and selects the saved mode again, twice at most. If the log
+says `The radar still runs work mode …`, or `Pick a mode in Operating Mode`,
+select another mode, then the one you want.
 
 ### Presence or motion stopped reporting after an update
 Set `disable_extended_reports: true`. It sends the posture and people-count

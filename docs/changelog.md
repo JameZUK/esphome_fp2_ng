@@ -49,6 +49,9 @@ Compared with upstream it:
 - A radar that restarts by itself is noticed at once and gets its settings
   again. Until now presence kept its old state and the target stream stayed
   off.
+- When the radar runs another mode than the one selected (after a spell on
+  stock firmware, or three lost messages in a row), the component selects it
+  again, at the latest after the next restart. It only logged the difference.
 
 ## 2026-12-29: v2.7.1
 

@@ -1241,6 +1241,8 @@ protected:
   // The init burst's commands carry FP2Command::init_burst. Once none is left
   // in the queue (ACKed, sent, or dropped), init_burst_done_() says Ready.
   bool init_burst_active_{false};
+  uint8_t work_mode_repairs_{0};           // times in a row the selected mode was sent again
+  void check_work_mode_(uint8_t work_mode);
   uint32_t init_burst_started_millis_{0};
   std::vector<uint16_t> init_burst_dropped_;  // SubIDs the radar never ACKed
   void pop_command_();                     // pop the queue front; notices the end of the burst

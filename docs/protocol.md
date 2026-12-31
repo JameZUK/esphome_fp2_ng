@@ -690,7 +690,8 @@ for it. The component doesn't send it.
       Monitoring.
    2. Grids: 0x0110, 0x0109, 0x0107 (empty unless configured).
    3. Per zone 0x0114, 0x0151 and 0x0152, then 0x0202, then 0x0153 per zone.
-   4. READs of 0x0102, 0x0116, 0x0128 and 0x0101.
+   4. READs of 0x0102, 0x0116, 0x0128 and 0x0101. If 0x0116 is not the mode
+      saved on the ESP32, the component changes the mode again (5 counts as 3).
 4. Publish the first states, once per radar boot: what the radar has reported
    since it started, and "no occupancy" for the rest. It can find someone who
    moves before init runs, and reports that only once.
@@ -730,8 +731,8 @@ reports only changes.
 
 **Radar restarts.** A 0x0116 REPORT after init means that the radar restarted
 by itself. The component drops what is queued and sends the init burst again,
-as after a reset. If the REPORT comes while WORK_MODE waits for its ACK, only
-the ACK was lost.
+as after a reset. If the REPORT comes while WORK_MODE waits for its ACK, the
+radar took the mode and only the ACK was lost.
 
 ## Stock ESP32 registration table
 

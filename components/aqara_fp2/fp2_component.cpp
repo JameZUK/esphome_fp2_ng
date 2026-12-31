@@ -273,6 +273,7 @@ void FP2Component::setup() {
   if (operating_mode_pref_.load(&saved_mode) && saved_mode < 4) {
     sleep_mode_active_ = (saved_mode == 2);       // Sleep Monitoring
     fall_only_mode_active_ = (saved_mode == 1);   // Fall Detection (no 0x0117 stream)
+    active_scene_mode_ = saved_mode == 0 ? 3 : (saved_mode == 2 ? 9 : 8);
     ESP_LOGI(TAG, "Restored operating mode index=%d (sleep=%d fall_only=%d)",
              saved_mode, sleep_mode_active_, fall_only_mode_active_);
   }
@@ -582,6 +583,35 @@ bool FP2Component::set_operating_mode(const std::string &mode) {
   // For other modes it follows the location_report_switch setting.
   // The init sequence already sends LOCATION_REPORT_ENABLE=1 always.
   return true;
+}
+
+// The READ of 0x0116 at the end of init says which mode the radar runs. It isn't
+// the selected one when WORK_MODE was lost, or when other firmware changed the
+// radar's own copy. Then select the mode again, twice at most.
+void FP2Component::check_work_mode_(uint8_t work_mode) {
+  static const uint8_t MAX_REPAIRS = 2;
+  if (awaiting_mode_restart_)
+    return;  // a mode change is under way
+  if (work_mode == active_scene_mode_ || (work_mode == 5 && active_scene_mode_ == 3)) {  // 5 runs FW1 too
+    work_mode_repairs_ = 0;
+    return;
+  }
+  uint8_t saved;
+  if (!operating_mode_pref_.load(&saved)) {
+    // Nobody has chosen a mode on this ESP32 yet, so it isn't ours to change.
+    ESP_LOGW(TAG, "The radar runs work mode %u, not Zone Detection. Pick a mode in Operating Mode", work_mode);
+    return;
+  }
+  if (work_mode_repairs_ >= MAX_REPAIRS) {
+    ESP_LOGE(TAG, "The radar still runs work mode %u instead of %u", work_mode, active_scene_mode_);
+    return;
+  }
+  work_mode_repairs_++;
+  ESP_LOGW(TAG, "The radar runs work mode %u instead of %u: selecting it again", work_mode, active_scene_mode_);
+  set_operating_mode(active_scene_mode_ == 9   ? "Sleep Monitoring"
+                     : active_scene_mode_ == 3 ? "Zone Detection"
+                     : fall_only_mode_active_  ? "Fall Detection"
+                                               : "Fall + Positioning");
 }
 
 void FP2Component::trigger_edge_calibration() {
@@ -1808,6 +1838,8 @@ void FP2Component::handle_parsed_frame_(uint8_t type, AttrId attr_id,
         default:
           break;
       }
+      if (attr_id == AttrId::WORK_MODE && payload.size() == 4 && payload[2] == 0x00)
+        check_work_mode_(payload[3]);
       break;
     default:
       ESP_LOGW(TAG, "Unhandled OpCode: %d", type);
