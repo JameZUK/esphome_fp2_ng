@@ -273,6 +273,7 @@ void FP2Component::setup() {
   if (operating_mode_pref_.load(&saved_mode) && saved_mode < 4) {
     sleep_mode_active_ = (saved_mode == 2);       // Sleep Monitoring
     fall_only_mode_active_ = (saved_mode == 1);   // Fall Detection (no 0x0117 stream)
+    active_scene_mode_ = saved_mode == 0 ? 3 : (saved_mode == 2 ? 9 : 8);
     ESP_LOGI(TAG, "Restored operating mode index=%d (sleep=%d fall_only=%d)",
              saved_mode, sleep_mode_active_, fall_only_mode_active_);
   }
