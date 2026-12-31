@@ -35,6 +35,8 @@ Compared with upstream it:
 - A zone that is deleted or emptied while somebody is in it turns off. The
   radar forgets such a zone without a last report, so it stayed occupied until
   the whole room was empty.
+- **Calibrate Room Boundaries** keeps the current boundaries when the radar
+  followed nobody. It used to replace them with an empty grid.
 
 ## 2027-01-01: v2.9.0
 

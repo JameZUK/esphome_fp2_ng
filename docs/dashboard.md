@@ -350,7 +350,8 @@ most 30 zones.
     new ones on the map, and offers **Undo**. In the editor, Undo puts the
     previous grid back as an unsaved change; elsewhere it puts it back on the
     sensor.
-  - **Nobody tracked:** if the sensor followed nobody, the panel says so.
+  - **Nobody tracked:** if the sensor followed nobody, the panel says so and
+    the room boundaries stay as they were.
   - **No usable result:** if the radar marks every cell, the panel says so
     and the room boundaries stay as they were; the sensor restarts the radar.
     The radar does that when the person stays out of the left half of its

@@ -1138,9 +1138,10 @@ protected:
     uint32_t finished_ms{0};
     uint16_t frames_done{0};  // radar frames since the start, from heartbeats
     uint16_t cells{0};        // cells set in the result, in the 14 x 14 view
-    uint16_t cells_total{0};  // in the whole 20 x 16 grid: 0 for room boundaries = nobody tracked
+    uint16_t cells_total{0};  // in the whole 20 x 16 grid
     const char *reason{nullptr};  // why there was no result
     bool rejected{false};         // the radar answered, with a grid that can't be a room
+    bool nobody{false};           // the radar answered: it followed nobody (room boundaries)
   };
   CalibrationRun calibrations_[2];
   uint8_t active_scene_mode_{3};     // 3 FW1, 8 FW2, 9 FW3
@@ -1152,6 +1153,7 @@ protected:
   void calibration_cancel_(const char *reason);
   void calibration_heartbeat_();
   void calibration_result_(CalibKind kind, const GridMap &grid);
+  void edge_result_empty_();
   void edge_result_rejected_();
   void calibration_check_();
   void publish_calibration_status_();
