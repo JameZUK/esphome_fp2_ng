@@ -1773,6 +1773,10 @@ void FP2Component::handle_parsed_frame_(uint8_t type, AttrId attr_id,
       handle_response_(attr_id, payload);
       break;
     case OpCode::READ_RESPONSE:
+      if (attr_id == AttrId::PRESENCE_DETECT) {
+        handle_presence_answer_(payload);
+        break;
+      }
       // Wire opcode 0x04 = radar's response to our opcode-0x01 READ request.
       // Payload: [SubID 2B][dtype 1B][value N bytes].
       // Log the read-back value as a diagnostic so we can verify what the
@@ -1806,6 +1810,41 @@ void FP2Component::handle_parsed_frame_(uint8_t type, AttrId attr_id,
     default:
       ESP_LOGW(TAG, "Unhandled OpCode: %d", type);
       break;
+  }
+}
+
+// The answer to the READ of 0x0104 that follows every heartbeat. Normally it
+// says what the last report said. When it doesn't, that report was lost on the
+// UART: do what FW1's reports for this change would have done (it sends 0x0103
+// before each 0x0104).
+void FP2Component::handle_presence_answer_(const std::vector<uint8_t> &payload) {
+  if (payload.size() != 4 || payload[2] != 0x00 || !presence_checkable_())
+    return;
+  const bool present = payload[3] != 0;
+  if (present == global_presence_active_)
+    return;
+  ESP_LOGW(TAG, "The radar's report that the room is %s was lost; it says so when asked",
+           present ? "occupied" : "empty");
+  handle_report_(AttrId::MOTION_DETECT, {0x01, 0x03, 0x00, (uint8_t) (present ? 0 : 1)});
+  handle_report_(AttrId::PRESENCE_DETECT, payload);
+}
+
+// 0x0142 can't be read back, but every target record names the zone its person
+// is in. The two may differ for 8 frames (1.2 s) after a short visit; longer
+// means that a report was lost.
+void FP2Component::check_zone_presence_(FP2Zone *zone, bool occupied) {
+  if (!presence_checkable_() || occupied == zone->presence) {
+    zone->contradicted_since = 0;
+    return;
+  }
+  const uint32_t now = millis();
+  if (zone->contradicted_since == 0) {
+    zone->contradicted_since = now | 1;
+  } else if (now - zone->contradicted_since > ZONE_CONTRADICTION_MS) {
+    ESP_LOGW(TAG, "Zone %u: a presence report was lost; the target records say it is %s", zone->id,
+             occupied ? "occupied" : "empty");
+    zone->publish_presence(occupied);
+    zone->publish_motion(occupied);
   }
 }
 
@@ -1888,6 +1927,9 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
       last_heartbeat_millis_ = millis();
       if (heartbeats_this_boot_ > 1) {
         calibration_heartbeat_();
+      }
+      if (presence_checkable_() && command_queue_.empty()) {
+        enqueue_read_(AttrId::PRESENCE_DETECT);
       }
 
       // Stock's heartbeat_config_sync (0x400decd4) sends WRITE 0x0203 only
@@ -2667,6 +2709,7 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
     reported_.targets = true;
     track_zone_.fill(0);
     std::array<uint8_t, 31> per_zone{};
+    std::array<bool, 31> occupied{};         // by a person: 0x0142 leaves out what the pet filter drops
     std::array<uint8_t, 31> zone_posture{};  // 0 = no posture seen in the zone
     const bool postures = posture_reports_wanted_();
     uint8_t primary_posture = 0;
@@ -2693,6 +2736,7 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
         track_zone_[tid] = zid;
       if (zid > 0 && zid < per_zone.size()) {
         per_zone[zid]++;
+        occupied[zid] |= payload[off + 11] == 0;
         if (postures && zone_posture[zid] == 0 && raw >= 1 && raw <= 3)
           zone_posture[zid] = raw;
       }
@@ -2731,6 +2775,8 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
     for (auto *z : zones_) {
       if (z->id >= per_zone.size())
         continue;
+      if (n > 0)  // a count-0 frame is followed by 0x0142 and 0x0104
+        check_zone_presence_(z, occupied[z->id]);
       if (z->zone_people_count_sensor != nullptr) {
         float current = z->zone_people_count_sensor->get_raw_state();
         if (std::isnan(current) || (int) current != per_zone[z->id])

@@ -43,6 +43,11 @@ Compared with upstream it:
   output, so a report from before the reset can't be taken for a new one.
 - `radar_state` reads `Presence`, not `Ready`, when someone is there as the
   settings go out.
+- A presence report lost on the UART no longer leaves presence stuck on or off
+  until the next visit. The radar sends each change once. In Zone Detection the
+  component now asks it for the room's state after every heartbeat (1.2 s), and
+  checks each zone against the target records. It logs a warning when it finds
+  a lost report.
 
 ## 2026-12-29: v2.7.1
 

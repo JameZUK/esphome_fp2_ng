@@ -163,9 +163,24 @@ Stock also registers these with no handler: 0x0118 (REPORT), 0x0119, 0x0126
 | SubID | Name | Type | Dir | Meaning | Notes / evidence |
 |-------|------|------|-----|---------|------------------|
 | 0x0103 | MOTION_DETECT | UINT8 | R→E | Global movement event | FW1 sends 0 when targets appear and 1 when all are gone (`0x268d8`). While targets are present it sends 7 when one comes within CLOSING_SETTING + 1 m and 6 when it moves back out (`0x1c234`). Stock (`0x400e1ff4`) and the component treat {0, 2, 4, 6, 7} as active; `proximity_event` maps them to `present`, `none`, `motion`, `receding` and `approaching`. 2–5 weren't seen in FW1. |
-| 0x0104 | PRESENCE_DETECT | UINT8 | R→E | Global presence: 0 empty, 1 occupied | FW1 `0x26ab8`, on target-count changes. FW1 sends no 0x0117 for an empty room, so the component clears the target list on 0x0104 = 0 (LIKELY). |
+| 0x0104 | PRESENCE_DETECT | UINT8 | R→E | Global presence: 0 empty, 1 occupied | FW1 `0x26ab8`, on target-count changes. FW1 sends no 0x0117 for an empty room, so the component clears the target list on 0x0104 = 0 (LIKELY). FW1 answers a READ of it, see below. |
 | 0x0115 | DETECT_ZONE_MOTION | UINT16 | R→E | `[zone << 8 \| state]` | Sent with 0x0142 (FW1 `0xf2c0`). Entering: 0x01, 0x0142 = 1, then 0x04. Last person leaving: 0x02, 0x0142 = 0, then 0x08. **0x10 / 0x20 are proximity events, not occupancy:** a target entered or left the zone's approach area, the zone plus a margin of 2 × cfg+0xa4 cells (cfg+0xa4 defaults to 2, so about 2 m), built when the zone is written (`0xfefc`). They fire outside the zone and need 0x0153. CONFIRMED for FW1 on builds 99 and 100: the codes are a `.data` table at `0x08028b28`, decoded from the TI init image ([reverse-engineering.md](reverse-engineering.md#analysis-tips)). FW2 (`0x9048`) is the same code with its own table; its codes are LIKELY the same. Stock (`0x400e1ec8`) forwards the raw value and rejects zone 0. The component treats 0x01 and 0x04 as motion, 0x02 and 0x08 as none, and routes 0x10 / 0x20 to that zone's optional `zone_approach` binary sensor. |
 | 0x0142 | ZONE_PRESENCE | UINT16 | R→E | `[zone << 8 \| 0 or 1]` | FW1 `0xf2c0`. |
+
+FW1 sends these four once per change and never repeats them, so a frame lost
+on the UART would leave presence wrong until the next change. It answers a
+READ of 0x0104 with the live state (`0x104f4` → `0x26ab8`, the variable the
+report carries; sequence number 4) and doesn't answer a READ of 0x0103, 0x0115
+or 0x0142 (CONFIRMED in the code of build 99; seen on a device for all but
+0x0115, 2026-12-30). In Zone Detection the component therefore:
+
+- reads 0x0104 after every heartbeat. When the answer differs from the last
+  report, it does what the lost 0x0103 and 0x0104 would have done, and logs a
+  warning.
+- compares each zone's presence with byte 13 of the
+  [target records](#target-records-0x0117). FW1 can hold a zone for 8 frames
+  after a short visit, so only a contradiction that lasts 3 s counts as a lost
+  0x0142.
 
 FW3 sends 0x0103, 0x0104 and 0x0128 only in reply to a READ (`0x2c960`,
 `0x1f9e8`, reached only from READ handler `0x11180`). In Sleep Monitoring,
