@@ -30,6 +30,12 @@ Compared with upstream it:
 
 ## Unreleased
 
+**Fixed**
+
+- The entrances that radar build 99 learns by itself show on the card, dashed,
+  while you have drawn none. The radar sends that grid as a read response,
+  and the component only logged those.
+
 ## 2026-12-29: v2.7.1
 
 Release v2.7.1.
