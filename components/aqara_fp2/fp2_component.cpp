@@ -1829,11 +1829,42 @@ void FP2Component::handle_presence_answer_(const std::vector<uint8_t> &payload) 
   handle_report_(AttrId::PRESENCE_DETECT, payload);
 }
 
-// 0x0142 can't be read back, but every target record names the zone its person
-// is in. The two may differ for 8 frames (1.2 s) after a short visit; longer
-// means that a report was lost.
-void FP2Component::check_zone_presence_(FP2Zone *zone, bool occupied) {
-  if (!presence_checkable_() || occupied == zone->presence) {
+// What a target record says about a zone, by the test FW1 makes for 0x0142.
+// Byte 13 names only the first of overlapping zones; the position tells about
+// the others. MAYBE where the record can't decide it.
+enum class InZone : uint8_t { NO, MAYBE, YES };
+
+static InZone target_in_zone(const uint8_t *rec, const FP2Zone &zone) {
+  const uint8_t status = rec[11], first_zone = rec[13];
+  if (first_zone == 0 || (status != 0 && status != 0xFF))
+    return InZone::NO;  // in no zone, or an animal: the pet filter drops it before the zones are tested
+  bool in = first_zone == zone.id, also_in = in;
+  if (!in) {
+    // x is cut to whole cm, so on a column's edge it may belong to either side.
+    const int x = (int16_t) (((uint16_t) rec[1] << 8) | rec[2]);
+    const int y = (int16_t) (((uint16_t) rec[3] << 8) | rec[4]);
+    auto grid_has = [&](int from_left) {
+      const int col = from_left / 50, row = y / 50;
+      return from_left >= 0 && col < 16 && y >= 0 && row < 20 && ((zone.grid[row * 2 + col / 8] >> (7 - col % 8)) & 1);
+    };
+    in = grid_has(400 - x);
+    also_in = grid_has(399 - x);
+  }
+  if (!in && !also_in)
+    return InZone::NO;
+  // 0xFF: no class yet. The filter keeps it if it was a person before.
+  return in && also_in && status == 0 ? InZone::YES : InZone::MAYBE;
+}
+
+// 0x0142 can't be read back, but the target records show who is in which zone.
+// The two may differ for 8 frames (1.2 s) after a short visit; longer means
+// that a report was lost.
+void FP2Component::check_zone_presence_(FP2Zone *zone, const std::vector<uint8_t> &targets) {
+  InZone seen = InZone::NO;
+  for (size_t off = 6; off + 14 <= targets.size(); off += 14)
+    seen = std::max(seen, target_in_zone(&targets[off], *zone));
+  const bool occupied = seen == InZone::YES;
+  if (!presence_checkable_() || seen == InZone::MAYBE || occupied == zone->presence) {
     zone->contradicted_since = 0;
     return;
   }
@@ -2709,7 +2740,6 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
     reported_.targets = true;
     track_zone_.fill(0);
     std::array<uint8_t, 31> per_zone{};
-    std::array<bool, 31> occupied{};         // by a person: 0x0142 leaves out what the pet filter drops
     std::array<uint8_t, 31> zone_posture{};  // 0 = no posture seen in the zone
     const bool postures = posture_reports_wanted_();
     uint8_t primary_posture = 0;
@@ -2736,7 +2766,6 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
         track_zone_[tid] = zid;
       if (zid > 0 && zid < per_zone.size()) {
         per_zone[zid]++;
-        occupied[zid] |= payload[off + 11] == 0;
         if (postures && zone_posture[zid] == 0 && raw >= 1 && raw <= 3)
           zone_posture[zid] = raw;
       }
@@ -2776,7 +2805,7 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
       if (z->id >= per_zone.size())
         continue;
       if (n > 0)  // a count-0 frame is followed by 0x0142 and 0x0104
-        check_zone_presence_(z, occupied[z->id]);
+        check_zone_presence_(z, payload);
       if (z->zone_people_count_sensor != nullptr) {
         float current = z->zone_people_count_sensor->get_raw_state();
         if (std::isnan(current) || (int) current != per_zone[z->id])

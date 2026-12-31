@@ -1266,7 +1266,7 @@ protected:
   // zone's with the target records, so that a lost frame can't leave them wrong.
   bool presence_checkable_() const { return init_done_ && active_scene_mode_ == 3; }  // FW1
   void handle_presence_answer_(const std::vector<uint8_t> &payload);
-  void check_zone_presence_(FP2Zone *zone, bool occupied);
+  void check_zone_presence_(FP2Zone *zone, const std::vector<uint8_t> &targets);
   void drop_uart_input_();                 // throw away what the radar sent so far
   // Radar watchdog: any valid frame counts as life.
   uint32_t last_radar_frame_millis_{0};

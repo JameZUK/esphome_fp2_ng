@@ -177,10 +177,15 @@ or 0x0142 (CONFIRMED in the code of build 99; seen on a device for all but
 - reads 0x0104 after every heartbeat. When the answer differs from the last
   report, it does what the lost 0x0103 and 0x0104 would have done, and logs a
   warning.
-- compares each zone's presence with byte 13 of the
-  [target records](#target-records-0x0117). FW1 can hold a zone for 8 frames
-  after a short visit, so only a contradiction that lasts 3 s counts as a lost
-  0x0142.
+- compares each zone's presence with the [target records](#target-records-0x0117).
+  A person is in a zone when byte 13 names it. Byte 13 holds only the first of
+  overlapping zones, while FW1 sends 0x0142 for each (`0xf2c0` tests the
+  position against every grid, and never reads byte 13), so for the others the
+  record's position is looked up in the zone's grid. FW1 can hold a zone for 8
+  frames after a short visit, so only a contradiction that lasts 3 s counts as
+  a lost 0x0142. With the pet filter on, a target without a class (byte 11 =
+  0xFF) decides nothing: FW1 counts it only if it was a person before
+  (`0x20a98`), and the record doesn't show that.
 
 FW3 sends 0x0103, 0x0104 and 0x0128 only in reply to a READ (`0x2c960`,
 `0x1f9e8`, reached only from READ handler `0x11180`). In Sleep Monitoring,
