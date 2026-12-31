@@ -28,6 +28,15 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
+## Unreleased
+
+**Fixed**
+
+- Card: the map editor no longer goes blank when you open it within a second
+  of saving a zone or loading the page, or when the card's own settings change
+  while it is open. A name you are typing keeps its focus. When the card is set
+  to another sensor, the edit ends: it would have been saved to that one.
+
 ## 2027-01-01: v2.9.0
 
 Release v2.9.0.

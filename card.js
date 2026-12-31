@@ -617,13 +617,21 @@ class AqaraFP2Card extends HTMLElement {
     if (!config || (!config.device && !config.entity_prefix && !config.entities?.targets)) {
       throw new Error("Pick the FP2 device (or set entity_prefix)");
     }
+    const differs = (...keys) => keys.some((k) => JSON.stringify(config[k]) !== JSON.stringify(this._config[k]));
     const changed = JSON.stringify(config) !== JSON.stringify(this._config);
+    if (this._edit && differs("device", "entity_prefix", "entities", "service_prefix")) {
+      // Another sensor: this edit isn't for its map. Unsaved changes are kept
+      // for the next time the editor is opened for the old one.
+      this._writeStash();
+      this._edit = null;
+      this._watchWindow(false);
+    }
     this._config = { ...config };
     this._layers.trails = config.show_trails !== false;
     if (HEAT_RANGES.some(([k]) => k === config.heatmap_range)) this._heat.range = config.heatmap_range;
     if (changed) {
       this._resolved = null;
-      this._mapConfig = null;
+      if (!this._edit) this._mapConfig = null; // an open editor needs it, and no new one is fetched meanwhile
       this._mapError = null;
       this._built = false;
       this._liveMuted = false;
@@ -837,7 +845,10 @@ class AqaraFP2Card extends HTMLElement {
       .then((entities) => {
         this._zoneEntities.set(deviceId, { entities, at: Date.now() });
         this._resolved = null;
-        if (this._built) this._update(true);
+        // Draw again with the new entities, but don't rebuild the card: that
+        // would empty an open editor and the field somebody is typing in.
+        this._staticSig = this._panelSig = null;
+        if (this._built) this._update();
       });
   }
 
@@ -1437,7 +1448,10 @@ class AqaraFP2Card extends HTMLElement {
   _update(force) {
     this._lastUpdate = Date.now();
     if (!this._hass) return;
-    if (!this._built || force) this._build();
+    if (!this._built || force) {
+      this._build();
+      if (this._edit && this._mapConfig) this._renderEditor();
+    }
     this._maybeRefetchMap();
     if (this._view === "heat") this._maybeRefreshHeat();
     this._renderStatic();
