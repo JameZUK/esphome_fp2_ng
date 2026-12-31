@@ -229,6 +229,18 @@ aqara_fp2:
 
   # Radar firmware updates and repair: docs/radar-ota.md
 
+# Switch the light on again when the room stays dark although somebody has come
+# in (docs/light-check.md). Add light_check to the components above, and give
+# Global Presence and Ambient Light these ids.
+# light_check:
+#   presence_sensor: global_presence
+#   light_sensor: ambient_light
+#   on_dark:
+#     - homeassistant.action:
+#         action: light.turn_on
+#         data:
+#           entity_id: light.bathroom
+
 binary_sensor:
   - platform: gpio
     pin:

@@ -40,6 +40,9 @@ Compared with upstream it:
 - The radar's [debug text](configuration.md#radar-debug-text), the
   [radar viewer](dashboard.md#radar-viewer) and its
   [Echoes](dashboard.md#echoes) also work with radar build 99.
+- `light_check`, a component of its own: notices that the light didn't come on
+  when somebody walked in, and switches it on again. It works with any presence
+  sensor and light sensor ([light-check.md](light-check.md)).
 
 **Fixed**
 
