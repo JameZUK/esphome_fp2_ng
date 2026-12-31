@@ -6,6 +6,7 @@
 #include "esphome/core/log.h"
 #include "esphome/core/hal.h"
 #include <cmath>
+#include <algorithm>
 #include <nvs_flash.h>
 #include <nvs.h>
 #include <driver/gpio.h>
@@ -696,7 +697,9 @@ void AqaraFP2Accel::task_loop_() {
         last_wake = xTaskGetTickCount();
       }
     } else {
-      TickType_t ticks = pdMS_TO_TICKS(update_interval_ms_);
+      // The radar asks for the tilt only once, 1.4 s after its reset. Ten
+      // samples make a tilt, so take the first ones at least every 100 ms.
+      TickType_t ticks = pdMS_TO_TICKS(tilt_valid_ ? update_interval_ms_ : std::min<uint32_t>(update_interval_ms_, 100));
       vTaskDelay(ticks > 0 ? ticks : 1);
       last_wake = xTaskGetTickCount();
     }
@@ -708,9 +711,11 @@ void AqaraFP2Accel::task_loop_() {
 
 // Thread-safe public accessors
 int AqaraFP2Accel::get_output_angle_z() const {
-  if (mutex_ == nullptr) return 0;
+  // The radar turns everything it sees by 90 degrees minus this angle, so
+  // without a reading say 90: turn nothing.
+  if (mutex_ == nullptr) return 90;
   xSemaphoreTake(mutex_, portMAX_DELAY);
-  int value = output_angle_z_;
+  int value = tilt_valid_ ? output_angle_z_ : 90;
   xSemaphoreGive(mutex_);
   return value;
 }

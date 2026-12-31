@@ -125,7 +125,10 @@ answers with a READ_RESPONSE that echoes the seq.
 At boot (FW1 `0xa500`) the radar asks once for 0x0120 and once for 0x0143,
 then starts. It asks for 0x0143 again every 240 frames (450 in FW3). It never
 asks for 0x0120 again, so tilt compensation stays 0 if that first read goes
-unanswered (CONFIRMED).
+unanswered (CONFIRMED). It turns the elevation of every point by 90° minus the
+answer (FW1 `0x25c74`), so an answer of 0 would tip a wall-mounted sensor's
+view over by 90° until the next radar start. Without a reading the component
+answers 90.
 
 Orientation values: 0 UP, 1 UP_TILT, 2 UP_TILT_REV, 3 SIDE, 4 SIDE_REV,
 5 DOWN, 6 DOWN_TILT, 7 DOWN_TILT_REV, 8 INVALID. A wall mount should read

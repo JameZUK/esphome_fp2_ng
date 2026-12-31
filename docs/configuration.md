@@ -87,7 +87,8 @@ The full block is in [install.md](install.md#5-write-a-first-config).
 
 Options marked "not sent" are written to the radar only when set; zero counts
 as unset. `aqara_fp2_accel` takes `update_interval` (default `100ms`, the
-accelerometer sample period), `pause_lux_on_led` (default `true`, pause
+accelerometer sample period; until the first tilt is known it samples at least
+every 100 ms, because the radar asks for it early), `pause_lux_on_led` (default `true`, pause
 OPT3001 sampling while any onboard LED on GPIO14/26/27 is lit and for 1.8 s
 afterwards), and the `light_sensor`, `i2c_errors`, `vibration_sensor`,
 `tilt_angle_sensor`, `accel_x`, `accel_y` and `accel_z` entities.
