@@ -1247,10 +1247,14 @@ protected:
   // The init burst's commands carry FP2Command::init_burst. Once none is left
   // in the queue (ACKed, sent, or dropped), init_burst_done_() says Ready.
   bool init_burst_active_{false};
+  uint8_t work_mode_repairs_{0};           // times in a row the selected mode was sent again
+  void check_work_mode_(uint8_t work_mode);
   uint32_t init_burst_started_millis_{0};
   std::vector<uint16_t> init_burst_dropped_;  // SubIDs the radar never ACKed
   void pop_command_();                     // pop the queue front; notices the end of the burst
   void init_burst_done_();
+  uint8_t radar_mode_{0};                  // the mode the radar says it runs; 0 = it hasn't said yet
+  void radar_started_(uint8_t work_mode);  // the radar's own word that it has just started
   bool awaiting_mode_restart_{false};      // WORK_MODE queued; ignore old-firmware heartbeats
   bool boot_states_published_{false};      // the first states of this boot are published
   // What the radar has reported since it started, with global_presence_active_

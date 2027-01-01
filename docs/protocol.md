@@ -595,7 +595,9 @@ for it. The component doesn't send it.
   from NRESET release):
   - about 0.3 s: one 0x0102 heartbeat, then a 0x0116 work-mode REPORT
     (seen in the debug log), from the boot code (`0x3a4e`, `0x3a54`), while
-    the init task is still running;
+    the init task is still running. Only the boot code of the three images
+    sends 0x0116 as a REPORT (FW2 `0x124e`, FW3 `0x3e42`; an answer to a READ
+    is a READ_RESPONSE), so this frame means "the radar has just started";
   - about 1.45 s: the reverse reads 0x0120 and 0x0143, the end of the init
     task;
   - about 2.8 s: frame 8, the first heartbeat from the per-frame function
@@ -692,7 +694,8 @@ for it. The component doesn't send it.
       Monitoring.
    2. Grids: 0x0110, 0x0109, 0x0107 (empty unless configured).
    3. Per zone 0x0114, 0x0151 and 0x0152, then 0x0202, then 0x0153 per zone.
-   4. READs of 0x0102, 0x0116, 0x0128 and 0x0101.
+   4. READs of 0x0102, 0x0116, 0x0128 and 0x0101. If 0x0116 is not the mode
+      saved on the ESP32, the component changes the mode again (5 counts as 3).
 4. Publish the first states, once per radar boot: what the radar has reported
    since it started, and "no occupancy" for the rest. It can find someone who
    moves before init runs, and reports that only once.
@@ -722,6 +725,18 @@ config block before it restarts (FW1 `0x13e44`, FW3 `0x16ec0`), so these
 values persist. Asked for while the radar boots (including during an earlier
 mode change's restart), these wait until it runs; the heartbeat count starts
 again at the WORK_MODE ACK.
+
+A mode the radar already runs is ACKed without a restart (FW1 `0x13e44`, FW2
+`0xd298`, FW3 `0x16ec0`). That happens when the active option is picked again,
+and between the two fall modes, which are both 8. So the component READs
+0x0116 right before the WRITE. If the answer is the wanted mode, it sends the
+init burst after the ACK and leaves every state alone, because the radar
+reports only changes.
+
+**Radar restarts.** A 0x0116 REPORT after init means that the radar restarted
+by itself. The component drops what is queued and sends the init burst again,
+as after a reset. If the REPORT comes while WORK_MODE waits for its ACK, the
+radar took the mode and only the ACK was lost.
 
 ## Stock ESP32 registration table
 

@@ -459,11 +459,14 @@ goes `Booting` → `Init sent` → `Ready` (`Sleep` in Sleep
 Monitoring). Entities the new mode doesn't produce are cleared: sleep
 entities outside Sleep Monitoring, `fall_detection` outside the fall modes,
 and zone, motion, count, posture and target entities in Sleep Monitoring.
+Picking the active mode again, or the other fall mode, doesn't restart the
+radar: presence and zones keep their states.
 
 The ESP32 saves the mode and restores it at boot; the radar keeps its own
-copy. If they disagree (for example after running stock firmware), select
-another mode, then the one you want. Mode changes are refused while a radar
-firmware update runs.
+copy. If they disagree (for example after a spell on stock firmware), the
+component selects the saved mode again, at the latest after the next restart.
+If no mode has been picked since ESPHome was installed, it only logs which one
+the radar runs. Mode changes are refused while a radar firmware update runs.
 
 ## Sleep Monitoring setup
 

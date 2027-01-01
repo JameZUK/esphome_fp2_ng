@@ -49,6 +49,15 @@ Compared with upstream it:
 - **Total People** corrects itself within a few seconds when a report was lost,
   and works in **Fall + Positioning**, whose radar firmware never sends the
   total.
+- Picking the **Operating Mode** that is already active, or going from one fall
+  mode to the other, no longer marks an occupied room as empty. The radar does
+  not restart then, and reports presence only when it changes.
+- A radar that restarts by itself is noticed at once and gets its settings
+  again. Until now presence kept its old state and the target stream stayed
+  off.
+- When the radar runs another mode than the one selected (after a spell on
+  stock firmware, or three lost messages in a row), the component selects it
+  again, at the latest after the next restart. It only logged the difference.
 
 ## 2026-12-29: v2.7.1
 
