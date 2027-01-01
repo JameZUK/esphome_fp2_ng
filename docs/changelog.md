@@ -70,6 +70,9 @@ Compared with upstream it:
 - The entrances that radar build 99 learns by itself show on the card, dashed,
   while you have drawn none. The radar sends that grid as a read response,
   and the component only logged those.
+- ⚠ `proximity_event` had `approaching` and `receding` the wrong way round. The
+  radar sends 6 when someone comes nearer than the closing distance and 7 when
+  they are 1 m beyond it again. Swap the two in automations that use them.
 
 ## 2026-12-29: v2.7.1
 
