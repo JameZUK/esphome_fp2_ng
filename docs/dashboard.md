@@ -117,14 +117,15 @@ zones can have any names. The map actions are named after the node name,
 - **Live tracking:** people appear only while it is on, and a banner says so
   when it is off and `auto_tracking` isn't set
   ([Live tracking](#live-tracking)).
-- **Chips:** Occupied or Clear, people count, Motion and Fall detected (only
-  while on), light level and mode. Tap a chip to open its entity.
+- **Chips:** Occupied, Clear or Unknown, people count, Motion and Fall detected
+  (only while on), light level and mode. Tap a chip to open its entity.
   - An amber **Radar 86 → 100** chip appears when the sensor's
     [radar firmware update entity](radar-ota.md#update-entity) has a newer
     build; during an update it shows the progress. Tapping it opens Home
     Assistant's update dialog.
-- **Map:** 14 × 14 cells of 0.5 m (7 m × 7 m), with the sensor at the top,
-  its field of view and 1 m distance rings. On a wall mount the card shows
+- **Map:** 14 × 14 cells of 0.5 m (7 m × 7 m), with the sensor at the top, or
+  in the upper left or right corner for a corner mount, its field of view and
+  1 m distance rings. On a wall mount the card shows
   the radar's whole field instead, 16 × 20 cells (8 m wide, 10 m deep), when
   the sensor reports the full grids (`*_full` in `get_map_config`); the heat
   map still covers the first 7 m. Tap a legend item to hide or show a layer.
@@ -333,7 +334,8 @@ most 30 zones.
 
 - **Clear** empties the current zone or layer in the editor.
 - **YAML** shows the grid as YAML for your config, and copies it when Home
-  Assistant is served over HTTPS.
+  Assistant is served over HTTPS. For everything at once, use **Whole map as
+  YAML** on the **Sensor** tab ([below](#export-and-import)).
 - **Auto-detect** (Excluded and Interference tabs) presses **Calibrate Room
   Boundaries** or **Calibrate Interference**. A panel above the map says what
   to do and shows the progress and the time left.
@@ -386,7 +388,11 @@ plant or other, up to 16.
 - **Shortcuts:**
   - A bed, sofa, chair, desk or table: **Make a zone from it** adds a zone
     covering it, named after it.
-  - A door: **Mark it as an entrance**.
+  - A door: **Mark it as an entrance** marks at least 4 cells along the wall
+    and 2 across it: one row on each side of the wall, which is where the
+    Excluded area begins. At a smaller entrance the radar notices some people up
+    to 2 s late. Erase the cells where somebody sits: in an entrance the radar
+    forgets people who keep still for 3 s.
   - A fan, curtain or plant: **Mark it as interference**.
 - **Saving:** objects are saved on the sensor and shown on every dashboard.
   They have no YAML version, so **Reset to YAML** keeps them. They stay where
@@ -396,7 +402,7 @@ plant or other, up to 16.
 
 ### Sensor tab
 
-![The Sensor tab: Left corner picked, with the cells it doesn't cover listed, the detection and Sleep Monitoring settings, Record in Home Assistant, and Export and Import](../images/card-editor-sensor.png)
+![The Sensor tab: Left corner picked, so the sensor is in the map's upper left corner, with the cells it doesn't cover listed, the detection and Sleep Monitoring settings, Record in Home Assistant, and Export and Import](../images/card-editor-sensor.png)
 
 **Sensor** sets how the sensor is mounted (**Wall**, **Left corner**, **Right
 corner**) and **Mirror left and right**, for when people move the wrong way
@@ -419,9 +425,12 @@ across the map. Below them:
   `sleep_zone_size`, `sleep_mount_position`, `sleep_bed_height`,
   `overhead_height`) until that changes. The hint under the settings shows the
   YAML values.
-- **Zones and areas stay where they are in the room.** The map shows the part
-  the radar covers for the new mount; cells outside it are listed, because the
-  radar ignores them.
+- **Set the mount before you draw.** On a corner mount, the two walls beside
+  the sensor are the map's edges; on a wall mount, its wall is the top edge.
+  When the mount changes, zones, areas and objects keep their cells, but those
+  are then other places in the room: draw them again. Cells outside the part
+  the radar covers for the new mount are listed, because the radar ignores
+  them.
 - **Older firmware:** the mount, detection and sleep settings need firmware
   that can take them from Home Assistant (`mount_settable`,
   `settings_settable` in the map), and aren't shown without it. **Live
@@ -437,12 +446,20 @@ On the **Sensor** tab, under **Copy the map**:
   settings. Unsaved edits aren't in it.
 - **Import** loads such a file into the editor, as one change you can undo.
   Nothing changes on the sensor until you **Save**.
-  - Grids are kept in the radar's own columns, so they land in the same
-    place in the room whatever the new sensor's mount.
+  - Grids keep their cells. Those are the same places in the room only if the
+    new sensor is mounted in the same way.
   - A zone goes to the zone with the same number. Zones the sensor has no
     room for are skipped, and the message says how many.
   - The mount and settings are applied only if the sensor's firmware takes
     them from Home Assistant.
+- **Whole map as YAML** shows the map saved on the sensor as YAML for your
+  device config, and copies it when Home Assistant is served over HTTPS: the
+  mount, the areas, the settings you changed, and every zone with its entities.
+  Unsaved edits aren't in it.
+  - Put it under `aqara_fp2:` in place of your own lines and install
+    ([One source of truth](configuration.md#one-source-of-truth)).
+  - Zones added in the card are commented out: they stay on the sensor.
+  - Colours and objects have no YAML version.
 
 ### Guided setup
 
@@ -454,7 +471,8 @@ a bar above the map:
 1. **Name:** the device's name in Home Assistant (needs an admin user).
 2. **Mounting:** the Sensor tab.
 3. **Room:** the Excluded tab with the Room tool, or Auto-detect.
-4. **Entrances:** doorways, with the Box tool.
+4. **Entrances:** doorways, with the Box tool: at least 4 cells wide and 2
+   deep, one row of them beyond the wall.
 5. **Furniture:** the Objects tab.
 6. **Zones:** draw them, or make them from the furniture.
 7. **Done:** **Save and finish**.
@@ -566,7 +584,7 @@ sends full grids when it shows the whole field (a wall mount).
 | `edge_grid`, `exit_grid`, `interference_grid` | The live grids (all zeros if unset) |
 | `learned_exit_grid` | Entrances the radar learned itself, once it has sent them |
 | `overrides` | `{edge, exit, interference}`: `true` where a saved edit replaces the YAML grid |
-| `zones[]` | `index` (YAML position, from 0), `id` (radar zone ID), `label` (the name shown), `yaml_label`, `label_overridden` (a name saved from the card), `color` (0 automatic, 1–10 the card's palette), `sensitivity` (1–3), `type` and `yaml_type` (zone type keys, `""` for none; firmware with zone types only), `grid`, `overridden`, `name` (presence entity name, for older cards), `entities` (`presence`, `motion`, `people`, `posture` friendly names) |
+| `zones[]` | `index` (YAML position, from 0), `id` (radar zone ID), `label` (the name shown), `yaml_label`, `yaml_id` (the zone's `id:`, if it has one), `label_overridden` (a name saved from the card), `color` (0 automatic, 1–10 the card's palette), `sensitivity` (1–3), `type` and `yaml_type` (zone type keys, `""` for none; firmware with zone types only), `grid`, `overridden`, `name` (presence entity name, for older cards), `entities` (`presence`, `motion`, `people`, `posture` friendly names) |
 
 ### `set_map_config` request
 
@@ -595,9 +613,9 @@ and a value set back to the YAML one is no longer saved.
 `left_right_reverse` (`true` or `false`) change the mount and mirror. They
 are sent to the radar at once and saved on the sensor until the YAML ones
 change; setting them back to the YAML values drops the saved ones. The grids
-are kept in the radar's own columns, so zones stay where they are in the room;
-only the part of the radar grid the 14 columns show moves
-(`grid_col_offset`).
+keep their cells in the radar's grid, but with another mount those are other
+places in the room ([protocol.md](protocol.md#coordinates)). The 14 columns then
+show another part of that grid (`grid_col_offset`).
 
 ```json
 {
@@ -633,6 +651,9 @@ The response is `{"success": true, "map": {...}}`, with `map` as in
   0x0110; 0x0114 and 0x0151 for zones), or at the next init if it isn't
   initialised yet. They are saved in ESPHome preferences and replace the
   YAML grids at boot.
+- **Zones are known by their `id`:** what is saved for a zone goes by its `id`
+  in the YAML or by its slot, not by `index`
+  ([configuration.md](configuration.md#editing-grids-from-the-card)).
 - **YAML changes win:** each saved grid is tagged with a hash of the YAML
   grid (and zone sensitivity) it replaced. If that YAML changes, the saved
   copy is ignored. Auto-calibration and Clear buttons save the same way.

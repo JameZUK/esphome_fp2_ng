@@ -39,8 +39,6 @@ holds the stock image and nothing needs staging.
 ```yaml
 aqara_fp2:
   radar_firmware_url: http://homeassistant.local:8123/local/radar_firmware.bin  # Wi-Fi staging only
-  radar_ota_probe:
-    name: "Radar OTA Probe"
   radar_fw_stage:
     name: "Stage Radar Firmware"
   radar_ota:
@@ -48,14 +46,8 @@ aqara_fp2:
 ```
 
 `radar_firmware_url` (HTTP or HTTPS) is only needed for Wi-Fi staging; it also
-builds the HTTP client in. The three buttons are diagnostic entities:
+builds the HTTP client in. Both buttons are diagnostic entities:
 
-- **Radar OTA Probe** sends the stock trigger (WRITE 0x0127 until the radar
-  ACKs it, then a 10 ms reset pulse), waits up to 20 s for the XMODEM
-  handshake (two `C` bytes 500 ms apart), then sends CAN three times and
-  resets the radar. It sends no image data and logs `PROBE SUCCESS` or
-  `NO XMODEM HANDSHAKE`. Low risk, not zero: 0x0127 sets the "OTA pending"
-  boot parameter, so the next boot runs the bootloader's marker check.
 - **Stage Radar Firmware** runs in the background for about 15–60 s and
   doesn't touch the radar. It erases the whole 4 MB partition, downloads the
   file (refusing a non-200 status, unknown or oversize length, or no `MSTR`
@@ -71,9 +63,15 @@ data must start with `MSTR` and end with `www.aqara.com` plus a 4-byte CRC32
 truncated downloads and stale tails, and is the only whole-image integrity
 check in the chain.
 
-**Exclusion.** While staging, the probe or an OTA runs, the component refuses
-the other two buttons, **Reset Radar**, mode changes and debug-port radar
-commands. Don't start an ESPHome OTA or power off during a transfer.
+**No test of the handshake alone.** The radar erases its live apps before it
+sends its first `C`. If no image follows, it runs its factory backup, an older
+build, until the next full transfer (seen on one unit). `radar_ota_probe`
+(until v2.7.1) was such a test and has been removed. A config that still has it
+fails to validate with a pointer here.
+
+**Exclusion.** While staging or an OTA runs, the component refuses the other
+button, **Reset Radar**, mode changes and debug-port radar commands. Don't
+start an ESPHome OTA or power off during a transfer.
 
 ## Update entity
 
@@ -311,12 +309,10 @@ and the trailer CRC32. Options: `--verify-only`, `-o PATH`,
 - After a good transfer the component lets the radar restart by itself and
   resets it only if no heartbeat arrives within 60 s, so it can't cut off the
   final flash writes. After a failed one it sends CAN three times and resets
-  the radar. The probe is a cheap first check that the radar answers the
-  trigger.
+  the radar.
 
 | Scenario | Result | Risk |
 |----------|--------|------|
-| Probe (0x0127, then CAN) | Reset boots the existing app | Low: boot parameters are rewritten |
 | Transfer aborted or power lost | Apps partly overwritten, load fails, SBL boots the factory backup | Medium |
 | Transfer complete, marker missing | SBL boots the backup | Medium |
 | Transfer complete, marker present | SBL boots the image for the current work mode | Safe |

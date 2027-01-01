@@ -76,6 +76,16 @@ struct FP2Zone : public Component {
   void set_card_name(const std::string &name) { this->card_name = name; }
   // A spare zone from zone_slots (1..N), filled in from the card; 0 for a YAML zone.
   void set_slot(uint8_t slot) { this->slot = slot; }
+  // The zone's `id:`, when the YAML gives it one.
+  void set_yaml_id(const char *yaml_id) { this->yaml_id = yaml_id; }
+  // The key for what the card saves for this zone. The slot and the YAML id
+  // stay with the zone when zones are added or removed; its number doesn't,
+  // and is used only without an id. (No id starts with a digit.)
+  std::string pref_key(const std::string &what) const {
+    if (this->slot != 0)
+      return "fp2_zone_slot_" + what + "_" + std::to_string(this->slot);
+    return "fp2_zone_" + what + "_" + (this->yaml_id != nullptr ? this->yaml_id : std::to_string(this->id));
+  }
   // Zone type (0x0152): the YAML default, an index into the stock app's type
   // table (see ZONE_TYPES in fp2_component.cpp); 0 = none.
   void set_type(uint8_t type) {
@@ -135,7 +145,9 @@ struct FP2Zone : public Component {
   std::string label;           // shown on the card: yaml_label, or the name saved from the card
   std::string yaml_label;
   bool label_overridden{false};
-  ESPPreferenceObject label_pref;
+  uint8_t color{0};            // 0 = automatic, 1-10 = the card's palette
+  const char *yaml_id{nullptr};
+  ESPPreferenceObject info_pref;
   std::string motion_name;
   std::string people_name;
   std::string posture_name;
@@ -161,11 +173,24 @@ struct MapZonePref {
   GridMap grid;
   uint8_t sensitivity;
 };
-// A zone name set from the card. Kept separately from the grid (and when the
-// YAML grid changes); an empty name means "use the YAML one".
+// A zone's name, type and color set from the card. Kept separately from the
+// grid (and when the YAML grid changes).
 static const size_t ZONE_LABEL_MAX = 31;  // bytes of UTF-8
+struct MapZoneInfoPref {
+  char label[ZONE_LABEL_MAX + 1];  // empty = the YAML name
+  uint8_t type;                    // 0 = the YAML type, otherwise the type index + 1
+  uint8_t color;                   // as FP2Zone::color
+};
+// The same until v2.7.1, types and colors by radar zone ID: read once, by
+// take_over_zone_settings_().
 struct MapZoneLabelPref {
   char label[ZONE_LABEL_MAX + 1];
+};
+struct MapZoneColorsPref {
+  uint8_t color[32];
+};
+struct MapZoneTypesPref {
+  uint8_t type[32];
 };
 // The mount and left/right mirror set from the card. yaml_hash covers the
 // YAML values, as for the grids: a YAML change wins. 0 = nothing saved.
@@ -184,16 +209,6 @@ struct MapObject {
 struct MapObjectsPref {
   uint8_t count;
   MapObject items[MAP_OBJECTS_MAX];
-};
-// Zone colours picked in the card, by radar zone ID: 0 = automatic,
-// 1-10 = the card's palette.
-struct MapZoneColorsPref {
-  uint8_t color[32];
-};
-// Zone types picked in the card, by radar zone ID: 0 = the YAML type,
-// otherwise the type index + 1.
-struct MapZoneTypesPref {
-  uint8_t type[32];
 };
 
 // Settings changed from the card (bits in mask say which). Tied to the YAML
@@ -215,6 +230,9 @@ struct MapMountPref {
 };
 
 enum class MapLayer : uint8_t { EDGE = 0, EXIT = 1, INTERFERENCE = 2 };
+
+// The YAML option presence_when_lost.
+enum class PresenceWhenLost : uint8_t { KEEP, UNKNOWN, OFF };
 
 class FP2Component;
 
@@ -470,15 +488,6 @@ protected:
   FP2Component *parent_{nullptr};
 };
 
-class FP2RadarOtaProbeButton : public button::Button {
-public:
-  void set_parent(FP2Component *parent) { parent_ = parent; }
-
-protected:
-  void press_action() override;
-  FP2Component *parent_{nullptr};
-};
-
 #ifdef USE_FP2_RADAR_UPDATE
 // Home Assistant update entity for the radar firmware. Installed version: the
 // build number in the radar's 0x0102 heartbeat. Latest version: the project's
@@ -527,6 +536,7 @@ public:
   void set_disable_extended_reports(bool val) { disable_extended_reports_ = val; }
   bool extended_reports_disabled() const { return disable_extended_reports_; }
   void set_radar_reset_pin(GPIOPin *pin) { reset_pin_ = pin; }
+  void set_presence_when_lost(PresenceWhenLost val) { presence_when_lost_ = val; }
   void set_mounting_position(uint8_t pos) { mounting_position_ = pos; }
   void set_left_right_reverse(bool val) { left_right_reverse_ = val; }
 
@@ -624,10 +634,6 @@ public:
     radar_ota_button_ = btn;
     btn->set_parent(this);
   }
-  void set_radar_ota_probe_button(FP2RadarOtaProbeButton *btn) {
-    radar_ota_probe_button_ = btn;
-    btn->set_parent(this);
-  }
   void set_reset_radar_button(FP2ResetRadarButton *btn) {
     reset_radar_button_ = btn;
     btn->set_parent(this);
@@ -653,7 +659,6 @@ public:
   void clear_interference_calibration();
   void trigger_radar_ota();
   void trigger_radar_fw_stage();
-  void trigger_radar_ota_probe();
   void trigger_reset_radar();
   void trigger_reboot_sensor();
   void set_radar_firmware_url(const std::string &url) { radar_firmware_url_ = url; }
@@ -878,10 +883,6 @@ protected:
   // the card has changed (MapSettingsPref::mask bits, SETTING_*).
   MapObjectsPref objects_{};
   ESPPreferenceObject objects_pref_;
-  MapZoneColorsPref zone_colors_{};
-  MapZoneTypesPref zone_types_{};
-  ESPPreferenceObject zone_types_pref_;
-  ESPPreferenceObject zone_colors_pref_;
   MapSettingsPref yaml_settings_{};
   uint8_t settings_mask_{0};
   ESPPreferenceObject settings_pref_;
@@ -923,8 +924,10 @@ protected:
   GridMap &layer_grid_(MapLayer layer);
   bool &layer_has_(MapLayer layer);
   void load_map_overrides_();
+  void take_over_zone_settings_();
   void persist_layer_(MapLayer layer);
   void persist_zone_(FP2Zone *zone);
+  void persist_zone_info_(FP2Zone *zone);
   void send_layer_(MapLayer layer);
   // send_activation: also resend the zone list (0x0202) when a spare zone
   // changes; reset_map_to_yaml_ sends it once for all of them instead.
@@ -977,7 +980,6 @@ protected:
   FP2DeleteFalseTargetsButton *delete_false_targets_button_{nullptr};
   FP2RadarOtaButton *radar_ota_button_{nullptr};
   FP2RadarFwStageButton *radar_fw_stage_button_{nullptr};
-  FP2RadarOtaProbeButton *radar_ota_probe_button_{nullptr};
   FP2ResetRadarButton *reset_radar_button_{nullptr};
   FP2RebootSensorButton *reboot_sensor_button_{nullptr};
 
@@ -1201,7 +1203,6 @@ protected:
   uint8_t ota_retry_count_{0};
   uint8_t ota_can_count_{0};
   uint8_t ota_packet_buf_[1029];     // STX + blk + ~blk + 1024 data + CRC16
-  bool ota_probe_only_{false};       // Safe test: trigger handshake, send CAN on 'C', abort without writing
 
   // Background HTTPS-staging task coordination. The HTTP handshake is one
   // blocking call that can starve the idle task WDT if run on the API task;
@@ -1235,7 +1236,7 @@ protected:
   // the end of the data, trailer CRC32 over everything before it) and returns
   // the XMODEM transfer size, or 0 if there is no complete, intact image.
   uint32_t ota_detect_firmware_size_();
-  // True while any radar-firmware operation (staging, probe, transfer) runs.
+  // True while any radar-firmware operation (staging, transfer) runs.
   // Everything else that touches the radar UART or reset line refuses then.
   bool radar_update_busy_() const {
     return fw_stage_task_running_ || ota_transfer_task_running_ || ota_state_ != OtaState::IDLE;
@@ -1283,6 +1284,10 @@ protected:
   uint32_t last_radar_frame_millis_{0};
   uint8_t watchdog_resets_{0};             // consecutive resets without hearing back
   void check_radar_watchdog_();
+  PresenceWhenLost presence_when_lost_{PresenceWhenLost::UNKNOWN};
+  bool presence_unknown_{false};           // until the radar answers again
+  void publish_lost_();                    // radar_state Lost, and presence_when_lost
+  void publish_nobody_(bool unknown);      // nobody is there, or nobody knows
   void pulse_radar_reset_();               // non-blocking 500 ms reset pulse
   // App.feed_wdt() is only meaningful on the main loop task; the staging task
   // isn't subscribed to the task watchdog and yields with delay() instead.
@@ -1304,7 +1309,7 @@ protected:
   static bool http_get_small_(const std::string &url, std::string &out, size_t max_len);
 #endif
   static uint16_t xmodem_crc16_(const uint8_t *data, size_t len);
-  // Result of the last real (non-probe) transfer: 0 none, 1 ok, 2 failed.
+  // Result of the last transfer: 0 none, 1 ok, 2 failed.
   volatile uint8_t last_ota_result_{0};
 
 #ifdef USE_FP2_RADAR_UPDATE

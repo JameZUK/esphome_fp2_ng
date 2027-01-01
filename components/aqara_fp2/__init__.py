@@ -57,7 +57,6 @@ FP2ClearInterferenceButton = aqara_fp2_ns.class_("FP2ClearInterferenceButton", b
 FP2DeleteFalseTargetsButton = aqara_fp2_ns.class_("FP2DeleteFalseTargetsButton", button.Button)
 FP2RadarOtaButton = aqara_fp2_ns.class_("FP2RadarOtaButton", button.Button)
 FP2RadarFwStageButton = aqara_fp2_ns.class_("FP2RadarFwStageButton", button.Button)
-FP2RadarOtaProbeButton = aqara_fp2_ns.class_("FP2RadarOtaProbeButton", button.Button)
 FP2ResetRadarButton = aqara_fp2_ns.class_("FP2ResetRadarButton", button.Button)
 FP2ResetAbsenceButton = aqara_fp2_ns.class_("FP2ResetAbsenceButton", button.Button)
 FP2RebootSensorButton = aqara_fp2_ns.class_("FP2RebootSensorButton", button.Button)
@@ -82,6 +81,7 @@ CONF_SENSITIVITY = "sensitivity"
 CONF_DEBUG_MODE = "debug_mode"
 CONF_EMULATE_STOCK = "emulate_stock"
 CONF_RADAR_RESET_PIN = "radar_reset_pin"
+CONF_PRESENCE_WHEN_LOST = "presence_when_lost"
 CONF_RADAR_FIRMWARE_URL = "radar_firmware_url"
 CONF_RADAR_FIRMWARE_UPDATE = "radar_firmware_update"
 CONF_MANIFEST_URL = "manifest_url"
@@ -171,6 +171,18 @@ SENSITIVITY_LEVELS = {
     "medium": 2,
     "high": 3,
 }
+
+PresenceWhenLost = aqara_fp2_ns.enum("PresenceWhenLost", is_class=True)
+PRESENCE_WHEN_LOST = {
+    "keep": PresenceWhenLost.KEEP,
+    "unknown": PresenceWhenLost.UNKNOWN,
+    "off": PresenceWhenLost.OFF,
+}
+
+
+def _presence_when_lost(value):
+    # YAML reads a bare `off` as false.
+    return cv.enum(PRESENCE_WHEN_LOST, lower=True)("off" if value is False else value)
 
 
 # The radar's grid is 20 rows x 16 columns of 0.5 m cells, and a target at
@@ -489,6 +501,8 @@ CONFIG_SCHEMA = cv.All(
             # FALL_SENSITIVITY (0x0123); the radar accepts 0..3.
             cv.Optional(CONF_FALL_DETECTION_SENSITIVITY): cv.int_range(min=0, max=3),
             cv.Optional(CONF_RADAR_RESET_PIN): pins.gpio_output_pin_schema,
+            # What presence, motion and the counts say while radar_state is Lost.
+            cv.Optional(CONF_PRESENCE_WHEN_LOST, default="unknown"): _presence_when_lost,
             cv.Optional(CONF_RADAR_FIRMWARE_URL): cv.url,
             cv.Optional(CONF_RADAR_FIRMWARE_UPDATE): update.update_schema(
                 FP2RadarUpdate,
@@ -589,10 +603,10 @@ CONFIG_SCHEMA = cv.All(
                 icon="mdi:download",
                 entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
             ),
-            cv.Optional(CONF_RADAR_OTA_PROBE): button.button_schema(
-                FP2RadarOtaProbeButton,
-                icon="mdi:radar",
-                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            cv.Optional(CONF_RADAR_OTA_PROBE): cv.invalid(
+                "radar_ota_probe was removed: the radar erases its firmware before it answers the "
+                "handshake, so the test left it on its factory backup. Delete the option. radar_ota "
+                "does the same handshake and then sends the image. See docs/radar-ota.md#configuration"
             ),
             cv.Optional(CONF_RESET_RADAR): button.button_schema(
                 FP2ResetRadarButton,
@@ -776,7 +790,6 @@ SENSOR_MAP = {
     CONF_FALL_OVERTIME: (binary_sensor.new_binary_sensor, "set_fall_overtime_sensor"),
     CONF_RADAR_OTA: (button.new_button, "set_radar_ota_button"),
     CONF_RADAR_FW_STAGE: (button.new_button, "set_radar_fw_stage_button"),
-    CONF_RADAR_OTA_PROBE: (button.new_button, "set_radar_ota_probe_button"),
     CONF_RESET_RADAR: (button.new_button, "set_reset_radar_button"),
     CONF_RESET_ABSENCE: (button.new_button, "set_reset_absence_button"),
     CONF_REBOOT_SENSOR: (button.new_button, "set_reboot_sensor_button"),
@@ -864,6 +877,8 @@ async def to_code(config):
             cg.add(var.set_names(*zone_card_names(zone_conf, i)))
             if CONF_SLOT in zone_conf:
                 cg.add(var.set_slot(zone_conf[CONF_SLOT]))
+            elif getattr(zone_conf[CONF_ID], "is_manual", False):
+                cg.add(var.set_yaml_id(zone_conf[CONF_ID].id))
             if ZONE_TYPES[zone_conf.get(CONF_ZONE_TYPE, "none")][0]:
                 cg.add(var.set_type(ZONE_TYPES[zone_conf[CONF_ZONE_TYPE]][0]))
 
@@ -915,6 +930,7 @@ async def to_code(config):
     if CONF_RADAR_RESET_PIN in config:
         reset_pin = await cg.gpio_pin_expression(config[CONF_RADAR_RESET_PIN])
         cg.add(var.set_radar_reset_pin(reset_pin))
+    cg.add(var.set_presence_when_lost(config[CONF_PRESENCE_WHEN_LOST]))
 
     cg.add(var.set_mounting_position(config[CONF_MOUNTING_POSITION]))
     cg.add(var.set_left_right_reverse(config[CONF_LEFT_RIGHT_REVERSE]))

@@ -60,6 +60,7 @@ The full block is in [install.md](install.md#5-write-a-first-config).
 | `accel` | ID | required | The `aqara_fp2_accel` component |
 | `uart_id` | ID | — | The radar UART (890000 baud) |
 | `radar_reset_pin` | pin | none | GPIO13. Needed by the watchdog, **Reset Radar** and radar OTA recovery |
+| `presence_when_lost` | `unknown`, `off`, `keep` | `unknown` | What presence says while the radar is `Lost`. See [When the radar is lost](#when-the-radar-is-lost) |
 | `mounting_position` | `wall`, `left_corner`, `right_corner` | `left_corner` | Tells the radar how it is mounted (0x0170) and places the grids. See [Mounting](#mounting) |
 | `left_right_reverse` | bool | `false` | Mirror the map left to right (0x0122 = 1) |
 | `global_zone` | block | — | `presence_sensitivity` (`low`, `medium`, `high`; default `medium`; 0x0111) and the `presence` and `motion` entities |
@@ -256,7 +257,6 @@ copy it with the card editor's **YAML** button.
 | `edge_label_grid_sensor`, `entry_exit_grid_sensor`, `interference_grid_sensor` | text_sensor | The live grids as hex | — |
 | `reset_radar` | button | Pulses the radar reset line (500 ms) and re-runs init | Reset Radar |
 | `reboot_sensor` | button | Clean ESPHome reboot | — |
-| `radar_ota_probe` | button | Radar OTA repair: checks the update handshake, sends no image | — |
 | `radar_fw_stage` | button | Radar OTA repair: downloads `radar_firmware_url` (else the manifest's image) into `mcu_ota` and verifies it | — |
 | `radar_ota` | button | Radar OTA repair: sends the staged image to the radar | — |
 | `radar_firmware_update` | update | Radar firmware update entity: the radar's build against the project's manifest; Install downloads, verifies and sends it. Options `manifest_url`, `check_interval` | Radar Firmware |
@@ -276,7 +276,7 @@ spaces are ignored (`. . X X` equals `..XX`).
 
 ```yaml
 zones:
-  - id: bed_zone
+  - id: bed_zone                   # keep it: what the card saves for the zone goes by it
     name: Bed                      # label on the card's map
     type: bed                      # what the zone is, as in the Aqara app (optional)
     presence_sensitivity: high     # low | medium | high (default: the type's, else medium)
@@ -356,8 +356,8 @@ leave less room under 30.
   so on in the firmware. Home Assistant keeps that name as the entity's
   original name, which is how the card and the integration find them after
   any rename.
-- **Saved by slot number.** A slot's saved area and name follow the slot,
-  not its position, so adding a YAML zone later doesn't move them.
+- **Saved by slot number.** What the card saves for a slot follows the slot,
+  not its position, so adding a YAML zone later doesn't move it.
 - **Reset to YAML** in the editor empties the slots too; the card disables
   their entities and puts every zone entity's name back.
 - **Limits.** YAML zones plus slots can be at most 30. Without the Aqara FP2
@@ -401,8 +401,9 @@ are LIKELY 10 rows (5 m) off, so far rows land somewhere else again.
 On a wall mount the card shows and edits the whole 20 × 16 grid, and its
 YAML export is then 20 × 16. Otherwise (a corner mount, or a sensor that
 doesn't report the full grids) it shows its 14 × 14 window: it keeps the
-cells outside the window when it saves, but doesn't draw them, and its YAML
-export is 14 × 14, so copying a grid out of the card drops them.
+cells outside the window when it saves, but doesn't draw them, and the
+**YAML** button gives 14 × 14, without them. **Whole map as YAML** keeps them:
+it writes such a grid as 20 × 16.
 `get_map_config` returns each grid also as 80 hex characters (`*_full`,
 `grid_full`), about 3 KB more with 30 zones. ESPHome 2026.3 and later cuts a
 JSON action response at 5120 bytes, so the sensor leaves the `*_full` grids
@@ -410,11 +411,37 @@ out when the map would not fit, and the card then shows the 14 × 14 window
 on a wall mount too. If the map is still too big, the log says so: use fewer
 zones or `zone_slots`.
 
+**On a corner mount the radar turns its positions by 45°**
+([protocol.md](protocol.md#coordinates)). The two walls beside the sensor then
+run along the grid's edges: row 0 and column 0 with `left_corner`, row 0 and
+column 13 with `right_corner`. The sensor is in that corner of the grid. So a
+grid drawn for one mount doesn't fit another. A sensor on a wall needs
+`mounting_position: wall`: without it the radar takes it for a corner mount, and
+the whole room is turned by 45°.
+
 The offset applies to every 14 × 14 grid. The card draws the sensor and its field of
 view, so check YAML zones there. Zones written for builds before 2026-11-28
 may sit up to two columns off ([changelog.md](changelog.md)). A wall mount
 should read `SIDE` in **Sensor Orientation**; face down (`DOWN`) confuses the
 radar.
+
+### One source of truth
+
+ESPHome builds the YAML into the firmware, and the sensor can't change the
+file. An edit in the card is therefore a second copy, kept on the sensor. Pick
+the one you want to rely on:
+
+- **The card.** Add zones with **Add zone** instead of under `zones:`. They
+  live only on the sensor, so there is nothing to keep in step. Use **Export**
+  for a backup ([Zones added from the card](#zones-added-from-the-card)).
+- **The YAML.** Draw in the card, then bring the result home:
+  1. On the **Sensor** tab, press **Whole map as YAML**.
+  2. Put it in your config under `aqara_fp2:`, in place of your own lines.
+     Keep options it doesn't show, such as `filters`.
+  3. Install. The YAML now says what you drew, and from here it decides.
+
+  Zones you added in the card are in there too, commented out, because they
+  already exist on the sensor.
 
 ### Editing grids from the card
 
@@ -423,13 +450,23 @@ zone sensitivities on the sensor ([dashboard.md](dashboard.md#map-editor)).
 
 - The radar uses a saved grid at once, and it survives reboots. It replaces
   the YAML grid.
-- Changing that grid (or that zone's sensitivity) in the YAML discards the
-  saved copy at the next boot, so the newest edit wins.
+- When you change that grid (or that zone's sensitivity) in the YAML, the
+  sensor uses the YAML from the next install, so the newest edit wins. The
+  saved copy is kept but not used: it counts again if you change the YAML
+  back.
+- What the card saves for a YAML zone (area, sensitivity, name, type and
+  colour) goes by the zone's `id`. You can add, move and remove other zones in
+  the YAML, and a zone that comes back with its old `id` has its settings
+  again. With a new `id` it starts as in the YAML. A zone without an `id` goes
+  by its place in the list, so give every zone one.
+- A zone's saved name and type win over the YAML until the YAML says the same.
+  From then on the YAML decides.
 - **Reset to YAML** in the editor forgets every saved grid.
 - The auto-detect and Clear buttons save their result the same way.
 - Zones come from the YAML and from `zone_slots`; zones added in the card
   use the slots ([Zones added from the card](#zones-added-from-the-card)).
-- The editor's **YAML** button shows a grid in YAML form for your config.
+- The editor's **YAML** button shows one grid in YAML form for your config,
+  and **Whole map as YAML** on the **Sensor** tab shows everything.
 - `get_map_config` keeps the 56-character (14-row) hex fields for the card
   and adds `full_rows: 20`, `full_cols: 16` and 80-character `*_full` hex
   fields for full 20 × 16 consumers, unless they would push the response
@@ -615,6 +652,33 @@ mode except Fall Detection, whatever **Report Targets** says.
   reports `Lost` and retries every 10 minutes. Without a reset pin it only
   reports `Lost`. It runs in every mode and pauses while a debug-port client
   has raw mode on.
+- **Somebody who keeps still** is away after every start of the radar: a power
+  cut, **Reset Radar**, a mode change or the watchdog. The radar starts with an
+  empty memory and finds only people who move, so presence goes off and comes
+  back at their next movement.
+
+### When the radar is lost
+
+While `radar_state` is `Lost`, nobody can tell whether the room is empty, so
+presence reads *unknown*. `presence_when_lost` changes that:
+
+| Value | Presence, motion and approach | People counts, target speed and SNR |
+|-------|-------------------------------|-------------------------------------|
+| `unknown` (default) | Unknown | Unknown |
+| `off` | Off | 0 |
+| `keep` | Last state: a room where somebody was stays occupied | Last value |
+
+- `unknown` and `off` also empty the target list and set the postures to
+  `none`. A fall alarm stays: only the radar ends it.
+- When the radar answers again, presence is off until it reports somebody.
+- In Sleep Monitoring presence goes off sooner, after 60 s without a signal.
+- **`unknown` reaches only Home Assistant,** where the card says Unknown. MQTT,
+  the sensor's own web page and automations on the sensor keep the last state.
+  In Home Assistant, an automation that waits for `off` doesn't run: to switch
+  something off then, or to get a message, trigger on Radar State changing to
+  `Lost`. The HomeKit bridge shows the room as empty.
+- **`off` works everywhere,** but the lights also go out over somebody who is
+  still there.
 
 ## Debugging
 
@@ -647,7 +711,9 @@ aqara_fp2:
   with the API encryption key unless `key:` gives it its own. A client without
   the key is disconnected and gets nothing; everything after the handshake is
   encrypted. The build refuses a `debug_port` without `api: encryption:`. Up
-  to two clients; each must finish the handshake within 5 s.
+  to two clients; each must finish the handshake within 5 s. One that
+  disappears without closing the connection, such as a laptop that goes to
+  sleep, is dropped after about a minute.
 - **Read-only unless you allow commands.** `STATUS`, `HELP`, `SUB` and `UNSUB`
   always work. `commands: true` adds `TX <hex>` (raw bytes to the radar),
   `MODE RAW` / `MODE NORMAL` (the client takes over the radar UART: the

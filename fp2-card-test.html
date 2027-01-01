@@ -123,6 +123,7 @@
           zones: [[userHex(bed), 3], [userHex(desk), 2], ["0".repeat(56), 2], ["0".repeat(56), 2]] },
         yamlLabels: ["Bed", "Desk", "Zone Slot 1", "Zone Slot 2"],
         yamlTypes: ["bed", "", "", ""], // zone types (0x0152), as in the YAML
+        yamlIds: ["bed_zone", "desk_zone"], // the zones' id: in the YAML
         types: ["bed", "", "", ""],
         live: null,
         overrides: { edge: false, exit: false, interference: false },
@@ -203,6 +204,7 @@
         overrides: { ...fw.overrides },
         zones: fw.yamlLabels.map((yl, i) => ({
           index: i, id: i + 1, label: fw.labels[i] || yl, yaml_label: yl, label_overridden: !!fw.labels[i], color: fw.colors[i], sensitivity: fw.live.zones[i].sensitivity,
+          ...(fw.yamlIds[i] ? { yaml_id: fw.yamlIds[i] } : {}),
           type: fw.types[i], yaml_type: fw.yamlTypes[i],
           grid: fw.live.zones[i].grid.slice(0, 56), ...(window.__noFull ? {} : { grid_full: fw.live.zones[i].grid }), overridden: fw.zoneOverride[i], name: zoneEntityNames[i].presence, entities: zoneEntityNames[i],
           ...(i >= 2 ? { slot: i - 1 } : {}),

@@ -980,7 +980,7 @@ void FP2Component::loop() {
 
   // During OTA, bypass normal protocol. If the dedicated transfer task is
   // running, keep the main loop completely out of the UART — otherwise drive
-  // the probe / recovery state machine from here.
+  // the recovery state machine from here.
   if (ota_transfer_task_running_) {
     return;
   }
@@ -1814,6 +1814,8 @@ void FP2Component::handle_parsed_frame_(uint8_t type, AttrId attr_id,
 
   last_radar_frame_millis_ = millis();
   watchdog_resets_ = 0;
+  if (presence_unknown_)
+    publish_nobody_(false);  // the radar is back, and reports whoever it finds
 
   if (debug_mode_) {
     ESP_LOGI(TAG, "[DBG] RX frame: op=%d SubID=0x%04X len=%d", type, (uint16_t)attr_id, payload.size());
@@ -3229,8 +3231,8 @@ void FP2Component::push_command_(FP2Command &&cmd) {
   static const size_t MAX_QUEUE = 160;
   if (ota_state_ != OtaState::IDLE) {
     // The radar is in (or entering) XMODEM; the queue is discarded when the
-    // OTA/probe ends, so say so now instead of dropping it silently later.
-    ESP_LOGW(TAG, "Radar OTA/probe in progress — command 0x%04X not sent", (uint16_t) cmd.attr_id);
+    // OTA ends, so say so now instead of dropping it silently later.
+    ESP_LOGW(TAG, "Radar OTA in progress — command 0x%04X not sent", (uint16_t) cmd.attr_id);
     calibration_dropped_(cmd.attr_id, "a radar update is running");
     return;
   }
@@ -3557,8 +3559,9 @@ void FP2Component::json_get_map_data(JsonObject root) {
     zone_obj["id"] = zone->id;
     zone_obj["label"] = zone->label;
     zone_obj["yaml_label"] = zone->yaml_label;
+    if (zone->slot == 0 && zone->yaml_id != nullptr) zone_obj["yaml_id"] = zone->yaml_id;  // for the card's YAML export
     zone_obj["label_overridden"] = zone->label_overridden;
-    zone_obj["color"] = zone->id < 32 ? zone_colors_.color[zone->id] : 0;
+    zone_obj["color"] = zone->color;
     zone_obj["sensitivity"] = zone->sensitivity;
     // Zone type key ("" = none); the card shows the type picker when present.
     zone_obj["type"] = zone_type_key(zone->type);
@@ -3580,9 +3583,15 @@ void FP2Component::json_get_map_data(JsonObject root) {
   // ESPHome (2026.3 and later) cuts a JSON action response at 5120 bytes,
   // and Home Assistant then fails on the cut-off JSON ("Invalid JSON
   // response"), so the card gets no map at all. The 80-character *_full
-  // grids repeat the 56-character ones the card reads, with the far rows
-  // added. Leave them out when the map would not fit, so the response stays
-  // valid JSON. The budget leaves room for set_map_config's wrapper.
+  // grids repeat the 56-character ones, with the far rows added, which the card
+  // needs for the full 20 x 16 grid of a wall mount. When the map would not fit,
+  // leave out what only old cards read first, then those grids, so the response
+  // stays valid JSON. The budget leaves room for set_map_config's wrapper.
+  if (measureJson(root) > MAP_JSON_BUDGET) {
+    for (JsonObject zone_obj : zones_array) {
+      if (!zone_obj["entities"]["presence"].isNull()) zone_obj.remove("name");  // the same text
+    }
+  }
   if (measureJson(root) > MAP_JSON_BUDGET) {
     for (const char *key : FULL_KEYS) root.remove(key);
     root.remove("learned_exit_grid_full");
@@ -3686,23 +3695,46 @@ void FP2Component::send_setting_(uint8_t bit) {
   }
 }
 
+template<typename T> static T load_pref(const std::string &key) {
+  T value{};
+  auto pref = global_preferences->make_preference<T>(fnv1_hash(key.c_str()));
+  return pref.load(&value) ? value : T{};
+}
+
+// Until v2.7.1 what the card saved for a zone went by the zone's number (a
+// slot's name and map by its slot). The first start with a newer version saves
+// it under pref_key(), by the numbers the zones have at that moment. The old
+// values stay in the flash, for a downgrade.
+void FP2Component::take_over_zone_settings_() {
+  auto done_pref = global_preferences->make_preference<bool>(fnv1_hash("fp2_zone_settings_by_id"));
+  bool done = false;
+  if (done_pref.load(&done)) return;
+  const auto types = load_pref<MapZoneTypesPref>("fp2_map_zone_types");
+  const auto colors = load_pref<MapZoneColorsPref>("fp2_map_zone_colors");
+  for (FP2Zone *z : zones_) {
+    const auto label = load_pref<MapZoneLabelPref>(z->slot ? "fp2_zone_slot_label_" + std::to_string(z->slot)
+                                                           : "fp2_zone_label_" + std::to_string(z->id));
+    MapZoneInfoPref info{};
+    memcpy(info.label, label.label, sizeof(info.label));
+    info.type = types.type[z->id];
+    info.color = colors.color[z->id];
+    if (info.label[0] != '\0' || info.type != 0 || info.color != 0) z->info_pref.save(&info);
+    if (z->slot != 0) continue;
+    const auto map = load_pref<MapZonePref>("fp2_map_zone_" + std::to_string(z->id));
+    if (map.yaml_hash != 0) z->map_pref.save(&map);
+  }
+  // In the flash before the mark is: a power cut in between only repeats this.
+  if (!global_preferences->sync()) return;
+  done = true;
+  done_pref.save(&done);
+  global_preferences->sync();
+}
+
 void FP2Component::load_map_overrides_() {
   objects_pref_ = global_preferences->make_preference<MapObjectsPref>(fnv1_hash("fp2_map_objects"));
   if (!objects_pref_.load(&objects_) || objects_.count > MAP_OBJECTS_MAX) objects_ = MapObjectsPref{};
   for (size_t i = 0; i < objects_.count; i++) objects_.items[i].label[MAP_OBJECT_LABEL_MAX] = '\0';
   if (objects_.count) ESP_LOGI(TAG, "%u objects on the map (saved from the card)", (unsigned) objects_.count);
-  zone_colors_pref_ = global_preferences->make_preference<MapZoneColorsPref>(fnv1_hash("fp2_map_zone_colors"));
-  if (!zone_colors_pref_.load(&zone_colors_)) zone_colors_ = MapZoneColorsPref{};
-  zone_types_pref_ = global_preferences->make_preference<MapZoneTypesPref>(fnv1_hash("fp2_map_zone_types"));
-  if (!zone_types_pref_.load(&zone_types_)) zone_types_ = MapZoneTypesPref{};
-  for (FP2Zone *z : zones_) {
-    if (z->id >= 32 || zone_types_.type[z->id] == 0) continue;
-    const uint8_t t = zone_types_.type[z->id] - 1;
-    if (t == 0 || zone_type_key(t)[0] != '\0') {
-      z->type = t;
-      ESP_LOGI(TAG, "Zone %u: type %s (saved from the card)", z->id, t ? zone_type_key(t) : "none");
-    }
-  }
   yaml_settings_ = current_settings_();
   settings_pref_ = global_preferences->make_preference<MapSettingsPref>(fnv1_hash("fp2_map_settings"));
   MapSettingsPref saved_settings{};
@@ -3758,21 +3790,32 @@ void FP2Component::load_map_overrides_() {
     }
   }
   for (FP2Zone *z : zones_) {
-    // A slot's saved name and map follow the slot (its entities), not its position.
-    std::string label_key = z->slot ? "fp2_zone_slot_label_" + std::to_string(z->slot)
-                                    : "fp2_zone_label_" + std::to_string(z->id);
-    z->label_pref = global_preferences->make_preference<MapZoneLabelPref>(fnv1_hash(label_key.c_str()));
-    MapZoneLabelPref saved_label{};
-    if (z->label_pref.load(&saved_label) && saved_label.label[0] != '\0') {
-      saved_label.label[ZONE_LABEL_MAX] = '\0';
-      z->label = saved_label.label;
+    z->info_pref = global_preferences->make_preference<MapZoneInfoPref>(fnv1_hash(z->pref_key("info").c_str()));
+    z->map_pref = global_preferences->make_preference<MapZonePref>(fnv1_hash(z->pref_key("map").c_str()));
+  }
+  take_over_zone_settings_();
+  for (FP2Zone *z : zones_) {
+    MapZoneInfoPref info{};
+    if (!z->info_pref.load(&info)) continue;
+    z->color = info.color;
+    info.label[ZONE_LABEL_MAX] = '\0';
+    // The YAML has caught up with what was saved: from here it decides.
+    const bool same_label = info.label[0] != '\0' && z->yaml_label == info.label;
+    const bool same_type = info.type == z->yaml_type + 1;
+    if (same_label) info.label[0] = '\0';
+    if (same_type) info.type = 0;
+    if (same_label || same_type) z->info_pref.save(&info);
+    if (info.label[0] != '\0') {
+      z->label = info.label;
       z->label_overridden = true;
       ESP_LOGI(TAG, "Zone %u is named '%s' (saved from the card)", z->id, z->label.c_str());
     }
+    if (info.type == 1 || (info.type > 1 && zone_type_key(info.type - 1)[0] != '\0')) {
+      z->type = info.type - 1;
+      ESP_LOGI(TAG, "Zone %u: type %s (saved from the card)", z->id, z->type ? zone_type_key(z->type) : "none");
+    }
   }
   for (FP2Zone *z : zones_) {
-    std::string key = z->slot ? "fp2_zone_slot_map_" + std::to_string(z->slot) : "fp2_map_zone_" + std::to_string(z->id);
-    z->map_pref = global_preferences->make_preference<MapZonePref>(fnv1_hash(key.c_str()));
     MapZonePref saved{};
     if (z->map_pref.load(&saved) && saved.yaml_hash != 0) {
       if (saved.yaml_hash == map_hash_(z->yaml_grid, z->yaml_sensitivity) && saved.sensitivity >= 1 &&
@@ -3806,6 +3849,14 @@ void FP2Component::persist_zone_(FP2Zone *zone) {
   zone->map_pref.save(&p);
 }
 
+void FP2Component::persist_zone_info_(FP2Zone *zone) {
+  MapZoneInfoPref p{};
+  if (zone->label_overridden) memcpy(p.label, zone->label.data(), zone->label.size());
+  p.type = zone->type == zone->yaml_type ? 0 : zone->type + 1;  // the YAML type again clears the saved one
+  p.color = zone->color;
+  zone->info_pref.save(&p);
+}
+
 void FP2Component::apply_mount_(uint8_t mounting_position, bool left_right_reverse, bool persist) {
   mounting_position_ = mounting_position;
   left_right_reverse_ = left_right_reverse;
@@ -3820,8 +3871,8 @@ void FP2Component::apply_mount_(uint8_t mounting_position, bool left_right_rever
     mount_overridden_ = !is_yaml;
     mount_pref_.save(&p);
   }
-  // As at init: the mirror (0x0122), then the mount (0x0170). The grids are
-  // in the radar's own columns, so they stay where they are in the room.
+  // As at init: the mirror (0x0122), then the mount (0x0170). The grids keep
+  // their cells, which are other places in the room with another mount.
   if (init_done_) {
     enqueue_command_(OpCode::WRITE, AttrId::LEFT_RIGHT_REVERSE, (uint8_t) (left_right_reverse_ ? 1 : 0));
     enqueue_command_(OpCode::WRITE, AttrId::WALL_CORNER_POS, mounting_position_);
@@ -3909,13 +3960,10 @@ void FP2Component::reset_map_to_yaml_() {
     z->map_pref.save(&cleared);
     z->label = z->yaml_label;
     z->label_overridden = false;
-    MapZoneLabelPref no_label{};
-    z->label_pref.save(&no_label);
     z->type = z->yaml_type;
+    persist_zone_info_(z);  // the color has no YAML version and stays
     send_zone_(z, false);
   }
-  zone_types_ = MapZoneTypesPref{};
-  zone_types_pref_.save(&zone_types_);
   if (init_done_ && std::any_of(zones_.begin(), zones_.end(), [](const FP2Zone *z) { return z->slot != 0; }))
     send_zone_activation_();  // the spare zones are empty again: deleted on the radar
   if (mount_overridden_ || mounting_position_ != yaml_mounting_position_ || left_right_reverse_ != yaml_left_right_reverse_)
@@ -4207,27 +4255,18 @@ void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
   for (auto &c : zone_changes) {
     if (c.set_label) {
       // An empty name, or the YAML one, clears the saved name.
-      MapZoneLabelPref p{};
-      if (!c.label.empty() && c.label != c.zone->yaml_label)
-        memcpy(p.label, c.label.data(), c.label.size());
-      c.zone->label_overridden = p.label[0] != '\0';
+      c.zone->label_overridden = !c.label.empty() && c.label != c.zone->yaml_label;
       c.zone->label = c.zone->label_overridden ? c.label : c.zone->yaml_label;
-      c.zone->label_pref.save(&p);
       ESP_LOGI(TAG, "Zone %u named '%s' from Home Assistant", c.zone->id, c.zone->label.c_str());
     }
-    if (c.set_color && c.zone->id < 32) {
-      zone_colors_.color[c.zone->id] = c.color;
-      zone_colors_pref_.save(&zone_colors_);
-    }
-    if (c.set_type && c.zone->id < 32) {
-      // The YAML type again clears the saved one.
+    if (c.set_color) c.zone->color = c.color;
+    if (c.set_type) {
       c.zone->type = c.type;
-      zone_types_.type[c.zone->id] = c.type == c.zone->yaml_type ? 0 : c.type + 1;
-      zone_types_pref_.save(&zone_types_);
       ESP_LOGI(TAG, "Zone %u type set from Home Assistant: %s", c.zone->id, c.type ? zone_type_key(c.type) : "none");
       // send_zone_ below sends it with the map; otherwise only the type.
       if (!c.set_grid && !c.set_sensitivity && init_done_ && zone_active_(c.zone)) send_zone_type_(c.zone);
     }
+    if (c.set_label || c.set_color || c.set_type) persist_zone_info_(c.zone);
     if (!c.set_grid && !c.set_sensitivity)
       continue;  // a rename only: the radar's map is unchanged
     if (c.set_grid) {
@@ -4256,12 +4295,6 @@ void FP2RadarOtaButton::press_action() {
 void FP2RadarFwStageButton::press_action() {
   if (this->parent_ != nullptr) {
     this->parent_->trigger_radar_fw_stage();
-  }
-}
-
-void FP2RadarOtaProbeButton::press_action() {
-  if (this->parent_ != nullptr) {
-    this->parent_->trigger_radar_ota_probe();
   }
 }
 
@@ -4337,7 +4370,7 @@ bool FP2Component::start_fw_stage_(const std::string &url, const std::string &md
     return false;
   }
   if (ota_transfer_task_running_ || ota_state_ != OtaState::IDLE) {
-    ESP_LOGW(TAG, "Stage firmware: radar OTA/probe in progress — staging would erase the image being sent; ignoring");
+    ESP_LOGW(TAG, "Stage firmware: radar OTA in progress — staging would erase the image being sent; ignoring");
     return false;
   }
 #ifdef USE_FP2_RADAR_UPDATE
@@ -4779,33 +4812,11 @@ bool FP2Component::ota_download_firmware_() {
 }
 #endif  // USE_RADAR_FW_HTTP
 
-void FP2Component::trigger_radar_ota_probe() {
-  if (radar_update_busy_()) {
-    ESP_LOGW(TAG, "Radar firmware staging/OTA already in progress, probe skipped");
-    return;
-  }
-
-  ESP_LOGW(TAG, "=== Radar OTA Probe: handshake test, no image data sent ===");
-  ESP_LOGW(TAG, "Sends 0x0127 like stock (up to 3 tries until ACKed), pulses NRESET for 10 ms, waits for 'C', "
-           "then sends CAN x3 and resets the radar");
-
-  ota_probe_only_ = true;
-  ota_firmware_size_ = 0;
-  ota_firmware_offset_ = 0;
-  ota_block_num_ = 1;
-  ota_retry_count_ = 0;
-  ota_can_count_ = 0;
-  if (!ota_spawn_transfer_task_())
-    ota_probe_only_ = false;
-}
-
 void FP2Component::trigger_radar_ota() {
   if (radar_update_busy_()) {
-    ESP_LOGW(TAG, "Radar OTA refused: firmware staging, probe or OTA already in progress");
+    ESP_LOGW(TAG, "Radar OTA refused: firmware staging or OTA already in progress");
     return;
   }
-
-  ota_probe_only_ = false;
 
   ESP_LOGW(TAG, "=== Radar OTA: validating staged firmware ===");
 
@@ -5283,7 +5294,7 @@ void FP2Component::check_radar_watchdog_() {
   if (reset_pin_ == nullptr) {
     // Can't reset it; just say so (once per silence window).
     ESP_LOGE(TAG, "No frame from radar for %us and no reset pin configured", (unsigned) (limit / 1000));
-    publish_radar_state_("Lost");
+    publish_lost_();
     watchdog_resets_ = 3;
     last_radar_frame_millis_ = now;
     return;
@@ -5291,13 +5302,66 @@ void FP2Component::check_radar_watchdog_() {
   watchdog_resets_++;
   if (watchdog_resets_ >= 3) {
     ESP_LOGE(TAG, "Radar silent after %u resets — reporting Lost, retrying every 10 min", watchdog_resets_);
-    publish_radar_state_("Lost");
+    publish_lost_();
   } else {
     ESP_LOGW(TAG, "No frame from radar for %" PRIu32 "s — resetting it (attempt %u)", SILENCE_MS / 1000, watchdog_resets_);
     publish_radar_state_("No response");
   }
   pulse_radar_reset_();
   reset_protocol_state_();
+}
+
+void FP2Component::publish_lost_() {
+  publish_radar_state_("Lost");
+  if (presence_when_lost_ != PresenceWhenLost::KEEP)
+    publish_nobody_(presence_when_lost_ == PresenceWhenLost::UNKNOWN);
+}
+
+// Everything that can say that somebody is there. A fall alarm isn't touched:
+// only the radar ends it.
+void FP2Component::publish_nobody_(bool unknown) {
+  auto binary = [unknown](binary_sensor::BinarySensor *s) {
+    if (s == nullptr)
+      return;
+    if (unknown) {
+      s->invalidate_state();
+      return;
+    }
+    s->publish_state(false);
+    // Before ESPHome 2026.11 a filter drops this "off" if "off" was also the
+    // last state before "unknown".
+    if (!s->has_state() && !s->state)
+      s->send_state_internal(false);
+  };
+  auto number = [unknown](sensor::Sensor *s) {
+    if (s != nullptr)
+      s->publish_state(unknown ? NAN : 0.0f);
+  };
+  auto text = [](text_sensor::TextSensor *s, const char *state) {
+    if (s != nullptr)
+      s->publish_state(state);
+  };
+  presence_unknown_ = unknown;
+  global_presence_active_ = false;
+  binary(global_presence_sensor_);
+  binary(global_motion_sensor_);
+  binary(sleep_presence_sensor_);
+  for (auto *z : zones_) {
+    binary(z->presence_sensor);
+    binary(z->motion_sensor);
+    binary(z->approach_sensor);
+    number(z->zone_people_count_sensor);
+    text(z->posture_sensor, "none");
+  }
+  number(people_count_sensor_);
+  number(peak_people_count_sensor_);
+  number(new_tracks_count_sensor_);
+  number(max_target_speed_sensor_);
+  number(max_target_snr_sensor_);
+  text(primary_posture_sensor_, "none");
+  text(proximity_event_sensor_, "none");
+  text(target_tracking_sensor_, EMPTY_TARGET_FRAME);
+  track_zone_.fill(0);
 }
 
 void FP2Component::trigger_reboot_sensor() {
@@ -5308,17 +5372,9 @@ void FP2Component::trigger_reboot_sensor() {
 }
 
 void FP2Component::ota_transfer_task_run_() {
-  ESP_LOGI(TAG, "[xfer] %s: sending the 0x0127 trigger", ota_probe_only_ ? "probe" : "radar OTA");
+  ESP_LOGI(TAG, "[xfer] radar OTA: sending the 0x0127 trigger");
   if (!ota_trigger_and_handshake_()) {
-    ESP_LOGE(TAG, ota_probe_only_ ? "=== PROBE RESULT: NO XMODEM HANDSHAKE ===" : "[xfer] handshake failed — aborting");
-    return;
-  }
-
-  if (ota_probe_only_) {
-    ESP_LOGW(TAG, "=== PROBE SUCCESS: XMODEM handshake confirmed; sending CAN x3, no image data ===");
-    uint8_t can_abort[3] = {0x18, 0x18, 0x18};
-    write_array(can_abort, 3);
-    flush();
+    ESP_LOGE(TAG, "[xfer] handshake failed — aborting");
     return;
   }
 
@@ -5568,13 +5624,9 @@ void FP2Component::ota_loop_() {
     }
 
     case OtaState::DONE: {
-      bool success = !ota_probe_only_ && ota_transfer_ok_;
-      if (!ota_probe_only_)
-        last_ota_result_ = success ? 1 : 2;
-      if (ota_probe_only_) {
-        ESP_LOGW(TAG, "=== PROBE DONE: resetting radar to recover from bootloader ===");
-        pulse_radar_reset_();
-      } else if (success) {
+      bool success = ota_transfer_ok_;
+      last_ota_result_ = success ? 1 : 2;
+      if (success) {
         // Don't yank reset right after the EOT ACK: the radar may still be
         // finishing its last flash write or the www.aqara.com marker. Let it
         // restart on its own; reset only if no heartbeat arrives in 60 s.
@@ -5590,7 +5642,6 @@ void FP2Component::ota_loop_() {
       reset_protocol_state_();
       ota_transfer_ok_ = false;
       ota_state_ = OtaState::IDLE;
-      ota_probe_only_ = false;
       break;
     }
 

@@ -33,10 +33,11 @@ then overruns, sets the whole grid and overwrites part of its own memory
   was excluded: press **Clear Room Boundaries**.
 - **Where to walk:** that half is the 8 leftmost columns of the card's map
   with `left_corner`, 7 with `wall` and 6 with `right_corner`. Walk into them
-  as well, along the far side wall and into its corner.
-- **A corner mount in a narrow room** may leave almost none of those columns
-  inside the room. Draw the room in the map editor instead (Excluded tab,
-  Room tool).
+  as well. In a left corner mount they are the 4 m next to the sensor's side
+  wall.
+- **A right corner mount in a room under 4 m wide** has none of those columns
+  inside the room (read in the radar's code, not tried). Draw the room in the
+  map editor instead (Excluded tab, Room tool).
 
 ### A zone stays occupied after everyone left
 Before v2.1.1 the component read the radar's zone codes wrongly: the "zone
@@ -83,6 +84,9 @@ own `reboot_timeout` still restarts a device that has lost the network.
 - **A ghost target.** Press **Delete False Targets**, or **Reset Absence** to
   force the radar's presence state to empty.
 - **Sensitivity too high.** Lower `presence_sensitivity` for the room or zone.
+- **The radar is gone.** Radar State says `Lost`. Presence then reads unknown,
+  unless you set `presence_when_lost: keep`
+  ([below](#radar-state-shows-no-response-or-lost)).
 
 ### People are missing from the card's map
 - **Report Targets is off.** Tap the card's live tracking button (crosshair), or set
@@ -142,7 +146,10 @@ means the radar tracks only one of them
 - **Excluded cells.** Nobody is tracked there, so nobody is counted there.
 
 ### Zones or people are in the wrong place
-- **Wrong `mounting_position`** (see above).
+- **Wrong `mounting_position`** (see above). People then cross the map at 45°
+  to the way they walk in the room. The card shows the mount in use: the
+  sensor is in a corner of the map, or in the middle of its top edge. The
+  default is `left_corner`.
 - **The map is mirrored left to right.** Set `left_right_reverse: true`.
 - **Zones from a config made before 2026-11-28.** Grids were then placed as
   for a right corner on every mount. On `left_corner` and `wall` mounts, check
@@ -150,8 +157,9 @@ means the radar tracks only one of them
 
 ### Map edits from the card disappeared
 Changing a grid (or a zone's sensitivity) in YAML discards the saved copy of
-that grid at the next boot, so the newer edit wins. **Reset to YAML** in the
-editor forgets every saved grid.
+that grid at the next boot, so the newer edit wins. A zone with a new `id`
+starts as in the YAML. **Reset to YAML** in the editor forgets every saved
+grid.
 
 ## Sleep Monitoring
 
@@ -189,6 +197,9 @@ retries every 10 minutes.
 - Without `radar_reset_pin: GPIO13` it can't reset the radar and only reports
   `Lost`. Add the pin.
 - The watchdog pauses while a debug-port client has raw mode on.
+- While it is `Lost`, presence, motion and the people counts read *unknown*.
+  [`presence_when_lost`](configuration.md#when-the-radar-is-lost) can make that
+  `off`, or keep the last state.
 - If it stays `Lost`, power-cycle the sensor. Only if that fails, see
   [radar-ota.md](radar-ota.md).
 

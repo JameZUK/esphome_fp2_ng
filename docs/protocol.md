@@ -498,6 +498,22 @@ grid row r covers y = r/2 − 5 m, a ceiling mount centred on the sensor, and
 to y < 2 m. The component doesn't allow for this yet, so zones,
 `falldown_blind_zone` and the card are 10 rows off in mode 8.
 
+**A corner mount turns positions by 45°** (CONFIRMED). With 2 or 3 in 0x0170,
+FW1 (`0x226ec`) changes the position of every point before it tracks anything.
+From x to the side and y straight out, in metres from the sensor:
+
+```
+left corner:    X =  4 + (x - y) * 0.7071    Y = (x + y) * 0.7071
+right corner:   X = -4 + (x + y) * 0.7071    Y = (y - x) * 0.7071
+```
+
+So the sensor is in the corner of the grid, at X = +400 cm (left) or −400 cm
+(right) and Y = 0, and X and Y run along the two walls beside it. 0x0117, the
+zones and all grids use these positions. 0x0122 (left/right mirror) changes
+the sign of x before the turn, which swaps the two walls. FW2 only has the
+smaller valid area and FW3 only stores the value. Checked by running build 99
+in an emulator with people at 166 known places: all within 5 cm.
+
 ## Grids
 
 Every grid SubID (0x0107, 0x0109, 0x0110, 0x0114 after its ID byte, 0x0125,
