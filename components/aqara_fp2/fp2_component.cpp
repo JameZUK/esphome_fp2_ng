@@ -3615,8 +3615,8 @@ void FP2Component::apply_mount_(uint8_t mounting_position, bool left_right_rever
     mount_overridden_ = !is_yaml;
     mount_pref_.save(&p);
   }
-  // As at init: the mirror (0x0122), then the mount (0x0170). The grids are
-  // in the radar's own columns, so they stay where they are in the room.
+  // As at init: the mirror (0x0122), then the mount (0x0170). The grids keep
+  // their cells, which are other places in the room with another mount.
   if (init_done_) {
     enqueue_command_(OpCode::WRITE, AttrId::LEFT_RIGHT_REVERSE, (uint8_t) (left_right_reverse_ ? 1 : 0));
     enqueue_command_(OpCode::WRITE, AttrId::WALL_CORNER_POS, mounting_position_);

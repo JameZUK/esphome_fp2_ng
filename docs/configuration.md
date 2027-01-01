@@ -409,6 +409,14 @@ out when the map would not fit, and the card then shows the 14 × 14 window
 on a wall mount too. If the map is still too big, the log says so: use fewer
 zones or `zone_slots`.
 
+**On a corner mount the radar turns its positions by 45°**
+([protocol.md](protocol.md#coordinates)). The two walls beside the sensor then
+run along the grid's edges: row 0 and column 0 with `left_corner`, row 0 and
+column 13 with `right_corner`. The sensor is in that corner of the grid. So a
+grid drawn for one mount doesn't fit another. A sensor on a wall needs
+`mounting_position: wall`: without it the radar takes it for a corner mount, and
+the whole room is turned by 45°.
+
 The offset applies to every 14 × 14 grid. The card draws the sensor and its field of
 view, so check YAML zones there. Zones written for builds before 2026-11-28
 may sit up to two columns off ([changelog.md](changelog.md)). A wall mount

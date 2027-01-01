@@ -1208,6 +1208,18 @@ class AqaraFP2Card extends HTMLElement {
     return typeof o === "number" ? o : 1;
   }
 
+  // Where the sensor is on the map (x in user cells, at the top of row 0) and
+  // how far it is turned from looking straight down the map, in degrees. On a
+  // corner mount the radar's Zone Detection firmware turns every position by
+  // 45 degrees: the walls then run along the edges of the grid, and the sensor
+  // is in its corner. The fall firmware doesn't turn them.
+  get _sensorPlace() {
+    const mount = /fall/i.test(this._mode()) ? "wall" : this._mount;
+    if (mount === "left_corner") return { x: 0, turn: -45 };
+    if (mount === "right_corner") return { x: this._gridCols, turn: 45 };
+    return { x: 8 - this._off, turn: 0 }; // radar x = 0
+  }
+
   _layerHex(map, key) {
     return this._fullGrid ? (map?.[`${key}_full`] ?? map?.[key]) : map?.[key];
   }
@@ -1517,7 +1529,7 @@ class AqaraFP2Card extends HTMLElement {
   }
 
   _viewBox() {
-    const cols = this._gridCols, rows = this._gridRows;
+    const cols = this._gridCols, rows = this._gridRows, { x: sx, turn } = this._sensorPlace;
     let minX = 0, maxX = cols - 1, minY = 0, maxY = rows - 1;
     if (this._zoomed() && !this._edit) {
       const edge = this._layerCells("edge");
@@ -1531,10 +1543,13 @@ class AqaraFP2Card extends HTMLElement {
             minY = Math.min(minY, y); maxY = Math.max(maxY, y);
           }
       if (!found) { minX = 0; maxX = cols - 1; minY = 0; maxY = rows - 1; }
+      // The sensor stays in view: row 0, and in a corner its column too.
+      if (turn) { minX = Math.min(minX, sx); maxX = Math.max(maxX, sx - 1); }
     }
-    const padL = 0.75, padT = 0.95, padR = 0.25, padB = 0.25;
+    // In a corner the sensor's badge needs as much room beside the map as above it.
+    const padL = turn < 0 ? 0.95 : 0.75, padT = 0.95, padR = turn > 0 ? 0.95 : 0.25, padB = 0.25;
     const top = Math.min(minY, 0);
-    return { x: minX - padL, y: top - padT, w: maxX - minX + 1 + padL + padR, h: maxY - top + 1 + padT + padB };
+    return { x: minX - padL, y: top - padT, w: maxX - minX + 1 + padL + padR, h: maxY - top + 1 + padT + padB, left: minX };
   }
 
   // The "New sensor? Set it up" offer, once hidden, stays hidden for that
@@ -1615,7 +1630,7 @@ class AqaraFP2Card extends HTMLElement {
     const editing = !!this._edit;
     const heat = this._view === "heat" && !editing;
     const sig = JSON.stringify([
-      this._mapConfig, this._layers, this._config.display_mode, this._zoom, this._config.show_grid, this._config.show_zone_labels,
+      this._mapConfig, this._layers, this._config.display_mode, this._zoom, this._config.show_grid, this._config.show_zone_labels, this._sensorPlace,
       editing && [this._edit.rev, this._edit.layer, this._edit.zone, this._edit.objSel],
       zones.map((z) => [z.occupied, z.people, z.label]),
       heat && [this._heat.key, this._heat.version, this._heat.filter, this._dark(), this._heat.loading, this._heat.zone],
@@ -1633,7 +1648,7 @@ class AqaraFP2Card extends HTMLElement {
     // drifts off the map.
     this._els.wrap.style.setProperty("--fp2-ar", `${vb.w} / ${vb.h}`);
     this._els.wrap.style.setProperty("--fp2-maxw", `${(70 * vb.w / vb.h).toFixed(2)}vh`);
-    const sx = 8 - this._off; // radar x = 0 sits on user column 8 - offset, row 0
+    const { x: sx, turn } = this._sensorPlace;
     const active = editing ? this._edit.layer : null;
     const dim = (layer) => (editing && active !== "sensor" && active !== layer ? " dimmed" : "");
     const parts = [];
@@ -1648,10 +1663,10 @@ class AqaraFP2Card extends HTMLElement {
       sv("rect", { class: "floor", x: 0, y: 0, width: cols, height: rows, rx: 0.15 }),
     );
 
-    // field of view and 1 m distance rings (the radar looks down the grid)
+    // field of view (120 degrees) and 1 m distance rings
     const a = (60 * Math.PI) / 180, r = 30;
     const fan = `M${sx} 0L${sx - r * Math.sin(a)} ${r * Math.cos(a)}A${r} ${r} 0 0 0 ${sx + r * Math.sin(a)} ${r * Math.cos(a)}Z`;
-    const view = sv("g", { "clip-path": "url(#grid-clip)" }, sv("path", { class: "fov", d: fan }));
+    const view = sv("g", { "clip-path": "url(#grid-clip)" }, sv("path", { class: "fov", d: fan, transform: `rotate(${turn} ${sx} 0)` }));
     for (let m = 1; m <= 10; m++) view.append(sv("circle", { class: "ring", cx: sx, cy: 0, r: m * 2 }));
     parts.push(view);
 
@@ -1662,7 +1677,7 @@ class AqaraFP2Card extends HTMLElement {
       parts.push(sv("path", { class: "gridline", d }));
     }
     // Distances along the left edge of what is shown (the room, when zoomed).
-    for (let m = 1; m <= rows / 2; m++) parts.push(sv("text", { class: "tick", x: vb.x + 0.63, y: m * 2 + 0.14, "text-anchor": "end", text: `${m}m` }));
+    for (let m = 1; m <= rows / 2; m++) parts.push(sv("text", { class: "tick", x: vb.left - 0.12, y: m * 2 + 0.14, "text-anchor": "end", text: `${m}m` }));
     // In heat view the heat cells go under the room overlays, which are
     // drawn as outlines so the colours stay readable.
     if (heat) parts.push(this._heatLayer());
@@ -1741,7 +1756,7 @@ class AqaraFP2Card extends HTMLElement {
 
     this._trailGroup = heat ? null : sv("g", { class: "trails" });
     if (this._trailGroup) parts.push(this._trailGroup);
-    parts.push(sv("g", { class: "sensor", transform: `translate(${sx} -0.42)` },
+    parts.push(sv("g", { class: "sensor", transform: `translate(${sx} 0) rotate(${turn}) translate(0 -0.42)` },
       sv("rect", { x: -0.7, y: -0.34, width: 1.4, height: 0.68, rx: 0.34 }),
       sv("text", { y: 0.14, "text-anchor": "middle", text: "FP2" })));
     const cr = this._calib?.result;
@@ -1820,7 +1835,7 @@ class AqaraFP2Card extends HTMLElement {
     const r = this._resolve();
     const show = this._layers.targets;
     const targets = show ? decodeTargets(this._unrecorded(r) ? this._liveFrame : this._state(r.roles.targets)?.state) : [];
-    const off = this._off;
+    const off = this._off, { x: sx } = this._sensorPlace;
     const now = Date.now();
     const zoneLabel = (id) => {
       const z = (this._mapConfig?.zones || []).find((zz) => zz.id === id);
@@ -1859,7 +1874,7 @@ class AqaraFP2Card extends HTMLElement {
       const iconName = p ? p.icon : "mdi:account";
       if (iconEl.getAttribute("icon") !== iconName) iconEl.setAttribute("icon", iconName);
 
-      const dist = Math.hypot(t.x, t.y) / 100;
+      const dist = Math.hypot(gx - sx, gy) / 2;
       const speed = Math.abs(t.speed) / 100;
       const zl = t.zone ? zoneLabel(t.zone) : null;
       const lines = [h("b", { text: `Person ${t.id}` }), h("span", { text: `${dist.toFixed(1)} m from the sensor${p ? `, ${p.label}` : ""}` })];
@@ -2299,7 +2314,7 @@ class AqaraFP2Card extends HTMLElement {
   // "2.1 m out, 0.6 m left" for the centre of a heat cell, left/right as drawn.
   _heatCellPlace(cell) {
     const out = (Math.floor(cell / HEAT_COLS) * 25 + 12.5) / 100;
-    const side = (400 - ((cell % HEAT_COLS) * 25 + 12.5)) / 100;
+    const side = (this._sensorPlace.x + this._off) / 2 - ((cell % HEAT_COLS) * 25 + 12.5) / 100;
     const lat = Math.abs(side) < 0.05 ? "straight ahead" : `${Math.abs(side).toFixed(1)} m ${side > 0 ? "left" : "right"}`;
     return `${out.toFixed(1)} m out, ${lat}`;
   }
@@ -2624,7 +2639,8 @@ class AqaraFP2Card extends HTMLElement {
 
   // The editor's grids hold user columns for the mount in use. Another mount
   // shows another 14 of the radar's 16 columns: read every grid back in
-  // radar columns and out again for the new one, so nothing moves in the room.
+  // radar columns and out again for the new one, so each cell stays the same
+  // cell for the radar. In the room it is then another place (_sensorPlace).
   _setMount(mount) {
     const e = this._edit, m = this._mapConfig;
     if (!e || !MOUNT_OFFSETS.hasOwnProperty(mount) || mount === e.mount) return;
@@ -3122,7 +3138,7 @@ class AqaraFP2Card extends HTMLElement {
       interference: "Spots with moving objects (fans, curtains, plants) that cause false targets. Start on a painted cell to erase.",
       exit: "Doorways. People leaving through these cells are cleared faster. Start on a painted cell to erase.",
       objects: "Furniture, doors and windows, so the map is easier to read. Drag an object to move it and its corner to resize it. They are saved on the sensor.",
-      sensor: "How the sensor is mounted. Zones and areas stay where they are in the room; the map shows the part the radar covers for this mount.",
+      sensor: "How the sensor is mounted. In a corner, the two walls beside it are the edges of the map. Zones and areas keep their cells when you change the mount, but those are then other places in the room: draw them again.",
     };
     children.push(h("div", { class: "hint", text: hints[e.layer] }));
 

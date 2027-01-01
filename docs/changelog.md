@@ -30,6 +30,23 @@ Compared with upstream it:
 
 ## Unreleased
 
+**Fixed**
+
+- Card: a corner mount is drawn in the corner. The sensor was at the top edge,
+  looking straight down the map; it is now in the upper left or right corner,
+  facing into the room, with the distance rings around it. A person's distance
+  from the sensor was up to 4 m wrong, and so were the places the heat map
+  names. People and zones were in the right cells all along: for a corner
+  mount the radar turns its positions by 45°, so the walls run along the map's
+  edges ([#81](https://github.com/JameZUK/esphome_fp2_ng/issues/81)).
+  If your sensor is on a wall and the card now shows it in a corner, set
+  `mounting_position: wall`. The default is `left_corner`, and the radar takes
+  the room as turned by 45° until you do.
+- The card and the docs no longer say that zones stay where they are in the
+  room when the mount changes. They keep their cells, which are then other
+  places in the room: draw them again
+  ([dashboard.md](dashboard.md#sensor-tab)).
+
 ## 2026-12-29: v2.7.1
 
 Release v2.7.1.

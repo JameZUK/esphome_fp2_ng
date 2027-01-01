@@ -123,8 +123,9 @@ zones can have any names. The map actions are named after the node name,
     [radar firmware update entity](radar-ota.md#update-entity) has a newer
     build; during an update it shows the progress. Tapping it opens Home
     Assistant's update dialog.
-- **Map:** 14 × 14 cells of 0.5 m (7 m × 7 m), with the sensor at the top,
-  its field of view and 1 m distance rings. On a wall mount the card shows
+- **Map:** 14 × 14 cells of 0.5 m (7 m × 7 m), with the sensor at the top, or
+  in the upper left or right corner for a corner mount, its field of view and
+  1 m distance rings. On a wall mount the card shows
   the radar's whole field instead, 16 × 20 cells (8 m wide, 10 m deep), when
   the sensor reports the full grids (`*_full` in `get_map_config`); the heat
   map still covers the first 7 m. Tap a legend item to hide or show a layer.
@@ -396,7 +397,7 @@ plant or other, up to 16.
 
 ### Sensor tab
 
-![The Sensor tab: Left corner picked, with the cells it doesn't cover listed, the detection and Sleep Monitoring settings, Record in Home Assistant, and Export and Import](../images/card-editor-sensor.png)
+![The Sensor tab: Left corner picked, so the sensor is in the map's upper left corner, with the cells it doesn't cover listed, the detection and Sleep Monitoring settings, Record in Home Assistant, and Export and Import](../images/card-editor-sensor.png)
 
 **Sensor** sets how the sensor is mounted (**Wall**, **Left corner**, **Right
 corner**) and **Mirror left and right**, for when people move the wrong way
@@ -419,9 +420,12 @@ across the map. Below them:
   `sleep_zone_size`, `sleep_mount_position`, `sleep_bed_height`,
   `overhead_height`) until that changes. The hint under the settings shows the
   YAML values.
-- **Zones and areas stay where they are in the room.** The map shows the part
-  the radar covers for the new mount; cells outside it are listed, because the
-  radar ignores them.
+- **Set the mount before you draw.** On a corner mount, the two walls beside
+  the sensor are the map's edges; on a wall mount, its wall is the top edge.
+  When the mount changes, zones, areas and objects keep their cells, but those
+  are then other places in the room: draw them again. Cells outside the part
+  the radar covers for the new mount are listed, because the radar ignores
+  them.
 - **Older firmware:** the mount, detection and sleep settings need firmware
   that can take them from Home Assistant (`mount_settable`,
   `settings_settable` in the map), and aren't shown without it. **Live
@@ -437,8 +441,8 @@ On the **Sensor** tab, under **Copy the map**:
   settings. Unsaved edits aren't in it.
 - **Import** loads such a file into the editor, as one change you can undo.
   Nothing changes on the sensor until you **Save**.
-  - Grids are kept in the radar's own columns, so they land in the same
-    place in the room whatever the new sensor's mount.
+  - Grids keep their cells. Those are the same places in the room only if the
+    new sensor is mounted in the same way.
   - A zone goes to the zone with the same number. Zones the sensor has no
     room for are skipped, and the message says how many.
   - The mount and settings are applied only if the sensor's firmware takes
@@ -595,9 +599,9 @@ and a value set back to the YAML one is no longer saved.
 `left_right_reverse` (`true` or `false`) change the mount and mirror. They
 are sent to the radar at once and saved on the sensor until the YAML ones
 change; setting them back to the YAML values drops the saved ones. The grids
-are kept in the radar's own columns, so zones stay where they are in the room;
-only the part of the radar grid the 14 columns show moves
-(`grid_col_offset`).
+keep their cells in the radar's grid, but with another mount those are other
+places in the room ([protocol.md](protocol.md#coordinates)). The 14 columns then
+show another part of that grid (`grid_col_offset`).
 
 ```json
 {
