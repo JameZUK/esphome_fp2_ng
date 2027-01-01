@@ -43,6 +43,8 @@ class RadarText {
   void clear() { len_ = 0; }
   const std::string &line() const { return line_; }
   Kind kind() const { return kind_; }
+  /// The last line of a radar frame.
+  bool ends_frame() const { return kind_ == Kind::DETAIL && starts_with_("usetime="); }
 
  protected:
   struct Message {
@@ -128,6 +130,47 @@ class RadarText {
   size_t len_{0};
   std::string line_;
   Kind kind_{Kind::EVENT};
+};
+
+/// Gathers the lines for radar_debug_sensor, whole radar frames at a time. A
+/// new state takes the place of one that the API hasn't sent yet, so they must
+/// be further apart than its batch delay: a frame that comes too soon waits,
+/// and goes out together with the next one.
+class RadarTextBatch {
+ public:
+  void add(const RadarText &text) {
+    if (text.kind() == RadarText::Kind::FRAME)
+      whole_ = text_.size();
+    if (text_.size() + text.line().size() < MAX_SIZE) {
+      text_ += text.line();
+      text_ += '\n';
+    }
+    if (text.ends_frame())
+      whole_ = text_.size();
+  }
+
+  /// True: out holds what to send now.
+  bool take(uint32_t now, uint32_t gap, std::string *out) {
+    if (whole_ == 0 || now - sent_ < gap)
+      return false;
+    sent_ = now;
+    out->assign(text_, 0, whole_);
+    text_.erase(0, whole_);
+    whole_ = 0;
+    return true;
+  }
+
+  void clear() {
+    text_.clear();
+    whole_ = 0;
+  }
+
+ protected:
+  // A frame is about 250 bytes, and about 100 more for each person.
+  static constexpr size_t MAX_SIZE = 4096;
+  std::string text_;
+  size_t whole_{0};  // this much of it is whole frames
+  uint32_t sent_{0};
 };
 
 }  // namespace aqara_fp2

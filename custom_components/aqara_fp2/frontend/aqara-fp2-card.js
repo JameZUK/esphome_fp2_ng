@@ -20,6 +20,10 @@
  *   service_prefix: fp2_bedroom    # only if the card can't find the device's actions
  *   entities: { targets: sensor.x_targets, ... }   # only to override discovery
  *
+ * The file also holds the radar viewer, custom:aqara-fp2-radar-card (device,
+ * title, view: map | log, display_mode): what the radar's tracker is doing,
+ * from the radar's own debug text.
+ *
  * The DOM is built with createElement/textContent only (no HTML strings).
  */
 
@@ -162,6 +166,7 @@ const ROLES = {
   light: ["sensor", ["ambient_light"]],
   heart_rate: ["sensor", ["heart_rate"]],
   respiration: ["sensor", ["respiration_rate"]],
+  radar_debug: ["switch", ["radar_debug_text"]],
   sleep_state: ["sensor", ["sleep_state"]],
   sleep_presence: ["binary_sensor", ["sleep_presence"]],
   fall: ["binary_sensor", ["fall_detected"]],
@@ -804,7 +809,7 @@ class AqaraFP2Card extends HTMLElement {
     this._hass
       .callWS({ type: "aqara_fp2/map_actions", device_id: r.deviceId })
       .then(
-        (res) => ({ answered: true, prefix: res?.prefix || null, live: !!res?.live_targets }),
+        (res) => ({ answered: true, prefix: res?.prefix || null, live: !!res?.live_targets, radarText: res?.radar_text }),
         () => ({ answered: false, prefix: null, live: false })
       )
       .then((answer) => {
@@ -958,11 +963,9 @@ class AqaraFP2Card extends HTMLElement {
     conn
       .subscribeMessage(
         (ev) => {
-          if (this._liveSub !== sub) return;
-          this._liveFrame = ev?.targets || "";
-          this._renderTargets();
+          if (this._liveSub === sub) this._onLive(ev);
         },
-        { type: "aqara_fp2/subscribe_targets", device_id: device },
+        { type: this._liveCommand, device_id: device },
         { resubscribe: false }
       )
       .then((unsub) => {
@@ -970,6 +973,16 @@ class AqaraFP2Card extends HTMLElement {
         if (this._liveSub !== sub) this._endSubscription(sub);
         else if (this._built) this._renderPanels();
       }, failed);
+  }
+
+  // What the card subscribes to, and what it does with each message.
+  get _liveCommand() {
+    return "aqara_fp2/subscribe_targets";
+  }
+
+  _onLive(ev) {
+    this._liveFrame = ev?.targets || "";
+    this._renderTargets();
   }
 
   _unsubscribeLive() {
@@ -4464,6 +4477,791 @@ const STYLES = `
   .heat-top li b { color: var(--primary-text-color); font-weight: 600; }
 `;
 
+// ---------- radar viewer ----------
+
+// What the radar's tracker does, from its own debug text: the component's
+// radar_debug_switch turns the text on, and the integration hands it to the
+// cards that are watching. A radar frame, every 150 ms, looks like this:
+//
+//   FrameCount=2780
+//   dynamic point num=4 static point num=24            moving and still points
+//   TID:  3 UID:2 x:-0.68 y:2.26 snr=  1612,zone= 1    a track's position
+//   TID:  3 UID:2 Dynamic:  4 Static:  3 State:255     the points it got
+//   Deleted a target at an entrance                    the component's English
+//   usetime=115.854858                                 always the last line
+//
+// A new track prints where it starts ("Dynamic:9 Static:9 snr:… x:… y:…", then
+// "TID: 24 UID:3"), and its next position once it is confirmed, two seconds
+// later. x and y are metres in the coordinates of the Targets positions.
+const RADAR_FRAME_MS = 150;
+const RADAR_LINES = 20000; // kept for the log view: about six minutes
+const RADAR_ROWS = 400; // of those, shown at once
+const RADAR_HISTORY_MS = 60000; // the chart
+const RADAR_ENDED_MS = 8000; // how long the map shows where a track ended
+const RADAR_KINDS = [
+  ["event", "What happened", "Tracks that start or end, and why"],
+  ["track", "Tracks", "Position, signal strength and points of each track"],
+  ["points", "Points", "The number of moving and still points in each radar frame"],
+  ["detail", "Details", "Everything else the radar prints, such as times and angles"],
+];
+// What to make of a deletion, for the tooltip in the list.
+const RADAR_REASONS = [
+  [/moved too few times/, "The radar saw something here for two seconds, but it didn't move enough to count as a person. Somebody who sits down before the radar has taken them up has to get up and move about half a metre."],
+  [/at an entrance/, "The track ended next to an entrance, so the radar takes it that the person left."],
+  [/interference source/, "The track was inside an area marked as interference."],
+  [/still for a long time/, "The track hadn't moved for about an hour, so the radar takes it for an object."],
+  [/hidden by another/, "Another track was between this one and the sensor."],
+];
+
+class RadarModel {
+  constructor() {
+    this.lines = [];
+    this.id = 0; // of the next line: lines go at the other end
+    this.events = []; // newest first, the same thing again counted
+    this.history = [];
+    this.missing = 0;
+    this.at = 0; // when the last text came
+    this.resume();
+  }
+
+  // The text starts (again): what came before doesn't connect to it.
+  resume() {
+    this.frame = null;
+    this.tracks = new Map();
+    this.ended = [];
+    this._cur = this._last = null;
+    this._start = null;
+  }
+
+  add(text, now) {
+    this.at = now;
+    for (const line of text.split("\n")) if (line.trim()) this._line(line.trim(), now);
+  }
+
+  note(text, now) {
+    this._log("note", text, now);
+  }
+
+  // Radar frames per second, over the last five seconds.
+  rate(now) {
+    const n = this.history.filter((p) => now - p.at < 5000).length;
+    return n / 5;
+  }
+
+  _log(kind, text, at) {
+    this.lines.push({ id: this.id++, at, frame: this.frame, kind, text });
+    if (this.lines.length > RADAR_LINES * 1.1) this.lines.splice(0, this.lines.length - RADAR_LINES);
+  }
+
+  _event(text, at) {
+    const same = this.events.find((e) => e.text === text && at - e.last < 60000);
+    if (same) {
+      same.n++;
+      same.last = at;
+      this.events.splice(this.events.indexOf(same), 1);
+      this.events.unshift(same);
+    } else this.events.unshift({ text, n: 1, last: at });
+    this.events.length = Math.min(this.events.length, 30);
+  }
+
+  _track(tid) {
+    let t = this.tracks.get(tid);
+    if (!t) {
+      t = { tid, x: null, y: null, snr: null, zone: 0, moving: 0, still: 0, confirmed: false, born: this._cur.at, echo: this.frame, trail: [] };
+      this.tracks.set(tid, t);
+    }
+    t.seen = this.frame;
+    return t;
+  }
+
+  _line(s, at) {
+    let m;
+    if ((m = /^FrameCount=(\d+)/.exec(s))) {
+      this._endFrame();
+      const n = Number(m[1]), before = this.frame;
+      this.frame = n;
+      if (before !== null && n <= before) {
+        this.tracks.clear();
+        this._log("note", "The radar restarted", at);
+        this._event("The radar restarted", at);
+      } else if (before !== null && n > before + 1) {
+        const k = n - before - 1;
+        this.missing += k;
+        this._log("note", `${k} radar ${k === 1 ? "frame" : "frames"} didn't arrive`, at);
+      }
+      this._cur = { at, moving: 0, still: 0, why: [] };
+      this._log("detail", s, at);
+      return;
+    }
+    if (!this._cur) return; // joined in the middle of a frame
+    if ((m = /^dynamic point num=\s*(\d+)\s+static point num=\s*(\d+)/.exec(s))) {
+      this._cur.moving = Number(m[1]);
+      this._cur.still = Number(m[2]);
+      this.history.push({ at, moving: this._cur.moving, still: this._cur.still });
+      while (at - this.history[0].at > RADAR_HISTORY_MS) this.history.shift();
+      this._log("points", s, at);
+    } else if ((m = /^Dynamic:\s*(\d+)\s+Static:\s*(\d+)\s+snr:\s*([\d.]+).*?\bx:\s*(-?[\d.]+)\s+y:\s*(-?[\d.]+)/.exec(s))) {
+      this._start = { moving: Number(m[1]), still: Number(m[2]), snr: Number(m[3]), x: Number(m[4]), y: Number(m[5]) };
+      this._log("event", s, at);
+    } else if ((m = /^TID:\s*(\d+)\s+UID:\s*(\d+)(.*)$/.exec(s))) {
+      const t = this._track(Number(m[1]));
+      const pos = /x:\s*(-?[\d.]+)\s+y:\s*(-?[\d.]+)\s+snr=\s*([\d.]+),\s*zone=\s*(-?\d+)/.exec(m[3]);
+      const pts = /Dynamic:\s*(\d+)\s+Static:\s*(\d+)/.exec(m[3]);
+      if (pos) {
+        t.confirmed = true;
+        [t.x, t.y, t.snr, t.zone] = pos.slice(1).map(Number);
+        t.trail.push({ x: t.x, y: t.y, at });
+        while (t.trail.length > 100) t.trail.shift();
+      } else if (pts) {
+        [t.moving, t.still] = pts.slice(1).map(Number);
+        if (t.moving + t.still > 0) t.echo = this.frame;
+      } else if (this._start) {
+        Object.assign(t, this._start);
+        this._event("A new track started", at);
+      }
+      this._start = null;
+      this._log(pos || pts ? "track" : "event", s, at);
+    } else if (/^(Deleted|A track joined|A target is hidden|No free track|Somebody is|Factory test)/.test(s)) {
+      if (/^Deleted/.test(s)) this._cur.why.push(s);
+      this._event(s, at);
+      this._log("event", s, at);
+    } else this._log("detail", s, at);
+    if (/^usetime=/.test(s)) this._endFrame();
+  }
+
+  // Tracks the radar printed until the frame before this one have ended. The
+  // reason is in their last frame.
+  _endFrame() {
+    const cur = this._cur;
+    if (!cur || cur.done) return;
+    cur.done = true;
+    for (const [tid, t] of this.tracks) {
+      if (t.seen === this.frame) continue;
+      this.tracks.delete(tid);
+      const why = [...new Set(this._last?.why.length ? this._last.why : cur.why)].join("; ");
+      if (t.x !== null) this.ended.push({ tid, x: t.x, y: t.y, at: cur.at, confirmed: t.confirmed, why });
+    }
+    this.ended = this.ended.filter((e) => cur.at - e.at < RADAR_ENDED_MS);
+    this._last = cur;
+  }
+
+  // A copy that stays as it is, for a paused card.
+  hold() {
+    return Object.assign(new RadarModel(), this, {
+      lines: this.lines.slice(), events: this.events.map((e) => ({ ...e })), history: this.history.slice(), ended: this.ended.slice(),
+      tracks: new Map([...this.tracks].map(([k, t]) => [k, { ...t, trail: t.trail.slice() }])),
+    });
+  }
+
+  // For how long a track has had no points, in seconds.
+  quiet(t) {
+    return ((this.frame - t.echo) * RADAR_FRAME_MS) / 1000;
+  }
+}
+
+const pad = (n, w = 2) => String(n).padStart(w, "0");
+const clock = (at, ms) => {
+  const d = new Date(at);
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}${ms ? `.${pad(d.getMilliseconds(), 3)}` : ""}`;
+};
+// "1.0 m left, 1.5 m ahead" as you look at the map (x runs to the map's left).
+const sidePlace = (x, y) => `${Math.abs(x) < 0.05 ? "" : `${Math.abs(x).toFixed(1)} m ${x > 0 ? "left" : "right"}, `}${y.toFixed(1)} m ahead`;
+
+// An entity that exists but says nothing about the room right now.
+const unsure = (ent) => !!ent && ["unknown", "unavailable"].includes(ent.state);
+
+// The radar viewer: the same map as the main card with what the radar's
+// tracker makes of it, and the text itself. Only while the card is on screen.
+class AqaraFP2RadarCard extends AqaraFP2Card {
+  static getConfigElement() {
+    return document.createElement("aqara-fp2-radar-card-editor");
+  }
+
+  constructor() {
+    super();
+    this._model = new RadarModel();
+    this._tab = null;
+    this._kinds = new Set(["event", "track"]);
+    this._find = "";
+    this._held = null; // while paused: the model as it was
+    this._blocked = false; // the Radar Debug Data entity is enabled
+    this._liveAt = 0; // when the subscription or the last text came
+    this._trackEls = new Map();
+  }
+
+  setConfig(config) {
+    super.setConfig(config);
+    this._tab ??= config.view === "log" ? "log" : "map";
+  }
+
+  getCardSize() {
+    return 12;
+  }
+
+  // Text that stops coming changes nothing in Home Assistant, so look by the clock too.
+  connectedCallback() {
+    super.connectedCallback();
+    this._tick ??= setInterval(() => {
+      if (!this._built) return;
+      this._renderPanels();
+      if (!this._held) this._renderTargets();
+    }, 1000);
+  }
+
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    clearInterval(this._tick);
+    this._tick = null;
+  }
+
+  // What the card shows: the newest, or what was there when it was paused.
+  get _shown() {
+    return this._held || this._model;
+  }
+
+  // ---------- the text ----------
+
+  get _liveCommand() {
+    return "aqara_fp2/subscribe_radar_text";
+  }
+
+  _syncLive() {
+    if (!this._hass) return;
+    const r = this._resolve();
+    const wants = this.isConnected && !document.hidden && !this._pageGone;
+    const lookup = r.deviceId ? this._actionLookups.get(r.deviceId) : null;
+    const device = lookup?.radarText && this._hass.connection ? r.deviceId : null;
+    if (this._liveSub && (!wants || (!lookup?.pending && this._liveSub.device !== device))) this._unsubscribeLive();
+    if (!wants || !device || this._liveSub || Date.now() < (this._liveRetryAt || 0)) return;
+    this._model.resume();
+    this._liveAt = Date.now();
+    this._subscribeLive(device);
+  }
+
+  _onLive(ev) {
+    this._blocked = ev?.text === null;
+    if (!ev?.text) return;
+    const now = Date.now();
+    this._liveAt = now;
+    this._model.add(ev.text, now);
+    if (!this._held) this._renderRadar();
+  }
+
+  // What keeps the text from coming, or how it is going: [kind, text, button].
+  _status() {
+    const r = this._resolve();
+    const lookup = r.deviceId ? this._actionLookups.get(r.deviceId) : null;
+    if (!r.deviceId) return ["warn", "Pick the FP2's device in this card's settings."];
+    if (!lookup || lookup.pending) return ["wait", "Connecting"];
+    if (!lookup.answered || lookup.radarText === undefined)
+      return ["warn", "The radar viewer needs the Aqara FP2 integration, in the same version as this card. Update it, then restart Home Assistant."];
+    if (!lookup.radarText)
+      return ["warn", "This sensor can't send the radar's debug text yet. Add radar_debug_switch and radar_debug_sensor to its ESPHome configuration, and install it.", "docs"];
+    const sw = this._state(r.roles.radar_debug)?.state;
+    if (sw === "unavailable") return ["warn", "The sensor is offline."];
+    if (this._blocked) return ["warn", "Disable the entity Radar Debug Data on the sensor's device page. While it is enabled, Home Assistant keeps the text to itself."];
+    const since = Date.now() - this._liveAt;
+    if (sw === "off" && since > 4000) return ["warn", "The switch Radar Debug Text was turned off.", "start"];
+    if (since > 4000) {
+      const mode = this._mode();
+      return ["warn", mode && mode !== "Zone Detection" ? `No text from the radar. The viewer is made for Zone Detection; this sensor runs ${mode}.` : "No text from the radar."];
+    }
+    return this._model.frame === null ? ["wait", "Waiting for the radar"] : ["live", "Live"];
+  }
+
+  // ---------- rendering ----------
+
+  _startCalibration() {}
+  _renderCalib() {}
+
+  _update(force) {
+    super._update(force);
+    // Ask again now and then: the sensor may have got its new firmware.
+    const r = this._resolve(), lookup = r.deviceId ? this._actionLookups.get(r.deviceId) : null;
+    if (lookup && !lookup.pending && !lookup.radarText && this._forgetLookup(r.deviceId, 60000)) this._lookupActions(this._resolve());
+  }
+
+  _build() {
+    this._built = true;
+    const root = this.shadowRoot, els = {};
+    root.replaceChildren();
+    els.title = h("div", { class: "title" });
+    els.state = h("div", { class: "rv-state", role: "status" });
+    els.zoom = h("button", { class: "icon-btn zoom", hidden: true, title: "Zoom to the room", onclick: () => this._setZoom(!this._zoomed()) }, icon("mdi:fit-to-page-outline"));
+    els.pause = h("button", { class: "icon-btn", onclick: () => this._setPaused(!this._held) });
+    const tab = (key, name, text) =>
+      h("button", { class: "seg", role: "tab", dataset: { tab: key }, onclick: () => this._setTab(key) }, icon(name), text);
+    els.tabs = h("div", { class: "segs rv-tabs", role: "tablist", "aria-label": "View" }, tab("map", "mdi:radar", "Map"), tab("log", "mdi:text-long", "Log"));
+    els.chips = h("div", { class: "chips" });
+    els.banner = h("div", { class: "banner", hidden: true });
+
+    els.svg = sv("svg", { class: "map", role: "img", "aria-label": "Radar map" });
+    els.labels = h("div", { class: "labels" });
+    els.overlay = h("div", { class: "overlay" }, els.labels);
+    els.wrap = h("div", { class: "map-wrap" }, els.svg, els.overlay);
+    els.legend = h("div", { class: "legend" });
+    els.chart = h("div", { class: "rv-chart" });
+    els.tracks = h("div", { class: "rv-tracks" });
+    els.events = h("div", { class: "rv-events" });
+    els.mapView = h("div", { class: "rv-map", role: "tabpanel" },
+      h("div", {}, els.wrap, els.legend),
+      h("div", { class: "rv-side" },
+        h("section", {}, h("h3", { text: "Tracks" }), els.tracks),
+        h("section", {}, h("h3", { text: "Points the radar sees" }), els.chart),
+        h("section", {}, h("h3", { text: "What happened" }), els.events)));
+
+    els.kinds = h("div", { class: "segs rv-kinds", role: "group", "aria-label": "Lines to show" },
+      ...RADAR_KINDS.map(([k, name, tip]) => h("button", { class: "seg", dataset: { kind: k }, title: tip, onclick: () => this._toggleKind(k) }, name)));
+    els.find = h("input", { type: "search", class: "rv-find", placeholder: "Find", "aria-label": "Show only lines with this text", value: this._find,
+      oninput: (ev) => { this._find = ev.target.value.trim().toLowerCase(); this._renderLog(true); } });
+    const tool = (name, tip, run) => h("button", { class: "icon-btn", title: tip, onclick: run }, icon(name));
+    els.log = h("div", { class: "rv-log", role: "log", "aria-live": "off", tabindex: 0, onscroll: () => this._onLogScroll() });
+    els.jump = h("button", { class: "btn rv-jump", hidden: true, onclick: () => this._logToEnd() }, icon("mdi:arrow-down"), "Newest");
+    els.logView = h("div", { class: "rv-logview", role: "tabpanel" },
+      h("div", { class: "rv-tools" }, els.kinds, els.find,
+        h("div", { class: "actions" },
+          tool("mdi:content-copy", "Copy the lines shown here", () => this._copyLog()),
+          tool("mdi:download", "Save every line, whatever is shown here", () => this._saveLog()),
+          tool("mdi:delete-sweep-outline", "Clear", () => this._clearLog()))),
+      h("div", { class: "rv-logbox" }, els.log, els.jump));
+
+    root.append(h("style", { text: STYLES + RADAR_STYLES }),
+      h("ha-card", {},
+        h("div", { class: "header" }, h("div", { class: "titles" }, els.title, els.state), h("div", { class: "actions" }, els.zoom, els.pause)),
+        h("div", { class: "rv-top" }, els.tabs, els.chips), els.banner, els.mapView, els.logView));
+    this._els = els;
+    this._bindTips(root);
+    els.chips.addEventListener("click", (ev) => this._moreInfo(ev.target.closest("[data-entity]")?.dataset.entity));
+    els.legend.addEventListener("click", (ev) => {
+      const b = ev.target.closest("[data-layer]");
+      if (!b) return;
+      this._layers[b.dataset.layer] = !this._layers[b.dataset.layer];
+      this._renderStatic(true);
+      this._renderTargets();
+    });
+    els.banner.addEventListener("click", (ev) => {
+      if (ev.target.closest("button")) this._hass.callService("switch", "turn_on", { entity_id: this._resolve().roles.radar_debug });
+    });
+    this._bindChart();
+    this._staticSig = this._panelSig = this._chipSig = null;
+    this._trackEls.clear();
+    this._chartParts = null;
+    this._applyTab();
+  }
+
+  _setTab(tab) {
+    this._tab = tab;
+    this._applyTab();
+    this._renderRadar();
+  }
+
+  _applyTab() {
+    const els = this._els, map = this._tab !== "log";
+    els.mapView.hidden = !map;
+    els.logView.hidden = map;
+    for (const b of els.tabs.children) {
+      b.classList.toggle("active", b.dataset.tab === (map ? "map" : "log"));
+      b.setAttribute("aria-selected", String(b.dataset.tab === (map ? "map" : "log")));
+    }
+    for (const b of els.kinds.children) {
+      b.classList.toggle("active", this._kinds.has(b.dataset.kind));
+      b.setAttribute("aria-pressed", String(this._kinds.has(b.dataset.kind)));
+    }
+    this._logShown = null;
+    this._follow = true;
+  }
+
+  _setPaused(paused) {
+    this._held = paused ? this._model.hold() : null;
+    this._panelSig = null;
+    this._renderPanels();
+    this._renderRadar();
+  }
+
+  _renderPanels() {
+    if (!this._els) return;
+    this._syncLive();
+    const r = this._resolve(), els = this._els;
+    this.toggleAttribute("dark", this._dark());
+    els.title.textContent = this._config.title || `${r.device?.name_by_user || r.device?.name || "Aqara FP2"} radar`;
+    const hasRoom = !!this._mapConfig && countCells(this._toCells(this._layerHex(this._mapConfig, "edge_grid"))) > 0;
+    els.zoom.hidden = !hasRoom || this._tab === "log";
+    els.zoom.classList.toggle("on", hasRoom && this._zoomed());
+    els.zoom.setAttribute("aria-pressed", String(hasRoom && this._zoomed()));
+
+    const [kind, text, button] = this._status();
+    const m = this._model, rate = m.rate(Date.now());
+    const state = kind === "warn" ? "No data" : this._held ? `Paused at ${clock(this._held.at)}` : kind === "live" ? `Live, ${rate.toFixed(1)} radar frames a second` : text;
+    const sig = JSON.stringify([kind, text, button, state, !!this._held]);
+    if (sig !== this._panelSig) {
+      this._panelSig = sig;
+      els.state.className = `rv-state ${this._held && kind !== "warn" ? "paused" : kind}`;
+      els.state.replaceChildren(h("span", { class: "rv-dot" }), state);
+      els.banner.hidden = kind !== "warn";
+      els.banner.replaceChildren(h("span", { text }, button === "docs" ? h("a", { href: RADAR_DOCS, target: "_blank", rel: "noreferrer", text: "How to" }) : null,
+        button === "start" ? h("button", { class: "btn small", text: "Turn it on" }) : null));
+      els.pause.replaceChildren(icon(this._held ? "mdi:play" : "mdi:pause"));
+      els.pause.classList.toggle("on", !!this._held);
+      setTip(els.pause, this._held ? "Go on. Lines that came meanwhile are in the log." : "Hold the picture. The log keeps collecting.");
+      els.pause.setAttribute("aria-label", this._held ? "Go on" : "Pause");
+    }
+    this._renderSensorChips(r);
+  }
+
+  // What the sensor reports to Home Assistant, to compare with the radar's text.
+  _renderSensorChips(r) {
+    const st = (role) => this._state(r.roles[role]);
+    const presence = st("presence"), people = st("people"), radar = st("radar_state"), mode = st("mode");
+    const sig = JSON.stringify([presence, people, radar, mode].map((s) => s?.state));
+    if (sig === this._chipSig) return;
+    this._chipSig = sig;
+    const on = presence?.state === "on", n = parseFloat(people?.state);
+    this._els.chips.replaceChildren(...[
+      presence && this._chip(presence, on ? "mdi:home-account" : "mdi:home-outline", unsure(presence) ? "Unknown" : on ? "Occupied" : "Clear", on ? "good" : ""),
+      people && !isNaN(n) && this._chip(people, "mdi:account-group", `${n} ${n === 1 ? "person" : "people"}`),
+      radar && this._chip(radar, "mdi:radar", `Radar: ${radar.state}`),
+      mode && this._chip(mode, "mdi:tune-variant", mode.state),
+    ].filter(Boolean));
+  }
+
+  _renderRadar() {
+    if (!this._built || !this._els) return;
+    if (this._tab === "log") this._renderLog();
+    else {
+      this._renderTargets();
+      this._renderTable();
+      this._renderChart();
+      this._renderEvents();
+    }
+  }
+
+  // Called by the main card's code after it has drawn the map, and for every frame.
+  _renderTargets() {
+    if (!this._els || !this._vb || this._tab === "log") return;
+    const m = this._shown, now = this._held ? this._held.at : Date.now(), seen = new Set(), off = this._off;
+    const place = (key, x, y, cls, tip, make) => {
+      seen.add(key);
+      let el = this._trackEls.get(key);
+      if (!el) {
+        el = make();
+        this._els.overlay.append(el);
+        this._trackEls.set(key, el);
+      }
+      const [px, py] = this._toPct((4 - x) * 2 - off, y * 2);
+      el.style.left = `${px}%`;
+      el.style.top = `${py}%`;
+      el.className = `rv-track ${cls}`;
+      if (el.dataset.tip !== tip) setTip(el, tip);
+      return el;
+    };
+    this._trails.clear();
+    if (this._layers.targets) {
+      for (const t of m.tracks.values()) {
+        if (t.x === null) continue;
+        const quiet = m.quiet(t), held = quiet >= 0.3;
+        const el = place(`t${t.tid}`, t.x, t.y, `${t.confirmed ? "confirmed" : "trial"}${held ? " held" : ""}`,
+          `Track ${t.tid}${t.confirmed ? "" : ", on trial"}: ${sidePlace(t.x, t.y)}. ${held ? `No points for ${quiet.toFixed(1)} s` : `${t.moving} moving and ${t.still} still points`}.`,
+          () => h("div", { tabindex: 0, role: "img" }, h("span", { text: String(t.tid) })));
+        el.style.setProperty("--tc", TARGET_COLORS[t.tid % TARGET_COLORS.length]);
+        if (t.confirmed) this._trails.set(String(t.tid), t.trail.map((p) => ({ col: (4 - p.x) * 2, y: p.y * 2 })));
+      }
+      for (const e of m.ended) {
+        const age = now - e.at;
+        if (age > RADAR_ENDED_MS) continue;
+        const el = place(`e${e.tid}-${e.at}`, e.x, e.y, "ended", `Track ${e.tid} ended here. ${e.why || "The radar gave no reason"}.`,
+          () => h("div", { tabindex: 0, role: "img" }, icon("mdi:close-thick")));
+        el.style.opacity = String(Math.max(0.15, 1 - age / RADAR_ENDED_MS));
+      }
+    }
+    for (const [key, el] of this._trackEls)
+      if (!seen.has(key)) {
+        el.remove();
+        this._trackEls.delete(key);
+      }
+    this._renderTrails();
+  }
+
+  _renderTable() {
+    const m = this._shown, tracks = [...m.tracks.values()];
+    const zone = (id) => (this._mapConfig?.zones || []).find((z) => z.id === id)?.label || (id ? `Zone ${id}` : "None");
+    if (!tracks.length) {
+      this._els.tracks.replaceChildren(h("p", { class: "rv-none", text: m.frame === null ? "Nothing yet." : "The radar is following nobody." }));
+      return;
+    }
+    this._els.tracks.replaceChildren(h("table", {},
+      h("thead", {}, h("tr", {}, ...["Track", "Where", "Points", "Signal", "Zone", "For"].map((c) => h("th", { scope: "col", text: c })))),
+      h("tbody", {}, ...tracks.map((t) => {
+        const quiet = m.quiet(t);
+        return h("tr", {},
+          h("td", {}, h("span", { class: `rv-key${t.confirmed ? "" : " trial"}`, style: { "--tc": TARGET_COLORS[t.tid % TARGET_COLORS.length] } }), String(t.tid), t.confirmed ? null : h("small", { text: " on trial" })),
+          h("td", { text: t.x === null ? "Unknown" : sidePlace(t.x, t.y) }),
+          h("td", { text: quiet >= 0.3 ? `None for ${quiet.toFixed(1)} s` : `${t.moving} + ${t.still}`, title: quiet >= 0.3 ? "" : `${t.moving} moving and ${t.still} still` }),
+          h("td", { text: t.snr === null ? "" : Math.round(t.snr).toLocaleString() }),
+          h("td", { text: t.confirmed ? zone(t.zone) : "" }),
+          h("td", { text: fmtDuration(Math.max(0, Math.round((m.at - t.born) / 1000))) }));
+      }))));
+  }
+
+  _renderEvents() {
+    const events = this._shown.events.slice(0, 6);
+    if (!events.length) {
+      this._els.events.replaceChildren(h("p", { class: "rv-none", text: "Nothing yet." }));
+      return;
+    }
+    this._els.events.replaceChildren(h("ul", {}, ...events.map((e) => {
+      const why = RADAR_REASONS.find(([re]) => re.test(e.text))?.[1];
+      return h("li", {}, h("time", { text: clock(e.last) }),
+        h("span", {}, e.text, e.n > 1 ? h("b", { text: ` ×${e.n}` }) : null, why ? h("small", { text: why }) : null));
+    })));
+  }
+
+  // ---------- the points chart: the last minute ----------
+
+  _renderChart() {
+    const data = this._shown.history;
+    if (!data.length) {
+      this._els.chart.replaceChildren(h("p", { class: "rv-none", text: "Nothing yet." }));
+      this._chartParts = null;
+      return;
+    }
+    const end = data[data.length - 1].at;
+    const peak = Math.max(...data.map((p) => Math.max(p.moving, p.still)));
+    const top = [10, 20, 30, 50, 100, 200].find((v) => v >= peak) || Math.ceil(peak / 100) * 100;
+    if (!this._chartParts) {
+      const line = (cls) => sv("path", { class: cls });
+      const parts = { moving: line("moving"), still: line("still"), cross: sv("line", { class: "cross", y1: 0, y2: 100, visibility: "hidden" }),
+        svg: null, max: h("span", { class: "rv-max" }), tip: h("div", { class: "rv-charttip", hidden: true }), legend: h("div", { class: "rv-key-row" }) };
+      parts.svg = sv("svg", { viewBox: "0 0 600 100", preserveAspectRatio: "none", role: "img", "aria-label": "Points in each radar frame over the last minute" },
+        sv("line", { class: "grid", x1: 0, x2: 600, y1: 0.5, y2: 0.5 }), sv("line", { class: "grid", x1: 0, x2: 600, y1: 50, y2: 50 }), sv("line", { class: "base", x1: 0, x2: 600, y1: 99.5, y2: 99.5 }),
+        parts.still, parts.moving, parts.cross);
+      this._els.chart.replaceChildren(parts.legend, h("div", { class: "rv-plot" }, parts.svg, parts.max, parts.tip),
+        h("div", { class: "rv-axis" }, h("span", { text: "1 minute ago" }), h("span", { text: "now" })));
+      this._chartParts = parts;
+    }
+    const parts = this._chartParts, x = (at) => 600 - ((end - at) / RADAR_HISTORY_MS) * 600, y = (v) => 99 - (v / top) * 98;
+    for (const k of ["moving", "still"]) {
+      let d = "", last = -Infinity;
+      for (const p of data) {
+        d += `${p.at - last > 1000 ? "M" : "L"}${x(p.at).toFixed(1)} ${y(p[k]).toFixed(1)}`;
+        last = p.at;
+      }
+      parts[k].setAttribute("d", d);
+    }
+    parts.max.textContent = String(top);
+    parts.scale = { end, x };
+    const cur = data[data.length - 1];
+    parts.legend.replaceChildren(
+      h("span", {}, h("i", { class: "moving" }), "Moving ", h("b", { text: String(cur.moving) })),
+      h("span", {}, h("i", { class: "still" }), "Still ", h("b", { text: String(cur.still) })));
+    this._renderChartTip();
+  }
+
+  _bindChart() {
+    const el = this._els.chart;
+    el.addEventListener("pointermove", (ev) => {
+      const box = this._chartParts?.svg.getBoundingClientRect();
+      if (!box?.width) return;
+      const f = (ev.clientX - box.left) / box.width;
+      this._chartAt = f >= 0 && f <= 1 ? f : null;
+      this._renderChartTip();
+    });
+    el.addEventListener("pointerleave", () => {
+      this._chartAt = null;
+      this._renderChartTip();
+    });
+  }
+
+  _renderChartTip() {
+    const parts = this._chartParts;
+    if (!parts) return;
+    const data = this._shown.history, f = this._chartAt;
+    const show = f !== null && f !== undefined && data.length;
+    parts.tip.hidden = !show;
+    parts.cross.setAttribute("visibility", show ? "visible" : "hidden");
+    if (!show) return;
+    const at = parts.scale.end - (1 - f) * RADAR_HISTORY_MS;
+    const p = data.reduce((a, b) => (Math.abs(b.at - at) < Math.abs(a.at - at) ? b : a));
+    const px = parts.scale.x(p.at);
+    parts.cross.setAttribute("x1", px);
+    parts.cross.setAttribute("x2", px);
+    parts.tip.replaceChildren(h("b", { text: clock(p.at) }), `${p.moving} moving`, h("br"), `${p.still} still`);
+    parts.tip.style.left = `${Math.min(88, Math.max(12, px / 6))}%`;
+  }
+
+  // ---------- the log ----------
+
+  _toggleKind(k) {
+    this._kinds[this._kinds.has(k) ? "delete" : "add"](k);
+    this._applyTab();
+    this._renderLog(true);
+  }
+
+  _matches(l) {
+    return (l.kind === "note" || this._kinds.has(l.kind)) && (!this._find || l.text.toLowerCase().includes(this._find));
+  }
+
+  // Adds what came since the last time; everything again when the choice of
+  // lines has changed.
+  _renderLog(again) {
+    const box = this._els?.log;
+    if (!box || this._tab !== "log") return;
+    const lines = this._shown.lines;
+    if (again || this._logShown === null) {
+      box.replaceChildren();
+      this._logShown = -1;
+    }
+    const fresh = [];
+    for (let i = lines.length - 1; i >= 0 && lines[i].id > this._logShown && fresh.length < RADAR_ROWS; i--) if (this._matches(lines[i])) fresh.unshift(lines[i]);
+    if (lines.length) this._logShown = lines[lines.length - 1].id;
+    if (fresh.length) {
+      box.querySelector(".rv-none")?.remove();
+      box.append(...fresh.map((l) => h("div", { class: `rv-row k-${l.kind}` },
+        h("time", { text: clock(l.at, true) }), h("span", { class: "rv-frame", text: l.frame === null ? "" : String(l.frame) }), h("span", { class: "rv-text", text: l.text }))));
+      // While reading further up, rows stay where they are.
+      if (this._follow) while (box.children.length > RADAR_ROWS) box.firstChild.remove();
+      else while (box.children.length > RADAR_ROWS * 4) box.firstChild.remove();
+    } else if (!box.children.length) {
+      box.append(h("p", { class: "rv-none", text: lines.length ? "None of the lines so far match." : "Nothing yet." }));
+    }
+    if (this._follow) box.scrollTop = box.scrollHeight;
+    this._els.jump.hidden = this._follow;
+  }
+
+  _onLogScroll() {
+    const box = this._els.log;
+    this._follow = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
+    this._els.jump.hidden = this._follow;
+  }
+
+  _logToEnd() {
+    this._follow = true;
+    this._renderLog(true);
+  }
+
+  _logText(lines) {
+    return lines.map((l) => `${clock(l.at, true)}\t${l.frame ?? ""}\t${l.text}`).join("\n") + "\n";
+  }
+
+  async _copyLog() {
+    const lines = this._shown.lines.filter((l) => this._matches(l));
+    const text = this._logText(lines);
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch (_) {
+      // The Clipboard API needs HTTPS, which Home Assistant often isn't on.
+      const area = h("textarea", { style: { position: "fixed", opacity: "0" } });
+      area.value = text;
+      document.body.append(area);
+      area.select();
+      const ok = document.execCommand("copy");
+      area.remove();
+      if (!ok) return this._toast("Couldn't copy. Use the download button.");
+    }
+    this._toast(`Copied ${lines.length.toLocaleString()} ${lines.length === 1 ? "line" : "lines"}`);
+  }
+
+  _saveLog() {
+    const url = URL.createObjectURL(new Blob([this._logText(this._model.lines)], { type: "text/plain" }));
+    const d = new Date();
+    h("a", { href: url, download: `fp2-radar-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${clock(d).replace(/:/g, "")}.txt` }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
+
+  _clearLog() {
+    this._model.lines = [];
+    this._model.events = [];
+    if (this._held) this._held = this._model.hold();
+    this._renderLog(true);
+  }
+}
+
+const RADAR_DOCS = "https://github.com/JameZUK/esphome_fp2_ng/blob/main/docs/dashboard.md#radar-viewer";
+const RADAR_STYLES = `
+  ha-card { --rv-moving: #2a78d6; --rv-still: #c4641a; }
+  :host([dark]) ha-card { --rv-moving: #4a8cf0; --rv-still: #d07a2e; }
+  .rv-state { display: flex; align-items: center; gap: 6px; font-size: 0.85rem; color: var(--fp2-text2); }
+  .rv-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--fp2-text2); flex: none; }
+  .rv-state.live .rv-dot { background: var(--success-color, #43a047); }
+  .rv-state.warn .rv-dot { background: var(--warning-color, #ffa000); }
+  .rv-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 0 4px 10px; }
+  .rv-top .chips { padding: 0; }
+  .rv-tabs .seg { display: inline-flex; align-items: center; gap: 6px; --mdc-icon-size: 18px; }
+  .banner .btn, .banner a { margin-left: 8px; } .banner a { color: var(--primary-color); }
+  .rv-map { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); }
+  @container (min-width: 760px) { .rv-map { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); } }
+  .rv-side { display: flex; flex-direction: column; gap: 16px; padding: 0 4px 6px; min-width: 0; }
+  .rv-side h3 { margin: 0 0 6px; font-size: 0.9rem; font-weight: 500; color: var(--primary-text-color); }
+  .rv-none { margin: 0; font-size: 0.85rem; color: var(--fp2-text2); }
+  .rv-track { position: absolute; display: grid; place-items: center; width: var(--fp2-dot); height: var(--fp2-dot); transform: translate(-50%,-50%); border-radius: 50%;
+    pointer-events: auto; box-sizing: border-box; font-size: calc(var(--fp2-dot) * 0.5); font-weight: 700; transition: left .15s linear, top .15s linear; }
+  .rv-track:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+  .rv-track.confirmed { background: var(--tc); color: #111; box-shadow: 0 2px 6px rgba(0,0,0,.35); z-index: 2; }
+  .rv-track.trial { border: 2px dashed var(--primary-text-color); color: var(--primary-text-color); background: color-mix(in srgb, var(--card-background-color, #fff) 75%, transparent); z-index: 1; }
+  .rv-track.confirmed.held { background: color-mix(in srgb, var(--tc) 35%, var(--card-background-color, #fff)); color: var(--primary-text-color); border: 2px solid var(--tc); }
+  .rv-track.ended { color: var(--error-color, #db4437); --mdc-icon-size: calc(var(--fp2-dot) * 0.8); }
+  @media (prefers-reduced-motion: reduce) { .rv-track { transition: none; } }
+  .rv-tracks { overflow-x: auto; }
+  .rv-tracks table { width: 100%; border-collapse: collapse; font-size: 0.82rem; font-variant-numeric: tabular-nums; }
+  .rv-tracks th { text-align: left; font-weight: 400; color: var(--fp2-text2); padding: 0 8px 4px 0; }
+  .rv-tracks td { padding: 4px 8px 4px 0; border-top: 1px solid var(--divider-color); white-space: nowrap; }
+  .rv-tracks td:nth-child(2) { white-space: normal; }
+  @container (max-width: 480px) { .rv-tracks :is(th, td):nth-child(4) { display: none; } .rv-row .rv-text { white-space: normal; } }
+  .rv-tracks small { color: var(--fp2-text2); }
+  .rv-key { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--tc); margin-right: 6px; }
+  .rv-key.trial { background: none; border: 1.5px dashed var(--primary-text-color); box-sizing: border-box; }
+  .rv-key-row { display: flex; gap: 16px; font-size: 0.82rem; color: var(--primary-text-color); padding-bottom: 4px; font-variant-numeric: tabular-nums; }
+  .rv-key-row i { display: inline-block; width: 14px; height: 2px; border-radius: 1px; vertical-align: middle; margin-right: 6px; }
+  .rv-key-row i.moving { background: var(--rv-moving); } .rv-key-row i.still { background: var(--rv-still); }
+  .rv-plot { position: relative; height: 110px; padding-left: 26px; }
+  .rv-plot svg { display: block; width: 100%; height: 100%; overflow: visible; }
+  .rv-plot path { fill: none; stroke-width: 2; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+  .rv-plot path.moving { stroke: var(--rv-moving); } .rv-plot path.still { stroke: var(--rv-still); }
+  .rv-plot line { vector-effect: non-scaling-stroke; stroke: var(--fp2-line); } .rv-plot .base { stroke: var(--divider-color); }
+  .rv-plot .cross { stroke: var(--fp2-text2); }
+  .rv-max { position: absolute; left: 0; top: -6px; width: 20px; text-align: right; font-size: 0.72rem; color: var(--fp2-text2); }
+  .rv-axis { display: flex; justify-content: space-between; padding: 2px 0 0 26px; font-size: 0.72rem; color: var(--fp2-text2); }
+  .rv-charttip { position: absolute; bottom: 100%; transform: translateX(-50%); pointer-events: none; white-space: nowrap; font-size: 0.78rem; padding: 5px 8px; border-radius: 8px;
+    background: var(--card-background-color, #222); color: var(--primary-text-color); border: 1px solid var(--divider-color); box-shadow: 0 4px 12px rgba(0,0,0,.25); }
+  .rv-charttip b { display: block; }
+  .rv-events ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 0.85rem; color: var(--primary-text-color); }
+  .rv-events li { display: grid; grid-template-columns: auto 1fr; gap: 10px; }
+  .rv-events time { color: var(--fp2-text2); font-variant-numeric: tabular-nums; }
+  .rv-events small { display: block; color: var(--fp2-text2); font-size: 0.78rem; line-height: 1.35; margin-top: 1px; }
+  .rv-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 4px 8px; }
+  .rv-tools .actions { margin-left: auto; }
+  .rv-find { flex: 1 1 110px; min-width: 90px; max-width: 240px; height: 34px; box-sizing: border-box; padding: 0 10px; font: inherit; font-size: 0.85rem; border-radius: 8px;
+    border: 1px solid var(--divider-color); background: transparent; color: var(--primary-text-color); }
+  .rv-logbox { position: relative; }
+  .rv-log { height: min(60vh, 520px); overflow: auto; overscroll-behavior: contain; border: 1px solid var(--divider-color); border-radius: 10px; padding: 6px 0;
+    font: 12px/1.5 ui-monospace, "Roboto Mono", Menlo, Consolas, monospace; color: var(--primary-text-color); }
+  .rv-log:focus-visible { outline: 2px solid var(--primary-color); }
+  .rv-log .rv-none { padding: 6px 12px; font-family: inherit; }
+  .rv-row { display: grid; grid-template-columns: 12ch 6ch minmax(0, 1fr); gap: 8px; padding: 0 12px; }
+  .rv-row time, .rv-row .rv-frame { color: var(--fp2-text2); }
+  .rv-row .rv-frame { text-align: right; }
+  .rv-row .rv-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .rv-row.k-event { background: rgba(var(--rgb-primary-color, 3,169,244), 0.12); }
+  .rv-row.k-event .rv-text { font-weight: 600; }
+  .rv-row.k-note { font-style: italic; color: var(--fp2-text2); }
+  .rv-row.k-detail .rv-text { color: var(--fp2-text2); }
+  .rv-jump { position: absolute; right: 16px; bottom: 12px; display: inline-flex; align-items: center; gap: 4px; --mdc-icon-size: 16px; }
+  .rv-jump[hidden] { display: none; }
+  @container (max-width: 480px) { .rv-row { grid-template-columns: 8ch minmax(0, 1fr); } .rv-row .rv-frame { display: none; } .rv-row time { overflow: hidden; white-space: nowrap; } }
+`;
+
+const MAP_AREA_FIELD = {
+  name: "display_mode",
+  selector: {
+    select: {
+      mode: "dropdown",
+      options: [
+        { value: "full", label: "Whole radar area" },
+        { value: "zoomed", label: "Room only (crop excluded cells)" },
+      ],
+    },
+  },
+};
+
 class AqaraFP2CardEditor extends HTMLElement {
   setConfig(config) {
     this._config = { ...config };
@@ -4490,6 +5288,7 @@ class AqaraFP2CardEditor extends HTMLElement {
           show_grid: "Grid lines",
           show_zone_labels: "Zone labels",
           display_mode: "Map area",
+          view: "First view",
         })[s.name] || s.name;
       this._form.addEventListener("value-changed", (ev) => {
         const config = { ...this._config, ...ev.detail.value };
@@ -4501,7 +5300,16 @@ class AqaraFP2CardEditor extends HTMLElement {
       this.append(this._form);
     }
     this._form.hass = this._hass;
-    this._form.schema = [
+    this._form.schema = this._schema();
+    this._form.data = { ...this._defaults(), ...this._config };
+  }
+
+  _defaults() {
+    return { show_trails: true, show_zone_list: true, show_zone_labels: true, show_grid: true, display_mode: "full" };
+  }
+
+  _schema() {
+    return [
       { name: "device", selector: { device: { filter: { integration: "esphome" } } } },
       { name: "title", selector: { text: {} } },
       {
@@ -4515,20 +5323,23 @@ class AqaraFP2CardEditor extends HTMLElement {
           { name: "show_grid", selector: { boolean: {} } },
         ],
       },
-      {
-        name: "display_mode",
-        selector: {
-          select: {
-            mode: "dropdown",
-            options: [
-              { value: "full", label: "Whole radar area" },
-              { value: "zoomed", label: "Room only (crop excluded cells)" },
-            ],
-          },
-        },
-      },
+      MAP_AREA_FIELD,
     ];
-    this._form.data = { show_trails: true, show_zone_list: true, show_zone_labels: true, show_grid: true, display_mode: "full", ...this._config };
+  }
+}
+
+class AqaraFP2RadarCardEditor extends AqaraFP2CardEditor {
+  _defaults() {
+    return { view: "map", display_mode: "full" };
+  }
+
+  _schema() {
+    return [
+      { name: "device", selector: { device: { filter: { integration: "esphome" } } } },
+      { name: "title", selector: { text: {} } },
+      { name: "view", selector: { select: { mode: "dropdown", options: [{ value: "map", label: "Map" }, { value: "log", label: "Log" }] } } },
+      MAP_AREA_FIELD,
+    ];
   }
 }
 
@@ -4549,6 +5360,8 @@ if (loadedCard) {
 } else {
   customElements.define("aqara-fp2-card", AqaraFP2Card);
   customElements.define("aqara-fp2-card-editor", AqaraFP2CardEditor);
+  customElements.define("aqara-fp2-radar-card", AqaraFP2RadarCard);
+  customElements.define("aqara-fp2-radar-card-editor", AqaraFP2RadarCardEditor);
   window.customCards = window.customCards || [];
   window.customCards.push({
     type: "aqara-fp2-card",
@@ -4556,6 +5369,13 @@ if (loadedCard) {
     description: "Live radar map of an Aqara FP2 (esphome_fp2_ng) with zones, people and a map editor",
     preview: false,
     documentationURL: "https://github.com/JameZUK/esphome_fp2_ng/blob/main/docs/dashboard.md",
+  });
+  window.customCards.push({
+    type: "aqara-fp2-radar-card",
+    name: "Aqara FP2 radar viewer",
+    description: "What the FP2's radar is doing: its tracks, points and debug text, as a map and as a log",
+    preview: false,
+    documentationURL: RADAR_DOCS,
   });
   console.info(`%c AQARA-FP2-CARD %c ${CARD_VERSION} `, "background:#4f8ef7;color:#fff;border-radius:3px 0 0 3px", "background:#444;color:#fff;border-radius:0 3px 3px 0");
 }

@@ -420,6 +420,7 @@ bool FP2Component::set_radar_debug(bool enabled) {
   }
   radar_debug_ = enabled;
   radar_text_.clear();
+  radar_text_batch_.clear();
   if (init_done_)  // otherwise init sends it
     enqueue_command_(OpCode::WRITE, AttrId::RADAR_TEXT_OUTPUT, (uint8_t) (enabled ? 1 : 2));
   return true;
@@ -432,12 +433,29 @@ void FP2RadarDebugSwitch::write_state(bool state) {
     this->publish_state(false);
 }
 
-// A byte of the radar's debug text. Everything goes to the debug port. The log
-// gets what happened, and the tracks of one radar frame per second.
+// For Home Assistant's radar viewer: one state per radar frame (150 ms).
+void FP2Component::radar_text_publish_() {
+  if (radar_debug_sensor_ == nullptr)
+    return;
+  auto *server = api::global_api_server;
+  if (server == nullptr || !server->is_connected()) {
+    radar_text_batch_.clear();
+    return;
+  }
+  std::string text;
+  if (radar_text_batch_.take(millis(), server->get_batch_delay() + 20, &text))
+    radar_debug_sensor_->publish_state(text);
+}
+
+// A byte of the radar's debug text. Everything goes to the debug port and the
+// radar viewer. The log gets what happened, and the tracks of one radar frame
+// per second.
 void FP2Component::radar_text_byte_(uint8_t byte) {
   if (!radar_text_.feed(byte))
     return;
   const std::string &line = radar_text_.line();
+  if (radar_debug_sensor_ != nullptr)
+    radar_text_batch_.add(radar_text_);
   if (debug_wants_(DEBUG_CH_TEXT)) {
     std::string json = "{\"t\":" + std::to_string(millis()) + ",\"type\":\"text\",\"text\":\"";
     for (char c : line) {
@@ -1006,6 +1024,9 @@ void FP2Component::loop() {
   // last loop queued (no-op while it is off).
   debug_loop_();
 #endif
+
+  if (radar_debug_)
+    radar_text_publish_();
 
   // Publish restored operating mode once HA API client is connected
   if (!operating_mode_published_ && operating_mode_select_ != nullptr) {

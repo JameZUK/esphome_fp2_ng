@@ -619,6 +619,7 @@ public:
     radar_debug_switch_ = sw;
     sw->set_parent(this);
   }
+  void set_radar_debug_sensor(text_sensor::TextSensor *sensor) { radar_debug_sensor_ = sensor; }
   void set_operating_mode_select(FP2OperatingModeSelect *sel) {
     operating_mode_select_ = sel;
     sel->set_parent(this);
@@ -983,6 +984,9 @@ protected:
   FP2RadarDebugSwitch *radar_debug_switch_{nullptr};
   bool radar_debug_{false};
   RadarText radar_text_;
+  text_sensor::TextSensor *radar_debug_sensor_{nullptr};  // every line, for the card's radar viewer
+  RadarTextBatch radar_text_batch_;
+  void radar_text_publish_();
   bool radar_text_log_frame_{false};     // this radar frame's tracks go to the log
   uint32_t radar_text_logged_ms_{0};
   void radar_text_byte_(uint8_t byte);

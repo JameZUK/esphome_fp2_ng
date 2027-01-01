@@ -14,9 +14,24 @@ MAIN = r"""
 #include "radar_text.h"
 #include <cstdio>
 using esphome::aqara_fp2::RadarText;
-int main() {
+using esphome::aqara_fp2::RadarTextBatch;
+// "main 120": the states of radar_debug_sensor instead, \x1e after each, with
+// one millisecond per byte and 120 ms between two states at least.
+int main(int argc, char **argv) {
   RadarText text;
   int c;
+  if (argc > 1) {
+    RadarTextBatch batch;
+    std::string out;
+    uint32_t now = 1000;
+    while ((c = getchar()) != EOF) {
+      if (text.feed(static_cast<uint8_t>(c)))
+        batch.add(text);
+      if (batch.take(++now, std::stoi(argv[1]), &out))
+        printf("%u|%s\x1e", now, out.c_str());
+    }
+    return 0;
+  }
   while ((c = getchar()) != EOF) {
     if (text.feed(static_cast<uint8_t>(c)))
       printf("%d|%s\n", static_cast<int>(text.kind()), text.line().c_str());
@@ -44,6 +59,11 @@ def decode(tmp_path_factory: pytest.TempPathFactory):
         out = subprocess.run([folder / "main"], input=data, capture_output=True, check=True).stdout.decode("ascii")
         return [(int(line[0]), line[2:]) for line in out.splitlines()]
 
+    def states(data: bytes, gap: int) -> list[tuple[int, str]]:
+        out = subprocess.run([folder / "main", str(gap)], input=data, capture_output=True, check=True).stdout.decode("ascii")
+        return [(int(at), text) for at, text in (state.split("|", 1) for state in out.split("\x1e")[:-1])]
+
+    run.states = states
     return run
 
 
@@ -100,3 +120,24 @@ def test_noise_at_a_radar_restart_is_dropped(decode) -> None:
 def test_a_line_without_an_end_is_cut(decode) -> None:
     lines = decode(b"x" * 400 + b"\nPose:1\n")
     assert [len(line) for _, line in lines] == [160, 160, 80, 6]
+
+
+def radar_frame(number: int, size: int = 0) -> str:
+    return f"FrameCount={number}\n{'x' * 99 + chr(10) if size else ''}{('y' * 99 + chr(10)) * (size // 100)}usetime=115.0\n"
+
+
+def test_the_sensor_sends_whole_radar_frames(decode) -> None:
+    """A state per frame, and two frames in one when they come too close: the
+    API would drop the first of two states within its batch delay."""
+    frames = [radar_frame(n, size) for n, size in enumerate((300, 300, 0, 0, 300, 300))]
+    states = decode.states(("usetime=1\n" + "".join(frames)).encode(), 120)
+    assert "".join(text for _, text in states) == "usetime=1\n" + "".join(frames)
+    assert all(later - at >= 120 for (at, _), (later, _) in zip(states, states[1:]))
+    assert all(text.endswith("usetime=115.0\n") for _, text in states[1:])
+    assert any(text.count("FrameCount=") == 2 for _, text in states)
+
+
+def test_the_sensor_never_grows_without_end(decode) -> None:
+    states = decode.states((radar_frame(1, 20000) + radar_frame(2, 300)).encode(), 120)
+    assert all(len(text) <= 4200 for _, text in states)
+    assert states[-1][1].endswith(radar_frame(2, 300))

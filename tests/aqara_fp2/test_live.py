@@ -88,9 +88,9 @@ class Fp2:
 
         @callback
         def command(call) -> None:
-            self.calls.append(call.service)
+            self.calls.append(call.service if call.data["entity_id"] == SWITCH else f"{call.data['entity_id']} {call.service}")
             if self.confirm:
-                hass.states.async_set(SWITCH, "on" if call.service == "turn_on" else "off")
+                hass.states.async_set(call.data["entity_id"], "on" if call.service == "turn_on" else "off")
 
         hass.services.async_register("switch", "turn_on", command)
         hass.services.async_register("switch", "turn_off", command)
@@ -107,8 +107,8 @@ class Card:
         self.client = client
         self.sub = None
 
-    async def watch(self, device_id: str):
-        await self.client.send_json_auto_id({"type": f"{DOMAIN}/subscribe_targets", "device_id": device_id})
+    async def watch(self, device_id: str, what: str = "targets"):
+        await self.client.send_json_auto_id({"type": f"{DOMAIN}/subscribe_{what}", "device_id": device_id})
         msg = await self.client.receive_json()
         self.sub = msg["id"]
         return msg
@@ -117,7 +117,8 @@ class Card:
         async with asyncio.timeout(2):
             msg = await self.client.receive_json()
         assert msg["type"] == "event" and msg["id"] == self.sub, msg
-        return msg["event"]["targets"]
+        ((_, frame),) = msg["event"].items()
+        return frame
 
     async def leave(self) -> None:
         await self.client.send_json_auto_id({"type": "unsubscribe_events", "subscription": self.sub})
@@ -414,3 +415,102 @@ async def test_map_actions_says_if_live_positions_are_there(hass: HomeAssistant,
         await tab.client.send_json_auto_id({"type": f"{DOMAIN}/map_actions", "device_id": fp2.device.id})
         assert (await tab.client.receive_json())["result"]["live_targets"] is expected
         fp2.reg.async_remove(SWITCH)
+
+
+# ---------- the radar's debug text ----------
+
+DEBUG_SWITCH = "switch.fp2_office_radar_debug_text"
+DEBUG_DATA = "sensor.fp2_office_radar_debug_data"
+TEXT = "FrameCount=7\ndynamic point num=4 static point num=24\nusetime=115.8\n"
+
+
+def add_radar_text(hass: HomeAssistant, fp2: Fp2, disabled: bool = True) -> None:
+    """The entities of radar_debug_switch and radar_debug_sensor."""
+    for domain, kind, name, off in (("sensor", "text_sensor", "Radar Debug Data", disabled), ("switch", "switch", "Radar Debug Text", False)):
+        fp2.reg.async_get_or_create(
+            domain, "esphome", f"AA:BB:CC:DD:EE:01/0/{kind}/{name}", config_entry=fp2.entry, device_id=fp2.device.id,
+            original_name=name, suggested_object_id=f"fp2_office_{name}".lower().replace(" ", "_"),
+            disabled_by=er.RegistryEntryDisabler.INTEGRATION if off else None,
+        )
+    hass.states.async_set(DEBUG_SWITCH, "off")
+    fp2.data.info[TextSensorInfo][(0, 77)] = TextSensorInfo("Radar Debug Data", 77)
+
+
+def radar_says(fp2: Fp2, text: str) -> None:
+    fp2.data.state[TextSensorState][(0, 77)] = TextSensorState(77, text)
+    if update := fp2.data.subs.get((TextSensorState, 0, 77)):
+        update()
+
+
+async def test_radar_text_only_while_watched(hass: HomeAssistant, card) -> None:
+    """The switch is on while the viewer is open, the text goes to it alone,
+    and live tracking isn't touched."""
+    fp2 = await start(hass)
+    add_radar_text(hass, fp2)
+    radar_says(fp2, "from last time")
+    changes = async_capture_events(hass, EVENT_STATE_CHANGED)
+    viewer = await card()
+    assert (await viewer.watch(fp2.device.id, "radar_text"))["success"]
+    assert await viewer.frame() == ""  # not what was sent the last time
+    assert fp2.calls == [f"{DEBUG_SWITCH} turn_on"]
+    radar_says(fp2, TEXT)
+    assert await viewer.frame() == TEXT
+    assert {e.data["entity_id"] for e in changes} == {DEBUG_SWITCH}
+    await viewer.leave()
+    await later(hass, LINGER)
+    assert fp2.calls == [f"{DEBUG_SWITCH} turn_on", f"{DEBUG_SWITCH} turn_off"]
+    assert fp2.tracking == "off" and not fp2.data.subs
+
+
+async def test_radar_text_and_positions_together(hass: HomeAssistant, card) -> None:
+    fp2 = await start(hass, disabled=True)
+    add_radar_text(hass, fp2)
+    viewer, main = await card(), await card()
+    await viewer.watch(fp2.device.id, "radar_text")
+    await main.watch(fp2.device.id)
+    assert await viewer.frame() == "" and await main.frame() == ""
+    radar_says(fp2, TEXT)
+    fp2.data.frame(ONE)
+    assert await viewer.frame() == TEXT and await main.frame() == ONE
+    await viewer.leave()
+    await later(hass, LINGER)
+    assert hass.states.get(DEBUG_SWITCH).state == "off" and fp2.tracking == "on"
+
+
+async def test_radar_text_left_on_over_a_restart(hass: HomeAssistant, hass_storage) -> None:
+    hass_storage[STORE] = {"version": 1, "key": STORE, "data": {"turned_on": []}}
+    fp2 = Fp2(hass, False)
+    add_radar_text(hass, fp2)
+    hass.states.async_set(DEBUG_SWITCH, "on")
+    hass_storage[STORE]["data"]["turned_on"] = [f"{fp2.device.id}/radar_text", f"{fp2.device.id}/a_later_version"]
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.async_block_till_done()
+    await later(hass, RETURN_TIME)
+    assert fp2.calls == [f"{DEBUG_SWITCH} turn_off"]
+
+
+async def test_enabled_radar_text_entity_says_so(hass: HomeAssistant, card) -> None:
+    fp2 = await start(hass)
+    add_radar_text(hass, fp2, disabled=False)
+    viewer = await card()
+    await viewer.watch(fp2.device.id, "radar_text")
+    assert await viewer.frame() is None
+
+
+async def test_radar_text_refused_or_missing(hass: HomeAssistant, card, hass_ws_client, hass_read_only_access_token) -> None:
+    fp2 = await start(hass)
+    client = await hass_ws_client(hass)
+
+    async def has_text() -> bool:
+        await client.send_json_auto_id({"type": f"{DOMAIN}/map_actions", "device_id": fp2.device.id})
+        return (await client.receive_json())["result"]["radar_text"]
+
+    assert (await (await card()).watch(fp2.device.id, "radar_text"))["error"]["code"] == "not_found"
+    assert not await has_text()
+    add_radar_text(hass, fp2)
+    assert await has_text()
+    user = next(u for u in await hass.auth.async_get_users() if u.name == "Mock User" and not u.is_admin)
+    user.mock_policy({"entities": {"entity_ids": {DEBUG_SWITCH: True}}})
+    limited = Card(await hass_ws_client(hass, hass_read_only_access_token))
+    assert (await limited.watch(fp2.device.id, "radar_text"))["error"]["code"] == "unauthorized"
+    assert not fp2.calls
