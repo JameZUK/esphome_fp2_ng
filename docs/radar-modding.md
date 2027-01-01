@@ -119,12 +119,26 @@ What else it could do:
 
 - **Raw points** let you build a tracker outside the radar, as pull request
   [#106](https://github.com/JameZUK/esphome_fp2_ng/pull/106) does.
-- **The tracker's fixed limits could become settings.** FW1 doesn't start a
-  second track within 1.2 m of an existing one
-  ([firmware.md](firmware.md#a-new-track)), which is why two people close
-  together can count as one. No command changes that value. It is a constant set
-  in the tracker's create function, and the same in build 100, so added code
-  could change it. Not tried.
+- **The tracker's fixed limits could become settings.** No command changes them,
+  but they are plain values in the tracker's memory, at the same offsets in
+  builds 99 and 100 (CONFIRMED in the code; changing them hasn't been tried):
+
+  | Offset | Type | Value | What it does |
+  |--------|------|-------|--------------|
+  | +0x64 | float | 1.2 m | No new person starts this close to somebody already tracked |
+  | +0x74 to +0x7C | uint16 | 2, 6, 4, 2, 4 | Points needed to start a track |
+  | +0x82, +0x84 | uint16 | 50, 80 frames | How long a person without points is kept: two or more people, one person |
+  | +0x90 | uint16 | 15 frames | How long a new track has to prove itself |
+  | +0x1920 | uint32 | 24,000 frames (1 hour) | When somebody who hasn't moved is dropped |
+
+- **Two people close together need more than one change.** Besides the 1.2 m,
+  the code has its own rule against a new track within 1.0 m of a confirmed
+  person, and a tracked person also claims points up to 1 m away
+  ([firmware.md](firmware.md#which-points-a-track-takes-0x6834)).
+- **The radar already prints what its tracker does.** See 0x0901 in
+  [protocol.md](protocol.md). The value 1 sends the text over the ESP32's link,
+  through the same UART handle as the radar's frames (CONFIRMED in the code of
+  both builds, not tried). That is a normal command and needs no added code.
 
 ## Trying a change without flashing
 
