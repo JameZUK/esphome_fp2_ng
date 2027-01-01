@@ -21,6 +21,7 @@ from esphome.const import (
     CONF_NAME,
     CONF_PORT,
     CONF_SECOND,
+    CONF_TIME,
     CONF_MOTION,
     DEVICE_CLASS_TEMPERATURE,
     DEVICE_CLASS_OCCUPANCY,
@@ -69,8 +70,10 @@ CONF_MOUNTING_POSITION = "mounting_position"
 CONF_LEFT_RIGHT_REVERSE = "left_right_reverse"
 CONF_INTERFERENCE_GRID = "interference_grid"
 CONF_EXIT_GRID = "exit_grid"
+CONF_GHOST_TIMEOUT = "ghost_timeout"
 CONF_STILL_TIMEOUT = "still_timeout"
 CONF_INTERFERENCE_TIMEOUT = "interference_timeout"
+CONF_LOG_ONLY = "log_only"
 CONF_EDGE_GRID = "edge_grid"
 CONF_ZONES = "zones"
 CONF_ZONE_SLOTS = "zone_slots"
@@ -192,14 +195,18 @@ def _presence_when_lost(value):
 
 
 def _track_timeout(**minimum):
-    """After how long without a sign of life a track is deleted.
+    """After how long without a sign of life a track is deleted, or only logged.
 
-    A day at most: longer has no use, and from 50 days on the milliseconds
-    don't fit into 32 bits.
+    Either the time alone, or `time` and `log_only`. A day at most: longer has no
+    use, and from 50 days on the milliseconds don't fit into 32 bits.
     """
-    return cv.All(
+    time = cv.All(
         cv.positive_time_period_milliseconds,
         cv.Range(min=cv.TimePeriod(**minimum), max=cv.TimePeriod(hours=24)),
+    )
+    return cv.maybe_simple_value(
+        cv.Schema({cv.Required(CONF_TIME): time, cv.Optional(CONF_LOG_ONLY, default=False): cv.boolean}),
+        key=CONF_TIME,
     )
 
 
@@ -559,6 +566,10 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_INTERFERENCE_GRID): parse_ascii_grid,
             cv.Optional(CONF_EXIT_GRID): parse_ascii_grid,
             cv.Optional(CONF_EDGE_GRID): parse_ascii_grid,
+            # Deletes the track of somebody who was last seen walking at the drawn
+            # entrance (exit_grid), once the radar has seen nothing of them for this
+            # long. Shorter, and it would delete people who stop in the door.
+            cv.Optional(CONF_GHOST_TIMEOUT): _track_timeout(seconds=10),
             # Deletes any track the radar has seen nothing of for this long. In a
             # zone of type bed the radar keeps somebody for ever.
             cv.Optional(CONF_STILL_TIMEOUT): _track_timeout(minutes=1),
@@ -1031,10 +1042,13 @@ async def to_code(config):
     if CONF_EDGE_GRID in config:
         cg.add(var.set_edge_grid(radar_grid(config[CONF_EDGE_GRID])))
 
-    if CONF_STILL_TIMEOUT in config:
-        cg.add(var.set_still_timeout(config[CONF_STILL_TIMEOUT]))
-    if CONF_INTERFERENCE_TIMEOUT in config:
-        cg.add(var.set_interference_timeout(config[CONF_INTERFERENCE_TIMEOUT]))
+    for key, setter in (
+        (CONF_GHOST_TIMEOUT, var.set_ghost_timeout),
+        (CONF_STILL_TIMEOUT, var.set_still_timeout),
+        (CONF_INTERFERENCE_TIMEOUT, var.set_interference_timeout),
+    ):
+        if key in config:
+            cg.add(setter(config[key][CONF_TIME], config[key][CONF_LOG_ONLY]))
 
     cg.add(var.set_zones(zones))
 

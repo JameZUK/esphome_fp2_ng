@@ -48,6 +48,13 @@ Compared with upstream it:
   this long only something in the interference cells has kept, such as a fan or a
   3D printer, after somebody has walked away from it
   ([configuration.md](configuration.md#people-who-have-left)).
+- `ghost_timeout` (experimental, off by default): the radar can keep presence on
+  for up to 5 minutes after somebody has walked out. This deletes the track of
+  somebody last seen walking at a drawn entrance, once the radar has seen nothing
+  of them for this long, for example 30 s
+  ([configuration.md](configuration.md#people-who-have-left)).
+- `log_only: true` for each of these three: it deletes nothing, and the log says
+  what it would have deleted and when somebody was next seen.
 
 **Fixed**
 

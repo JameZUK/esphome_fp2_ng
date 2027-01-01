@@ -617,11 +617,13 @@ public:
   void set_occupancy_heatmap_sensor(text_sensor::TextSensor *sensor) { heatmap_sensor_ = sensor; }
   void set_heatmap_interval(uint32_t ms) { heatmap_interval_ms_ = ms; }
   // Deletes a track after this long without a sign of life (0 = never). Zone
-  // Detection only.
-  void set_still_timeout(uint32_t ms) { ghosts_.set_still_timeout(ms); }
-  // Deletes a track that has been in interference cells, or near them without a
-  // sign of life, for this long (0 = never). Zone Detection only.
-  void set_interference_timeout(uint32_t ms) { ghosts_.set_interference_timeout(ms); }
+  // Detection only. log_only deletes nothing and logs what it would delete.
+  void set_still_timeout(uint32_t ms, bool log_only = false) { ghosts_.set_still_timeout(ms, log_only); }
+  // The same for a track that has been in interference cells, or near them
+  // without a sign of life, for this long.
+  void set_interference_timeout(uint32_t ms, bool log_only = false) { ghosts_.set_interference_timeout(ms, log_only); }
+  // The same for somebody who was last seen walking at a drawn entrance.
+  void set_ghost_timeout(uint32_t ms, bool log_only = false) { ghosts_.set_ghost_timeout(ms, log_only); }
   void set_target_tracking_sensor(text_sensor::TextSensor *sensor) {
     target_tracking_sensor_ = sensor;
   }

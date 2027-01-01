@@ -69,6 +69,7 @@ The full block is in [install.md](install.md#5-write-a-first-config).
 | `edge_grid` | grid | empty | Cells the radar ignores |
 | `interference_grid` | grid | empty | Spots with moving objects |
 | `exit_grid` | grid | empty | Entrances. Empty lets the radar learn them. A grid it has learned stays in force until you draw one |
+| `ghost_timeout` | time, 10 s–24 h | — (off) | Experimental. Deletes the track of somebody who has walked out by a drawn entrance, once the radar has seen nothing of them for this long. See [People who have left](#people-who-have-left) |
 | `still_timeout` | time, 1 min–24 h | — (off) | Experimental. Deletes any track the radar has seen nothing of for this long. For zones of type `bed`. See [People who have left](#people-who-have-left) |
 | `interference_timeout` | time, 1 min–24 h | — (off) | Experimental. Deletes a track that only what moves in the interference cells, such as a fan, has kept for this long. See [People who have left](#people-who-have-left) |
 | `target_tracking_interval` | time | `500ms` | Minimum time between `target_tracking` publishes |
@@ -525,12 +526,86 @@ or within 1.5 m of them without a sign of life.
 - **A zone of type `bed` is left alone:** somebody may sleep beside a fan. There
   `still_timeout` is the limit.
 
-Each time one of the two deletes a track, the log says so (tag `aqara_fp2`):
+**Doors.** The radar forgets a person within seconds when it loses them in an
+entrance cell. When it loses them one step before that, inside a zone, it waits up
+to 5 minutes for them, as it does for somebody who sits still. And when something
+else moves close to them on their way out, such as the door they open, it can put
+them back to where they last stood. `ghost_timeout` ends that:
+
+```yaml
+aqara_fp2:
+  ghost_timeout: 30s
+```
+
+It deletes the track of somebody who was last seen walking, within 25 cm of an
+entrance, once the radar has seen nothing of them for this long.
+
+- **Experimental,** off by default, and for Zone Detection only, as above. It has
+  to guess more than the other two, so try it with `log_only` first (below).
+- **It needs a drawn entrance:** `exit_grid`, or the card's map editor. The
+  entrances the radar learns by itself don't count. Draw every door, at least 2 m
+  wide and 1 m deep ([Grid types](#grid-types)).
+- **Keep entrance cells a metre away from seats.** Somebody who comes to a desk
+  right beside one, and then sits still, looks like somebody who walks out.
+- **30 s is a good start.** The radar sees somebody in the room again after a few
+  seconds, but it can take half a minute. The shorter the time, the more often it
+  is wrong.
+- **People who stay are mostly left alone,** at the door as well: they stop, and
+  are still seen moving for a moment after that.
+- **Where it can be wrong:** somebody walks to the door and stands there without
+  the slightest movement, from the first moment and for the whole time. Or they
+  turn round there, hurry back into the room and then don't move at all. In a
+  simulation with the radar's own code, 144 people stopped in the doorway and
+  hardly moved for 5 minutes. Presence was off for more than a minute over 14 of
+  them, and over 4 without the option.
+- **How often it was right:** on ten sensors in one home, with `30s` for two days,
+  in 26 of the 29 cases that could be checked. Two of the other three people sat
+  at a desk beside an entrance cell, and one stood still at the door.
+
+Each time one of the three deletes a track, the log says so (tag `aqara_fp2`):
 
 ```
 Track 1: nobody seen for 7200 s, last here (x 110, y 240 cm). Deleting it
 Track 0: nothing but interference for 3600 s, last here (x 30, y 280 cm). Deleting it
+Track 2: nobody seen for 30 s, last walking at the entrance (x 20, y 310 cm). Deleting it
 ```
+
+**Try it out first: `log_only`.** Each of the three can delete nothing, and only
+write down what it would delete and when somebody was next seen:
+
+```yaml
+aqara_fp2:
+  ghost_timeout:
+    time: 30s
+    log_only: true
+```
+
+```
+Track 0: nobody seen for 30 s, last walking at the entrance (x 20, y 310 cm). Would delete it (log_only)
+Track 0: seen again after 155 s (x 30, y 180 cm)
+```
+
+The second line says when this track moved again, and where. In the middle of the
+room they had been there all the time, and the option would have been wrong. At
+the door it can also be somebody who comes in: the radar then often goes on with
+the old track.
+
+When the radar has dropped the track by itself, there are two other lines. The
+next person can be the same one or somebody else:
+
+```
+Track 0: gone after 300 s, not seen again
+Track 0: next person after 930 s: track 2 (x 10, y 330 cm)
+```
+
+- **The log can't tell who it was.** Compare the times with a door sensor, or with
+  what you remember.
+- **The seconds** count from the last sign of life. For `interference_timeout`
+  they count from when the track was last clear of the marked cells.
+- **To collect this for days,** let Home Assistant keep the log: turn on
+  **Subscribe to logs from the device** in the options of the sensor's ESPHome
+  entry, and set `homeassistant.components.esphome: info` under `logger: logs:` in
+  Home Assistant's configuration.
 
 ### Mounting
 

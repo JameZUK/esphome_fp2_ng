@@ -113,7 +113,9 @@ own `reboot_timeout` still restarts a device that has lost the network.
 - **Targets beyond a wall or window.** Mark those cells as excluded.
 - **A ghost target.** Press **Delete False Targets**, or, **with the room
   empty**, **Reset Absence**: the radar then also learns the ghost as
-  background.
+  background. If it is always somebody who has just walked out, draw the
+  entrance and try [`ghost_timeout`](configuration.md#people-who-have-left)
+  (experimental).
 - **A zone of type `bed`.** There the radar keeps whoever walked in for ever, also
   when it didn't see them leave. Set
   [`still_timeout`](configuration.md#people-who-have-left) (experimental).
