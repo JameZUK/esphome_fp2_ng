@@ -28,7 +28,15 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
-## Unreleased
+## 2027-01-01: v2.10.0
+
+Release v2.10.0.
+
+Delete False Targets no longer hangs the radar, deleted zones turn off, and
+Sleep Monitoring reads the bed's in/out flag the right way round. New and
+optional: Room Occupancy, a second people tracker, a light check, fine zones,
+timeouts for people who have left, a sensor that notices it was moved, and zone
+suggestions in the map editor. Without them in your config, nothing changes.
 
 **Added**
 
@@ -109,7 +117,8 @@ Compared with upstream it:
 - Sleep Monitoring: the bed's in/out flag (0x0171) was read upside down, so
   **Sleep Presence** could go off when somebody moved back to the middle of the
   bed, and stay off until they got up. Somebody who comes back to bed and lies
-  awake is noticed too. From the radar's code; not yet tried with a sleeper.
+  awake is noticed too. The flag was checked on a real FP2 with people walking
+  in and out of the bed area; not yet tried with a sleeper.
 
 **Docs**
 
