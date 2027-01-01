@@ -812,12 +812,15 @@ protected:
   void send_next_command_();
   void push_command_(FP2Command &&cmd);
   void handle_incoming_byte_(uint8_t byte);
+  void parse_byte_(uint8_t byte);
+  void parse_damaged_();
   const char* get_mounting_position_string_();
   void handle_parsed_frame_(uint8_t type, AttrId attr_id,
                             const std::vector<uint8_t> &payload);
   void handle_ack_(AttrId attr_id, const std::vector<uint8_t> &payload);
   void handle_report_(AttrId attr_id, const std::vector<uint8_t> &payload);
   void handle_location_tracking_report_(const std::vector<uint8_t> &payload);
+  void check_people_count_(const std::vector<uint8_t> &targets);
   void handle_temperature_report_(const std::vector<uint8_t> &payload);
   void handle_response_(AttrId attr_id, const std::vector<uint8_t> &payload);
   void handle_reverse_read_request_(AttrId attr_id);
@@ -1090,6 +1093,8 @@ protected:
   static const char *calibration_state_name_(CalibState state);
   sensor::Sensor *radar_temperature_sensor_{nullptr};
   sensor::Sensor *people_count_sensor_{nullptr};
+  bool people_contradicted_{false};        // the target records say another number,
+  uint32_t people_contradicted_since_{0};  // since this millis()
   std::array<uint8_t, 10> track_zone_{};  // track ID -> zone ID from the latest 0x0117 frame (0 = none)
   text_sensor::TextSensor *radar_software_sensor_{nullptr};
   binary_sensor::BinarySensor *fall_detection_sensor_{nullptr};
@@ -1142,6 +1147,7 @@ protected:
   uint16_t rx_len_;
   std::vector<uint8_t> rx_payload_;
   uint16_t rx_crc_;
+  std::vector<uint8_t> rx_damaged_;  // what followed the header of a damaged frame, to be parsed again
 
   // Rolling checksum for header
   uint16_t header_sum_{0};

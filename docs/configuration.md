@@ -105,7 +105,7 @@ entities can have any names.
 |-----|------|--------|---------|------|
 | `global_zone.presence` | binary_sensor (occupancy) | 0x0104 | Anyone in the room. 1 s settle filter | Global Presence |
 | `global_zone.motion` | binary_sensor (motion) | 0x0103 | Motion in the room (states 0, 2, 4, 6, 7 are active) | Global Motion |
-| `people_count` | sensor | 0x0164 | People in the room now | Total People |
+| `people_count` | sensor | 0x0164, 0x0117 | People in the room now | Total People |
 | `peak_people_count` | sensor | 0x0165 | Highest people count seen in the last ~60 s. Configuring it turns on 0x0162 | — |
 | `new_tracks_count` | sensor | 0x0166 | New tracks since the radar's last 0x0166. The radar never sends 0, so the value stays at the last report. Configuring it turns on 0x0158 | — |
 | `people_entries` | sensor | 0x0155 | New tracks in the whole room (zone 0) over the radar's ~30-minute period. Sent only when not zero, so it holds the last report. Configuring it turns on 0x0158 | — |
@@ -446,7 +446,7 @@ radar's own flash, so switching never needs a radar firmware update.
 |------|----------------|-------|------------|
 | Zone Detection | FW1 | Wall or corner | Presence, motion, zones, people counts, posture, targets, walking distance |
 | Fall Detection | FW2 | Ceiling | Fall detection, presence. Location reports are off, so no targets, per-zone counts or posture |
-| Fall + Positioning | FW2 | Ceiling | Fall detection plus the target stream |
+| Fall + Positioning | FW2 | Ceiling | Fall detection plus the target stream and people counts |
 | Sleep Monitoring | FW3 | Bedside | Global and sleep presence, sleep state, heart rate, breathing. No zones, motion, counts, posture, targets or walking distance |
 
 In the fall modes, zones and `falldown_blind_zone` may sit 10 rows (5 m)
@@ -497,7 +497,10 @@ never appear, see [troubleshooting.md](troubleshooting.md).
 
 ## Presence and people counting
 
-- **`people_count`** is the radar's live total (0x0164).
+- **`people_count`** is the radar's live total (0x0164). If the target records
+  have said another number for 3 s, it takes theirs: after a lost report, and
+  in Fall + Positioning, whose firmware never sends the total. In Fall
+  Detection there are no records, so it stays 0.
 - **`zone_people_count`** counts the target records the radar places in
   each zone (0x0117 zone byte), published on change. It needs the target
   stream, so it works in Zone Detection and Fall + Positioning.

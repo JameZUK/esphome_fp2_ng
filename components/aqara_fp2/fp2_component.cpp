@@ -982,7 +982,12 @@ void FP2Component::loop() {
   // swallow the start of the next one: drop partial frames after 50 ms of
   // silence. At 890 kbaud a whole 4 KB frame takes ~46 ms.
   if (state_ != SYNC && available() == 0 && millis() - last_rx_byte_millis_ > 50) {
+    if (state_ > H_CHECK)
+      rx_damaged_ = rx_payload_;
+    if (state_ == CRC_H)
+      rx_damaged_.push_back(rx_crc_);
     state_ = SYNC;
+    parse_damaged_();
   }
 
   int bytes_read = 0;
@@ -1643,6 +1648,29 @@ void FP2Component::send_reverse_response_(AttrId attr_id, uint8_t byte_val) {
 }
 
 void FP2Component::handle_incoming_byte_(uint8_t byte) {
+  parse_byte_(byte);
+  if (!rx_damaged_.empty())
+    parse_damaged_();
+}
+
+// A damaged frame has mostly lost some bytes, and then the start of the next
+// frame was taken for its end. The radar never repeats a report, so parse
+// everything behind the damaged header again. Every round is shorter.
+void FP2Component::parse_damaged_() {
+  while (!rx_damaged_.empty()) {
+    std::vector<uint8_t> bytes = std::move(rx_damaged_);
+    rx_damaged_.clear();
+    for (size_t i = 0; i < bytes.size(); i++) {
+      parse_byte_(bytes[i]);
+      if (!rx_damaged_.empty()) {  // damaged as well: its bytes first, then the rest
+        rx_damaged_.insert(rx_damaged_.end(), bytes.begin() + i + 1, bytes.end());
+        break;
+      }
+    }
+  }
+}
+
+void FP2Component::parse_byte_(uint8_t byte) {
   if (state_ == SYNC) {
     if (byte == 0x55) {
       state_ = VER_H;
@@ -1691,18 +1719,16 @@ void FP2Component::handle_incoming_byte_(uint8_t byte) {
 
   case H_CHECK: {
     uint8_t expected = (uint8_t)(~((header_sum_ - 1)));
-    if (byte != expected) {
+    if (byte != expected)
       ESP_LOGW(TAG, "Header Checksum Fail: Exp %02X, Got %02X", expected, byte);
+    if (byte != expected || rx_len_ > 4096) {  // sanity limit, with room for BLOBs
+      rx_damaged_ = {rx_seq_, rx_opcode_, (uint8_t) (rx_len_ >> 8), (uint8_t) rx_len_, byte};
       state_ = SYNC;
+    } else if (rx_len_ == 0) {
+      state_ = CRC_L;
     } else {
-      if (rx_len_ > 4096) { // Sanity check, increased for potential BLOBs
-        state_ = SYNC;
-      } else if (rx_len_ == 0) {
-        state_ = CRC_L;
-      } else {
-        rx_payload_.reserve(rx_len_);
-        state_ = PAYLOAD;
-      }
+      rx_payload_.reserve(rx_len_);
+      state_ = PAYLOAD;
     }
     break;
   }
@@ -1737,6 +1763,9 @@ void FP2Component::handle_incoming_byte_(uint8_t byte) {
       }
     } else {
       ESP_LOGW(TAG, "CRC Fail: Exp %04X, Got %04X", calc, rx_crc_);
+      rx_damaged_ = rx_payload_;
+      rx_damaged_.push_back(rx_crc_ & 0xFF);
+      rx_damaged_.push_back(byte);
     }
     state_ = SYNC;
     break;
@@ -2172,7 +2201,7 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
             ESP_LOGD(TAG, "Received realtime people report: %u", (unsigned) count);
             reported_.people = count;
             // Live total (FW1 FUN_000253c0, sent on change at most every 8
-            // frames while 0x0112 is on). The only source for people_count.
+            // frames while 0x0112 is on). See check_people_count_().
             if (people_count_sensor_ != nullptr) {
                 people_count_sensor_->publish_state((float) count);
             }
@@ -2591,6 +2620,33 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
   }
 }
 
+// FW1 sends the people total (0x0164) once per change, FW2 never. It is the
+// number of target records in the same frame, less those the pet filter drops
+// (FW1 0x81dc, 0x20a98, 0x834c). So if the records have said something else
+// for three seconds, a report was lost, or this is FW2.
+void FP2Component::check_people_count_(const std::vector<uint8_t> &targets) {
+  static constexpr uint32_t SETTLE_MS = 3000;
+  if (people_count_sensor_ == nullptr)
+    return;
+  uint8_t people = 0;
+  bool known = true;
+  for (size_t off = 6; off + 14 <= targets.size(); off += 14) {
+    const uint8_t status = targets[off + 11];  // pet filter: 1 animal, 0xFF no class yet
+    people += status == 0;
+    known &= status != 0xFF;
+  }
+  if (!known || people == people_count_sensor_->get_raw_state()) {
+    people_contradicted_ = false;
+  } else if (!people_contradicted_) {
+    people_contradicted_ = true;
+    people_contradicted_since_ = millis();
+  } else if (millis() - people_contradicted_since_ > SETTLE_MS) {
+    people_contradicted_ = false;
+    ESP_LOGD(TAG, "People count from the target records: %u", people);
+    people_count_sensor_->publish_state((float) people);
+  }
+}
+
 void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &payload) {
   // Payload: [SubID 2] [Type 0x06(BLOB2)] [Len 2] [data...]
   if (payload.size() < 6 || payload[2] != 0x06) {
@@ -2743,6 +2799,8 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
       }
     }
   }
+
+  check_people_count_(payload);
 
   if (heatmap_sensor_ != nullptr)
     heatmap_add_frame_(payload);

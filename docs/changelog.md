@@ -43,6 +43,12 @@ Compared with upstream it:
   output, so a report from before the reset can't be taken for a new one.
 - `radar_state` reads `Presence`, not `Ready`, when someone is there as the
   settings go out.
+- A radar frame that lost bytes on the wire no longer takes the next one with
+  it. The radar sends each presence change only once, so the second loss could
+  leave presence or a zone wrong until the next visit.
+- **Total People** corrects itself within a few seconds when a report was lost,
+  and works in **Fall + Positioning**, whose radar firmware never sends the
+  total.
 
 ## 2026-12-29: v2.7.1
 
