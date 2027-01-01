@@ -28,7 +28,13 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
-## Unreleased
+## 2027-01-01: v2.9.0
+
+Release v2.9.0.
+
+The radar viewer shows every single echo: on a radar screen, as Doppler, from
+the side, and as a list of the things that keep echoing. It is experimental
+and off by default. Nothing else changes for you if you leave it off.
 
 **Added**
 
