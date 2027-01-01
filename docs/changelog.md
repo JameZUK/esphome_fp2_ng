@@ -30,6 +30,13 @@ Compared with upstream it:
 
 ## Unreleased
 
+**Fixed**
+
+- A debug client that vanished in raw mode without closing its connection, such
+  as a laptop that goes to sleep, left the sensor without presence. The sensor
+  now drops a client after about a minute without an answer, and raw mode ends
+  with the last client (issue #109).
+
 ## 2026-12-29: v2.7.1
 
 Release v2.7.1.

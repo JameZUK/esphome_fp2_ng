@@ -641,7 +641,9 @@ aqara_fp2:
   with the API encryption key unless `key:` gives it its own. A client without
   the key is disconnected and gets nothing; everything after the handshake is
   encrypted. The build refuses a `debug_port` without `api: encryption:`. Up
-  to two clients; each must finish the handshake within 5 s.
+  to two clients; each must finish the handshake within 5 s. One that
+  disappears without closing the connection, such as a laptop that goes to
+  sleep, is dropped after about a minute.
 - **Read-only unless you allow commands.** `STATUS`, `HELP`, `SUB` and `UNSUB`
   always work. `commands: true` adds `TX <hex>` (raw bytes to the radar),
   `MODE RAW` / `MODE NORMAL` (the client takes over the radar UART: the

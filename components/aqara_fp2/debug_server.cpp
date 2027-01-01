@@ -25,6 +25,10 @@ static constexpr size_t MAX_RX_FRAME = 2048;     // largest frame a client may s
 static constexpr size_t PLAIN_CHUNK = 1024;      // plaintext per encrypted frame
 static constexpr size_t MAC_LEN = 16;            // ChaChaPoly tag
 static constexpr size_t MAX_QUEUED = 16384;      // per client, plaintext or wire; more = too slow
+// TCP keepalive: a client that vanished without closing is dropped after 60 s without an answer.
+static constexpr int KEEPALIVE_IDLE_S = 30;      // silence before the first probe
+static constexpr int KEEPALIVE_INTERVAL_S = 10;  // between probes
+static constexpr int KEEPALIVE_PROBES = 3;       // unanswered
 
 static const char *const CHANNEL_NAMES[] = {"targets", "events", "raw", "accel"};
 static constexpr size_t CHANNEL_COUNT = sizeof(CHANNEL_NAMES) / sizeof(CHANNEL_NAMES[0]);
@@ -167,6 +171,13 @@ void DebugServer::accept_clients_() {
       lwip_fcntl(fd, F_SETFL, flags | O_NONBLOCK);
     int nodelay = 1;
     lwip_setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+    // A client that left raw mode on and then vanished would keep it on for good: nothing is sent to it that
+    // could time out.
+    int keepalive = 1;
+    lwip_setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &keepalive, sizeof(keepalive));
+    lwip_setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &KEEPALIVE_IDLE_S, sizeof(KEEPALIVE_IDLE_S));
+    lwip_setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &KEEPALIVE_INTERVAL_S, sizeof(KEEPALIVE_INTERVAL_S));
+    lwip_setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &KEEPALIVE_PROBES, sizeof(KEEPALIVE_PROBES));
     slot->fd = fd;
     slot->state = State::HANDSHAKE;
     slot->since_ms = millis();
