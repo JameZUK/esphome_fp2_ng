@@ -141,11 +141,14 @@ What else it could do:
   the code has its own rule against a new track within 1.0 m of a confirmed
   person, and a tracked person also claims points up to 1 m away
   ([firmware.md](firmware.md#which-points-a-track-takes-0x6834)).
-- **The radar already prints what its tracker does.** The command 0x0901 with
-  the value 1 sends that text over the ESP32's link, between the radar's frames
-  (CONFIRMED on a radar with build 100). It needs no added code. Every frame
-  brings the number of points, and every track its position, signal strength,
-  zone and points. The value 2 or a radar reset ends it.
+- **The radar already prints what its tracker does**, without added code
+  (CONFIRMED on two sensors with build 100): every frame brings the number of
+  points, and every track its position, signal strength, zone and points. To see
+  it, use the component's [`radar_debug_switch`](configuration.md#radar-debug-text)
+  and the [radar viewer](dashboard.md#radar-viewer). Don't send 0x0901 = 1
+  yourself: the text then comes over the ESP32's link, but the radar stops
+  reporting presence, zones and people until the value changes or the radar
+  restarts ([why](protocol.md#radar-debug-text-0x0901)).
 
 ## Trying a change without flashing
 
@@ -236,10 +239,11 @@ private. The sensor reports nothing new while it is being read.
 
 ### Raw points from the stock firmware
 
-Build 100 already passes on every frame's points, but to its second UART, which
-the ESP32 can't read. One changed pointer sends them over the ESP32's link
-instead. On 2027-01-01 that gave 100 frames in 15 s with none missing, of which
-97 arrived undamaged (CONFIRMED, one sensor, empty room).
+Build 100 can already pass on every frame's points, but only while 0x0901 is 1,
+and to its second UART, which the ESP32 can't read. One changed pointer sends
+them over the ESP32's link instead. On 2027-01-01 that gave 100 frames in 15 s
+with none missing, of which 97 arrived undamaged (CONFIRMED, one sensor, empty
+room).
 
 1. Block the delayed save, as [above](#reading-the-radars-flash), so that the
    changed pointer isn't saved with the settings.
@@ -248,6 +252,11 @@ instead. On 2027-01-01 that gave 100 frames in 15 s with none missing, of which
    UART). On the sensor that was tried they were `0x0802A928` and `0x0802A934`,
    so a single byte differed.
 4. Send 0x0901 = 1. The task that sends the points runs only at exactly 1.
+
+**While it is 1, the radar sends no presence, zones or people.** The tracker
+then wakes the task with the points instead of the one with the reports
+([why](protocol.md#radar-debug-text-0x0901)). So this is a tool for
+experiments, not something to leave on.
 
 Per frame, little-endian:
 

@@ -28,6 +28,17 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
+## Unreleased
+
+**Documentation**
+
+- [Changing the radar's firmware](radar-modding.md), a new page for developers:
+  how s0meguy1 added raw points to the radar, the same addresses for build 100,
+  how to try a change in the radar's memory without flashing it, and how to get
+  a radar back after a bad flash.
+- [Radar firmware OTA](radar-ota.md) explains what the radar's first bootloader
+  does: it erases the three programs before it asks for the new ones.
+
 ## 2027-01-01: v2.8.0
 
 Release v2.8.0.
