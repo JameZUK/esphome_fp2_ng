@@ -57,6 +57,8 @@ and turns them off on the radar
 - **A ghost target.** Press **Delete False Targets**, or **Reset Absence** to
   force the radar's presence state to empty.
 - **Sensitivity too high.** Lower `presence_sensitivity` for the room or zone.
+- **The radar is gone.** Radar State says `Lost`, and presence keeps its last
+  state ([below](#radar-state-shows-no-response-or-lost)).
 
 ### People are missing from the card's map
 - **Report Targets is off.** Tap the card's live tracking button (crosshair), or set
@@ -163,6 +165,8 @@ retries every 10 minutes.
 - Without `radar_reset_pin: GPIO13` it can't reset the radar and only reports
   `Lost`. Add the pin.
 - The watchdog pauses while a debug-port client has raw mode on.
+- While it is `Lost`, presence keeps its last state, unless you set
+  [`presence_when_lost`](configuration.md#when-the-radar-is-lost).
 - If it stays `Lost`, power-cycle the sensor. Only if that fails, see
   [radar-ota.md](radar-ota.md).
 

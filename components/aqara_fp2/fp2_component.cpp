@@ -1758,6 +1758,8 @@ void FP2Component::handle_parsed_frame_(uint8_t type, AttrId attr_id,
 
   last_radar_frame_millis_ = millis();
   watchdog_resets_ = 0;
+  if (presence_unknown_)
+    publish_nobody_(false);  // the radar is back, and reports whoever it finds
 
   if (debug_mode_) {
     ESP_LOGI(TAG, "[DBG] RX frame: op=%d SubID=0x%04X len=%d", type, (uint16_t)attr_id, payload.size());
@@ -5051,7 +5053,7 @@ void FP2Component::check_radar_watchdog_() {
   if (reset_pin_ == nullptr) {
     // Can't reset it; just say so (once per silence window).
     ESP_LOGE(TAG, "No frame from radar for %us and no reset pin configured", (unsigned) (limit / 1000));
-    publish_radar_state_("Lost");
+    publish_lost_();
     watchdog_resets_ = 3;
     last_radar_frame_millis_ = now;
     return;
@@ -5059,13 +5061,66 @@ void FP2Component::check_radar_watchdog_() {
   watchdog_resets_++;
   if (watchdog_resets_ >= 3) {
     ESP_LOGE(TAG, "Radar silent after %u resets — reporting Lost, retrying every 10 min", watchdog_resets_);
-    publish_radar_state_("Lost");
+    publish_lost_();
   } else {
     ESP_LOGW(TAG, "No frame from radar for %" PRIu32 "s — resetting it (attempt %u)", SILENCE_MS / 1000, watchdog_resets_);
     publish_radar_state_("No response");
   }
   pulse_radar_reset_();
   reset_protocol_state_();
+}
+
+void FP2Component::publish_lost_() {
+  publish_radar_state_("Lost");
+  if (presence_when_lost_ != PresenceWhenLost::KEEP)
+    publish_nobody_(presence_when_lost_ == PresenceWhenLost::UNKNOWN);
+}
+
+// Everything that can say that somebody is there. A fall alarm isn't touched:
+// only the radar ends it.
+void FP2Component::publish_nobody_(bool unknown) {
+  auto binary = [unknown](binary_sensor::BinarySensor *s) {
+    if (s == nullptr)
+      return;
+    if (unknown) {
+      s->invalidate_state();
+      return;
+    }
+    s->publish_state(false);
+    // Before ESPHome 2026.11 a filter drops this "off" if "off" was also the
+    // last state before "unknown".
+    if (!s->has_state() && !s->state)
+      s->send_state_internal(false);
+  };
+  auto number = [unknown](sensor::Sensor *s) {
+    if (s != nullptr)
+      s->publish_state(unknown ? NAN : 0.0f);
+  };
+  auto text = [](text_sensor::TextSensor *s, const char *state) {
+    if (s != nullptr)
+      s->publish_state(state);
+  };
+  presence_unknown_ = unknown;
+  global_presence_active_ = false;
+  binary(global_presence_sensor_);
+  binary(global_motion_sensor_);
+  binary(sleep_presence_sensor_);
+  for (auto *z : zones_) {
+    binary(z->presence_sensor);
+    binary(z->motion_sensor);
+    binary(z->approach_sensor);
+    number(z->zone_people_count_sensor);
+    text(z->posture_sensor, "none");
+  }
+  number(people_count_sensor_);
+  number(peak_people_count_sensor_);
+  number(new_tracks_count_sensor_);
+  number(max_target_speed_sensor_);
+  number(max_target_snr_sensor_);
+  text(primary_posture_sensor_, "none");
+  text(proximity_event_sensor_, "none");
+  text(target_tracking_sensor_, EMPTY_TARGET_FRAME);
+  track_zone_.fill(0);
 }
 
 void FP2Component::trigger_reboot_sensor() {

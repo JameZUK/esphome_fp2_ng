@@ -30,6 +30,12 @@ Compared with upstream it:
 
 ## Unreleased
 
+**Added**
+
+- `presence_when_lost`: what presence says while the radar is `Lost`: its last
+  state as before (`keep`), `unknown` or `off`
+  ([configuration.md](configuration.md#when-the-radar-is-lost), issue #111).
+
 ## 2026-12-29: v2.7.1
 
 Release v2.7.1.
