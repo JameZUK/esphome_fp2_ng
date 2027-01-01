@@ -81,6 +81,7 @@ CONF_SENSITIVITY = "sensitivity"
 CONF_DEBUG_MODE = "debug_mode"
 CONF_EMULATE_STOCK = "emulate_stock"
 CONF_RADAR_RESET_PIN = "radar_reset_pin"
+CONF_PRESENCE_WHEN_LOST = "presence_when_lost"
 CONF_RADAR_FIRMWARE_URL = "radar_firmware_url"
 CONF_RADAR_FIRMWARE_UPDATE = "radar_firmware_update"
 CONF_MANIFEST_URL = "manifest_url"
@@ -170,6 +171,18 @@ SENSITIVITY_LEVELS = {
     "medium": 2,
     "high": 3,
 }
+
+PresenceWhenLost = aqara_fp2_ns.enum("PresenceWhenLost", is_class=True)
+PRESENCE_WHEN_LOST = {
+    "keep": PresenceWhenLost.KEEP,
+    "unknown": PresenceWhenLost.UNKNOWN,
+    "off": PresenceWhenLost.OFF,
+}
+
+
+def _presence_when_lost(value):
+    # YAML reads a bare `off` as false.
+    return cv.enum(PRESENCE_WHEN_LOST, lower=True)("off" if value is False else value)
 
 
 # The radar's grid is 20 rows x 16 columns of 0.5 m cells, and a target at
@@ -488,6 +501,8 @@ CONFIG_SCHEMA = cv.All(
             # FALL_SENSITIVITY (0x0123); the radar accepts 0..3.
             cv.Optional(CONF_FALL_DETECTION_SENSITIVITY): cv.int_range(min=0, max=3),
             cv.Optional(CONF_RADAR_RESET_PIN): pins.gpio_output_pin_schema,
+            # What presence, motion and the counts say while radar_state is Lost.
+            cv.Optional(CONF_PRESENCE_WHEN_LOST, default="keep"): _presence_when_lost,
             cv.Optional(CONF_RADAR_FIRMWARE_URL): cv.url,
             cv.Optional(CONF_RADAR_FIRMWARE_UPDATE): update.update_schema(
                 FP2RadarUpdate,
@@ -913,6 +928,7 @@ async def to_code(config):
     if CONF_RADAR_RESET_PIN in config:
         reset_pin = await cg.gpio_pin_expression(config[CONF_RADAR_RESET_PIN])
         cg.add(var.set_radar_reset_pin(reset_pin))
+    cg.add(var.set_presence_when_lost(config[CONF_PRESENCE_WHEN_LOST]))
 
     cg.add(var.set_mounting_position(config[CONF_MOUNTING_POSITION]))
     cg.add(var.set_left_right_reverse(config[CONF_LEFT_RIGHT_REVERSE]))

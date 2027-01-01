@@ -216,6 +216,9 @@ struct MapMountPref {
 
 enum class MapLayer : uint8_t { EDGE = 0, EXIT = 1, INTERFERENCE = 2 };
 
+// The YAML option presence_when_lost.
+enum class PresenceWhenLost : uint8_t { KEEP, UNKNOWN, OFF };
+
 class FP2Component;
 
 enum class DataType : uint8_t {
@@ -518,6 +521,7 @@ public:
   void set_disable_extended_reports(bool val) { disable_extended_reports_ = val; }
   bool extended_reports_disabled() const { return disable_extended_reports_; }
   void set_radar_reset_pin(GPIOPin *pin) { reset_pin_ = pin; }
+  void set_presence_when_lost(PresenceWhenLost val) { presence_when_lost_ = val; }
   void set_mounting_position(uint8_t pos) { mounting_position_ = pos; }
   void set_left_right_reverse(bool val) { left_right_reverse_ = val; }
 
@@ -1267,6 +1271,10 @@ protected:
   uint32_t last_radar_frame_millis_{0};
   uint8_t watchdog_resets_{0};             // consecutive resets without hearing back
   void check_radar_watchdog_();
+  PresenceWhenLost presence_when_lost_{PresenceWhenLost::KEEP};
+  bool presence_unknown_{false};           // until the radar answers again
+  void publish_lost_();                    // radar_state Lost, and presence_when_lost
+  void publish_nobody_(bool unknown);      // nobody is there, or nobody knows
   void pulse_radar_reset_();               // non-blocking 500 ms reset pulse
   // App.feed_wdt() is only meaningful on the main loop task; the staging task
   // isn't subscribed to the task watchdog and yields with delay() instead.

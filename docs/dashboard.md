@@ -117,8 +117,8 @@ zones can have any names. The map actions are named after the node name,
 - **Live tracking:** people appear only while it is on, and a banner says so
   when it is off and `auto_tracking` isn't set
   ([Live tracking](#live-tracking)).
-- **Chips:** Occupied or Clear, people count, Motion and Fall detected (only
-  while on), light level and mode. Tap a chip to open its entity.
+- **Chips:** Occupied, Clear or Unknown, people count, Motion and Fall detected
+  (only while on), light level and mode. Tap a chip to open its entity.
   - An amber **Radar 86 → 100** chip appears when the sensor's
     [radar firmware update entity](radar-ota.md#update-entity) has a newer
     build; during an update it shows the progress. Tapping it opens Home

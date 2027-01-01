@@ -60,6 +60,7 @@ The full block is in [install.md](install.md#5-write-a-first-config).
 | `accel` | ID | required | The `aqara_fp2_accel` component |
 | `uart_id` | ID | — | The radar UART (890000 baud) |
 | `radar_reset_pin` | pin | none | GPIO13. Needed by the watchdog, **Reset Radar** and radar OTA recovery |
+| `presence_when_lost` | `keep`, `unknown`, `off` | `keep` | What presence says while the radar is `Lost`. See [When the radar is lost](#when-the-radar-is-lost) |
 | `mounting_position` | `wall`, `left_corner`, `right_corner` | `left_corner` | Tells the radar how it is mounted (0x0170) and places the grids. See [Mounting](#mounting) |
 | `left_right_reverse` | bool | `false` | Mirror the map left to right (0x0122 = 1) |
 | `global_zone` | block | — | `presence_sensitivity` (`low`, `medium`, `high`; default `medium`; 0x0111) and the `presence` and `motion` entities |
@@ -614,6 +615,32 @@ mode except Fall Detection, whatever **Report Targets** says.
   reports `Lost` and retries every 10 minutes. Without a reset pin it only
   reports `Lost`. It runs in every mode and pauses while a debug-port client
   has raw mode on.
+- **Somebody who keeps still** is away after every start of the radar: a power
+  cut, **Reset Radar**, a mode change or the watchdog. The radar starts with an
+  empty memory and finds only people who move, so presence goes off and comes
+  back at their next movement.
+
+### When the radar is lost
+
+By default the entities keep their last state while `radar_state` is `Lost`.
+If somebody was there, they stay "occupied". `presence_when_lost` changes that:
+
+| Value | Presence, motion and approach | People counts, target speed and SNR |
+|-------|-------------------------------|-------------------------------------|
+| `keep` | Last state | Last value |
+| `unknown` | Unknown | Unknown |
+| `off` | Off | 0 |
+
+- `unknown` and `off` also empty the target list and set the postures to
+  `none`. A fall alarm stays: only the radar ends it.
+- When the radar answers again, presence is off until it reports somebody.
+- In Sleep Monitoring presence goes off sooner, after 60 s without a signal.
+- **`unknown` reaches only Home Assistant,** where the card says Unknown. MQTT,
+  the sensor's own web page and automations on the sensor keep the last state.
+  In Home Assistant, an automation that waits for `off` doesn't run, and the
+  HomeKit bridge shows the room as empty.
+- **`off` works everywhere,** but the lights also go out over somebody who is
+  still there.
 
 ## Debugging
 
