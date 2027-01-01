@@ -309,6 +309,12 @@ void FP2Component::setup() {
   }
 #endif
 
+  if (radar_debug_switch_ != nullptr) {
+    auto initial = radar_debug_switch_->get_initial_state_with_restore_mode();
+    radar_debug_ = initial.has_value() && *initial;  // init sends it
+    radar_debug_switch_->publish_state(radar_debug_);
+  }
+
   // GPIO Reset
   perform_reset_();
   publish_radar_state_("Booting");
@@ -405,6 +411,59 @@ void FP2PetFilterSwitch::write_state(bool state) {
   }
   this->parent_->set_pet_filter_enabled(state);
   this->publish_state(state);
+}
+
+bool FP2Component::set_radar_debug(bool enabled) {
+  if (enabled && radar_update_busy_()) {
+    ESP_LOGW(TAG, "Radar debug text: not turned on while the radar's firmware is being updated");
+    return false;
+  }
+  radar_debug_ = enabled;
+  radar_text_.clear();
+  if (init_done_)  // otherwise init sends it
+    enqueue_command_(OpCode::WRITE, AttrId::RADAR_TEXT_OUTPUT, (uint8_t) (enabled ? 1 : 2));
+  return true;
+}
+
+void FP2RadarDebugSwitch::write_state(bool state) {
+  if (this->parent_ != nullptr && this->parent_->set_radar_debug(state))
+    this->publish_state(state);
+  else
+    this->publish_state(false);
+}
+
+// A byte of the radar's debug text. Everything goes to the debug port. The log
+// gets what happened, and the tracks of one radar frame per second.
+void FP2Component::radar_text_byte_(uint8_t byte) {
+  if (!radar_text_.feed(byte))
+    return;
+  const std::string &line = radar_text_.line();
+  if (debug_wants_(DEBUG_CH_TEXT)) {
+    std::string json = "{\"t\":" + std::to_string(millis()) + ",\"type\":\"text\",\"text\":\"";
+    for (char c : line) {
+      if (c == '"' || c == '\\')
+        json.push_back('\\');
+      json.push_back(c);
+    }
+    json += "\"}\n";
+    debug_emit_(DEBUG_CH_TEXT, json.c_str(), json.size());
+  }
+  switch (radar_text_.kind()) {
+    case RadarText::Kind::FRAME:
+      radar_text_log_frame_ = millis() - radar_text_logged_ms_ >= 1000;
+      if (radar_text_log_frame_)
+        radar_text_logged_ms_ = millis();
+      break;
+    case RadarText::Kind::SAMPLE:
+      if (radar_text_log_frame_)
+        ESP_LOGD(TAG, "Radar: %s", line.c_str());
+      break;
+    case RadarText::Kind::EVENT:
+      ESP_LOGI(TAG, "Radar: %s", line.c_str());
+      break;
+    case RadarText::Kind::DETAIL:
+      break;
+  }
 }
 
 void FP2OperatingModeSelect::control(const std::string &value) {
@@ -1366,6 +1425,11 @@ void FP2Component::check_initialization_() {
     }
 
 
+    // The radar forgets this at each restart. It is also sent when off: after a
+    // restart of the ESP32 alone the radar may still be sending its text.
+    if (radar_debug_switch_ != nullptr)
+      enqueue_command_(OpCode::WRITE, AttrId::RADAR_TEXT_OUTPUT, (uint8_t) (radar_debug_ ? 1 : 2));
+
     // SLEEP_REPORT_ENABLE is NOT sent during init — set_operating_mode()
     // sends it together with WORK_MODE (9 = sleep, 3/8 = presence/fall).
 
@@ -1680,6 +1744,17 @@ void FP2Component::send_reverse_response_(AttrId attr_id, uint8_t byte_val) {
 }
 
 void FP2Component::handle_incoming_byte_(uint8_t byte) {
+  if (radar_debug_) {
+    // The radar sends its text between whole frames. A 'U' in it (0x55) looks
+    // like the start of a frame until the next byte.
+    if (state_ == VER_H && byte != 0x00) {
+      radar_text_byte_(0x55);
+      if (byte != 0x55)
+        radar_text_byte_(byte);
+    } else if (state_ == SYNC && byte != 0x55) {
+      radar_text_byte_(byte);
+    }
+  }
   parse_byte_(byte);
   if (!rx_damaged_.empty())
     parse_damaged_();
@@ -4416,6 +4491,43 @@ void FP2Component::ota_send_trigger_frame_() {
   flush();
 }
 
+// The radar's debug text must be off before the trigger: the 'C' in its
+// "FrameCount" would pass for the receiver's 'C', and the update would start
+// without the reset. Waits for the ACK. False: text may still be coming.
+// A radar that is down sends nothing, and one that already waits for an image
+// sends only 'C': neither is a reason to stop.
+bool FP2Component::ota_stop_radar_text_() {
+  if (!ota_radar_text_on_)
+    return true;
+  for (uint8_t attempt = 1; attempt <= OTA_TRIGGER_TRIES; attempt++) {
+    write_frame_(OpCode::WRITE, next_tx_seq_++, {0x09, 0x01, 0x00 /* UINT8 */, 0x02});
+    flush();
+    uint8_t win[14] = {0};  // last 14 bytes: the size of an ACK frame
+    bool running = false;
+    const uint32_t start = millis();
+    while (millis() - start < 1000) {
+      while (available()) {
+        uint8_t b;
+        read_byte(&b);
+        running |= b != 'C';
+        memmove(win, win + 1, sizeof(win) - 1);
+        win[sizeof(win) - 1] = b;
+        const uint16_t crc = crc16(win, 12);
+        if (win[0] == 0x55 && win[1] == 0x00 && win[2] == 0x01 && win[4] == (uint8_t) OpCode::ACK && win[8] == 0x09 &&
+            win[9] == 0x01 && win[11] == 0x00 && win[12] == (crc & 0xFF) && win[13] == (crc >> 8)) {
+          vTaskDelay(pdMS_TO_TICKS(200));  // a line it had already started
+          return true;
+        }
+      }
+      vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    if (!running)
+      return true;
+  }
+  ESP_LOGE(TAG, "[xfer] the radar didn't confirm that its debug text is off");
+  return false;
+}
+
 // Stock's trigger (CONFIRMED in fp2_aqara_fw1.bin): OtaTrigger_Write_0127
 // (0x400e6e8c) sends 0x0127 every 3 s, up to 3 times (0x400e6f04). On the
 // radar's status-0 ACK (0x400e6cc4) it clears its TX queue, pulses NRESET low
@@ -4860,6 +4972,16 @@ void FP2Component::trigger_radar_ota() {
   if (ota_transfer_task_running_) {
     ESP_LOGW(TAG, "OTA: transfer task already running, ignoring press");
     return;
+  }
+
+  // The OTA task turns the radar's debug text off, also when the command for
+  // that is still in the queue.
+  ota_radar_text_on_ = radar_debug_;
+  for (const auto &cmd : command_queue_)
+    ota_radar_text_on_ |= cmd.attr_id == AttrId::RADAR_TEXT_OUTPUT;
+  if (radar_debug_) {
+    radar_debug_ = false;
+    radar_debug_switch_->publish_state(false);
   }
 
   ota_spawn_transfer_task_();
@@ -5373,7 +5495,7 @@ void FP2Component::trigger_reboot_sensor() {
 
 void FP2Component::ota_transfer_task_run_() {
   ESP_LOGI(TAG, "[xfer] radar OTA: sending the 0x0127 trigger");
-  if (!ota_trigger_and_handshake_()) {
+  if (!ota_stop_radar_text_() || !ota_trigger_and_handshake_()) {
     ESP_LOGE(TAG, "[xfer] handshake failed — aborting");
     return;
   }

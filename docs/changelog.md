@@ -32,6 +32,10 @@ Compared with upstream it:
 
 **Added**
 
+- **Radar debug text** (`radar_debug_switch`, off by default): the ESPHome log
+  shows what the radar's tracker sees and, in English, why it deletes a track.
+  The debug port has every line on its new `text` channel
+  ([Radar debug text](configuration.md#radar-debug-text)).
 - **Whole map as YAML** on the map editor's **Sensor** tab: every zone and
   area, the mount and the changed settings, ready for your device config
   ([One source of truth](configuration.md#one-source-of-truth)).

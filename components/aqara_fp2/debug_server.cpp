@@ -30,8 +30,9 @@ static constexpr int KEEPALIVE_IDLE_S = 30;      // silence before the first pro
 static constexpr int KEEPALIVE_INTERVAL_S = 10;  // between probes
 static constexpr int KEEPALIVE_PROBES = 3;       // unanswered
 
-static const char *const CHANNEL_NAMES[] = {"targets", "events", "raw", "accel"};
+static const char *const CHANNEL_NAMES[] = {"targets", "events", "raw", "accel", "text"};
 static constexpr size_t CHANNEL_COUNT = sizeof(CHANNEL_NAMES) / sizeof(CHANNEL_NAMES[0]);
+static constexpr uint8_t ALL_CHANNELS = (1 << CHANNEL_COUNT) - 1;
 
 static std::string channel_list_(uint8_t mask) {
   std::string out = "[";
@@ -294,7 +295,7 @@ bool DebugServer::handle_frame_(Client &c, uint8_t *data, size_t len) {
     char hello[192];
     snprintf(hello, sizeof(hello),
              "{\"type\":\"hello\",\"proto\":1,\"channels\":%s,\"available\":%s,\"commands\":%s}\n",
-             channel_list_(c.channels).c_str(), channel_list_(0x0f).c_str(),
+             channel_list_(c.channels).c_str(), channel_list_(ALL_CHANNELS).c_str(),
              this->commands_allowed_ ? "true" : "false");
     this->reply_(c, hello);
     ESP_LOGI(TAG, "Debug port: client authenticated (%u connected)", (unsigned) this->client_count());
@@ -343,7 +344,7 @@ void DebugServer::handle_line_(Client &c, const std::string &line) {
           bool found = false;
           for (size_t k = 0; k < CHANNEL_COUNT; k++) {
             if (name == CHANNEL_NAMES[k] || (name == "all")) {
-              mask |= name == "all" ? 0x0f : (1 << k);
+              mask |= name == "all" ? ALL_CHANNELS : (1 << k);
               found = true;
               if (name != "all")
                 break;
@@ -351,7 +352,7 @@ void DebugServer::handle_line_(Client &c, const std::string &line) {
           }
           if (!found) {
             this->reply_(c, "{\"type\":\"error\",\"msg\":\"unknown channel; channels are targets, events, raw, "
-                            "accel, all\"}\n");
+                            "accel, text, all\"}\n");
             return;
           }
           name.clear();
@@ -372,7 +373,7 @@ void DebugServer::handle_line_(Client &c, const std::string &line) {
     this->reply_(c, std::string("{\"type\":\"help\",\"always\":[\"SUB <channels>\",\"UNSUB <channels>\",\"STATUS\","
                                 "\"HELP\"],\"with_commands\":[\"TX <hex>\",\"MODE RAW\",\"MODE NORMAL\","
                                 "\"RESET RADAR\",\"REBOOT ESP\"],\"channels\":") +
-                        channel_list_(0x0f) + ",\"commands\":" + (this->commands_allowed_ ? "true" : "false") + "}\n");
+                        channel_list_(ALL_CHANNELS) + ",\"commands\":" + (this->commands_allowed_ ? "true" : "false") + "}\n");
     return;
   }
   if (cmd != "STATUS" && !this->commands_allowed_) {

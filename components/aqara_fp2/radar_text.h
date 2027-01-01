@@ -1,0 +1,134 @@
+#pragma once
+
+// The radar's own debug text, which it sends between its frames while 0x0901
+// is 1. No ESPHome headers here: tests/test_radar_text.py builds this file on
+// its own.
+
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+namespace esphome {
+namespace aqara_fp2 {
+
+class RadarText {
+ public:
+  enum class Kind : uint8_t {
+    EVENT,   // something happened: a track started or ended, and why
+    FRAME,   // first line of a radar frame (every 150 ms)
+    SAMPLE,  // per frame: the number of points, and each track
+    DETAIL,  // per frame, of little use in a log: times, angles, filters
+  };
+
+  /// Takes one byte that belongs to no frame. True: a line is complete, and
+  /// line() and kind() describe it until the next call.
+  bool feed(uint8_t byte) {
+    if (byte != '\n' && len_ < sizeof(raw_)) {
+      if (byte != '\r')
+        raw_[len_++] = byte;
+      if (len_ < sizeof(raw_))
+        return false;
+    }
+    const size_t len = len_;
+    len_ = 0;
+    // Nothing, or a byte or two of noise while the radar restarts.
+    if (len == 0 || (len < 4 && raw_[0] >= 0x80))
+      return false;
+    decode_(len);
+    return true;
+  }
+
+  void clear() { len_ = 0; }
+  const std::string &line() const { return line_; }
+  Kind kind() const { return kind_; }
+
+ protected:
+  struct Message {
+    const char *gbk;
+    const char *english;
+    Kind kind;
+  };
+
+  bool starts_with_(const char *prefix) const { return line_.compare(0, strlen(prefix), prefix) == 0; }
+
+  bool contains_(size_t len, const char *needle) const {
+    const size_t n = strlen(needle);
+    for (size_t i = 0; i + n <= len; i++) {
+      if (memcmp(raw_ + i, needle, n) == 0)
+        return true;
+    }
+    return false;
+  }
+
+  void decode_(size_t len) {
+    // Zone Detection, the same bytes in builds 99 and 100 (GBK).
+    static const Message MESSAGES[] = {
+        {"\xC0\xD7\xB4\xEF\xC8\xAB\xC9\xA8\xC3\xE8", "Radar full scan", Kind::DETAIL},
+        {"\xBA\xBD\xBC\xA3\xC6\xF0\xCA\xBC\xA3\xAC\xD4\xCB\xB6\xAF\xB4\xCE\xCA\xFD\xCC\xAB\xC9\xD9",
+         "Deleted a new track: it moved too few times", Kind::EVENT},
+        {"\xC9\xBE\xB3\xFD\xB1\xBB\xD5\xDA\xB5\xB2\xC4\xBF\xB1\xEA", "Deleted a target that is hidden by another one",
+         Kind::EVENT},
+        {"\xC9\xBE\xB3\xFD\xD7\xEE\xBA\xF3\xD2\xBB\xB8\xF6\xC4\xBF\xB1\xEA", "Deleted the last target", Kind::EVENT},
+        {"\xC9\xBE\xB3\xFD\xBF\xD5\xB0\xD7\xC7\xF8\xD3\xF2\xC4\xBF\xB1\xEA", "Deleted a target in an empty area",
+         Kind::EVENT},
+        {"\xC9\xBE\xB3\xFD\xB3\xF6\xC8\xEB\xBF\xDA\xC4\xBF\xB1\xEA", "Deleted a target at an entrance", Kind::EVENT},
+        {"\xC9\xBE\xB3\xFD\xD0\xC2\xBA\xBD\xBC\xA3", "Deleted a new track: an old one takes its place", Kind::EVENT},
+        {"\xC9\xBE\xB3\xFD\xB8\xC9\xC8\xC5\xD4\xB4\xC4\xDA\xB5\xC4\xBA\xBD\xBC\xA3",
+         "Deleted a track in an interference source", Kind::EVENT},
+        {"\xC9\xBE\xB3\xFD\xB8\xC9\xC8\xC5\xD4\xB4\xC4\xDA\xB5\xC4\xB3\xA4\xCA\xB1\xBC\xE4\xBA\xBD\xBC\xA3",
+         "Deleted a long-lived track in an interference source", Kind::EVENT},
+        {"\xC9\xBE\xB3\xFD\xBC\xD9\xC4\xBF\xB1\xEA", "Deleted a false target: still for a long time", Kind::EVENT},
+        {"\xBC\xD3\xC8\xEB\xD5\xBD\xB6\xD3", "A track joined a group", Kind::EVENT},
+        {"\xC0\xD7\xB4\xEF\xD3\xD0\xC4\xBF\xB1\xEA\xD5\xDA\xB5\xB2", "A target is hidden", Kind::EVENT},
+        {"\xC3\xBB\xD3\xD0\xBF\xD5\xCF\xD0\xB5\xC4\xB9\xEC\xBC\xA3", "No free track left", Kind::EVENT},
+        {"\xD3\xD0\xC8\xCB\xD4\xB6\xC0\xEB\xC0\xD7\xB4\xEF", "Somebody is moving away from the radar", Kind::EVENT},
+        {"\xD3\xD0\xC8\xCB\xBD\xD3\xBD\xFC\xC0\xD7\xB4\xEF", "Somebody is coming closer to the radar", Kind::EVENT},
+        {"\xBD\xF8\xC8\xEB\xB2\xFA\xB2\xE2\xB8\xFA\xD7\xD9\xC4\xA3\xCA\xBD", "Factory test tracking mode", Kind::EVENT},
+    };
+    for (const auto &m : MESSAGES) {
+      if (contains_(len, m.gbk)) {
+        line_ = m.english;
+        kind_ = m.kind;
+        return;
+      }
+    }
+
+    line_.clear();
+    for (size_t i = 0; i < len; i++) {
+      const uint8_t c = raw_[i];
+      if (c >= 0x20 && c < 0x7F) {
+        line_.push_back(static_cast<char>(c));
+      } else if (c == '\t') {
+        line_.push_back(' ');
+      } else {  // text without a translation: look it up as GBK
+        char hex[5];
+        snprintf(hex, sizeof(hex), "\\x%02X", c);
+        line_ += hex;
+      }
+    }
+
+    kind_ = Kind::EVENT;
+    if (starts_with_("FrameCount=")) {
+      kind_ = Kind::FRAME;
+    } else if (starts_with_("dynamic point num=") ||
+               // Each track has two lines per frame. A bare "TID: UID:" is
+               // part of what it prints when a track starts.
+               (starts_with_("TID:") &&
+                (line_.find(" x:") != std::string::npos || line_.find("Dynamic:") != std::string::npos))) {
+      kind_ = Kind::SAMPLE;
+    } else if (starts_with_("Angle =") || starts_with_("afer background") || starts_with_("ALL_Target_angle=") ||
+               starts_with_("trackerProcessingTimeInUsec=") || starts_with_("usetime=")) {
+      kind_ = Kind::DETAIL;
+    }
+  }
+
+  uint8_t raw_[160];  // the longest text it prints per frame is about 90 bytes
+  size_t len_{0};
+  std::string line_;
+  Kind kind_{Kind::EVENT};
+};
+
+}  // namespace aqara_fp2
+}  // namespace esphome

@@ -120,6 +120,7 @@ entities can have any names.
 | `target_tracking` | text_sensor (diagnostic) | 0x0117 | Base64 target list for the card, while **Report Targets** is on. Up to 170,000 recorder rows a day if it is left on and people keep moving; see [how to keep it out of the database](dashboard.md#what-it-stores-in-home-assistant) | Targets |
 | `location_report_switch` | switch (configuration) | — | **Report Targets**: publish `target_tracking`. Off at boot. Doesn't affect counting. The card or the Aqara FP2 integration can turn it on just while someone is watching ([Live tracking](dashboard.md#live-tracking)) | Report Targets |
 | `pet_filter_switch` | switch (configuration) | 0x0163 | Pet and non-human target filter. Off at boot. While it is on, presence sensitivity is high whatever `presence_sensitivity` says ([Report enables](#report-enables)) | — |
+| `radar_debug_switch` | switch (configuration) | 0x0901 | The radar's own debug text, in the log and on the debug port. Off at boot ([Radar debug text](#radar-debug-text)) | — |
 | `occupancy_heatmap` | text_sensor (diagnostic) | 0x0117 | Per-minute summary of where people were and in which posture, for the card's [heat map](#occupancy-heat-map) | Occupancy Heatmap |
 | `operating_mode` | select | 0x0116 | Zone Detection, Fall Detection, Sleep Monitoring, Fall + Positioning | Operating Mode |
 | `aqara_fp2_accel.light_sensor` | sensor (lx) | OPT3001 | Ambient light, read about once a second, published on a change over 5%. Unknown after 30 reads in a row without an answer | Ambient Light |
@@ -687,7 +688,47 @@ Leave these off on a working device.
 | Option | Effect |
 |--------|--------|
 | `debug_mode: true` | Logs each frame sent and received, ACKs, the grids sent, the command queue and the radar's own debug strings (0x0201) |
+| `radar_debug_switch:` | A switch that has the radar explain what its tracker does, such as why it dropped somebody. See [Radar debug text](#radar-debug-text) |
 | `debug_port:` | An encrypted TCP port with live targets and events, raw radar traffic and raw accelerometer samples, and, if allowed, radar commands. See [Debug port](#debug-port) |
+
+### Radar debug text
+
+```yaml
+aqara_fp2:
+  radar_debug_switch:
+    name: "Radar Debug Text"  # off after every boot (restore_mode: ALWAYS_OFF)
+```
+
+While the switch is on, the radar sends its own debug text next to its normal
+reports, which keep working. The ESPHome log then shows:
+
+- **Why tracks come and go** (level INFO), as it happens. A new track has six
+  lines, from its first points to `Pose`. When the radar deletes a track it
+  says why, in Chinese, and the component translates it, for example:
+
+  ```
+  Radar: Deleted a new track: it moved too few times
+  Radar: Deleted a target at an entrance
+  ```
+
+- **What the radar sees** (level DEBUG), once a second: the number of moving
+  (`dynamic`) and still (`static`) points, then two lines for each track. `x`
+  and `y` are in metres from the sensor, `snr` is the signal strength. A track
+  without points for a while is dropped.
+
+  ```
+  Radar: dynamic point num=4 static point num=24
+  Radar: TID:  3 UID:2 x:-0.68 y:2.26 snr=  1612,zone= 1
+  Radar: TID:  3 UID:2 Dynamic:  4 Static:  3 State:255
+  ```
+
+For every line of every radar frame (one each 150 ms), use the
+[debug port's](#debug-port) `text` channel.
+
+The switch doesn't change what the radar detects and saves nothing in it. The
+component turns the text on again when the radar restarts, and off before it
+updates the radar's firmware. Tried with Zone Detection on radar build 100;
+the command is in all modes, but the translations are for Zone Detection.
 
 ### Debug port
 
@@ -730,6 +771,8 @@ aqara_fp2:
     frame the component sends (`"tx"`).
   - `accel`: raw accelerometer samples at 100 Hz. The accelerometer reads at
     that rate only while a client takes this channel.
+  - `text`: every line of the radar's debug text, while
+    [`radar_debug_switch`](#radar-debug-text) is on.
 - **Client.** `scripts/fp2_debug.py` needs the `noiseprotocol` package, which
   ESPHome installs:
 
