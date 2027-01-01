@@ -387,7 +387,11 @@ plant or other, up to 16.
 - **Shortcuts:**
   - A bed, sofa, chair, desk or table: **Make a zone from it** adds a zone
     covering it, named after it.
-  - A door: **Mark it as an entrance**.
+  - A door: **Mark it as an entrance** marks at least 4 cells along the wall
+    and 2 across it: one row on each side of the wall, which is where the
+    Excluded area begins. At a smaller entrance the radar notices some people up
+    to 2 s late. Erase the cells where somebody sits: in an entrance the radar
+    forgets people who keep still for 3 s.
   - A fan, curtain or plant: **Mark it as interference**.
 - **Saving:** objects are saved on the sensor and shown on every dashboard.
   They have no YAML version, so **Reset to YAML** keeps them. They stay where
@@ -458,7 +462,8 @@ a bar above the map:
 1. **Name:** the device's name in Home Assistant (needs an admin user).
 2. **Mounting:** the Sensor tab.
 3. **Room:** the Excluded tab with the Room tool, or Auto-detect.
-4. **Entrances:** doorways, with the Box tool.
+4. **Entrances:** doorways, with the Box tool: at least 4 cells wide and 2
+   deep, one row of them beyond the wall.
 5. **Furniture:** the Objects tab.
 6. **Zones:** draw them, or make them from the furniture.
 7. **Done:** **Save and finish**.

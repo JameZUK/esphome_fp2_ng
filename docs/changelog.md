@@ -121,6 +121,10 @@ Compared with upstream it:
   room when the mount changes. They keep their cells, which are then other
   places in the room: draw them again
   ([dashboard.md](dashboard.md#sensor-tab)).
+- **Mark it as an entrance** made an entrance that is too small for the radar:
+  people who came in appeared up to 2 s late. It now marks at least 4 cells
+  along the wall and 2 across it, one row on each side. For entrances made
+  earlier, press the button on the door again (issue #110).
 
 ## 2026-12-29: v2.7.1
 
