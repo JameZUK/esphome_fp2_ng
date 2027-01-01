@@ -355,7 +355,7 @@ sections:
       target:
         entity_id: button.fp2_bedroom_calibrate_interference
       confirmation:
-        text: Leave the room empty while it runs (about 10 s). Start?
+        text: Is the room empty, and will it stay empty for 25 s? The radar also learns what it sees as background. Start?
     icon: mdi:signal-off
     grid_options:
       columns: 6
@@ -386,7 +386,7 @@ sections:
       target:
         entity_id: button.fp2_bedroom_reset_absence
       confirmation:
-        text: Force the radar's presence to empty? In Sleep Monitoring the radar also saves and restarts.
+        text: Is the room empty? The radar's presence is forced to empty, and for 12 s the radar learns what it sees as background. It would ignore anyone who is there from then on, also after a restart. In Sleep Monitoring it also saves and restarts.
     grid_options:
       columns: 6
   - type: tile

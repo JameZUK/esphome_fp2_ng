@@ -25,6 +25,29 @@ and open issues. Every option is described in [configuration.md](configuration.m
   `Presence`. After a flash or OTA, presence reports can take 2–5 minutes;
   a power cycle can be faster.
 
+### Someone who sits down right away isn't noticed
+With an entrance grid, drawn or learned, the radar believes in somebody at once
+only if it first sees them at an entrance. Anywhere else they have to walk
+about 1 m first ([firmware.md](firmware.md#a-new-track)). At a
+desk under a wall-mounted sensor, or behind furniture, people can come into view
+only at their seat, and then nobody is there until they get up.
+
+Draw entrance cells 1 m to the side **and** 1 m further from the sensor than
+the seat, beyond the wall or where nobody stands: from there the seat counts as
+"at an entrance". Don't draw the seat itself as one: in an entrance the radar
+forgets somebody who keeps still after 3 s.
+
+### Presence goes off while someone sits still
+- **They sit outside every zone.** There the radar forgets a person 12 s after
+  the last movement it saw, 7.5 s when someone else is in the room, and up to
+  28 s when it has entrances, drawn or learned. Draw a zone over the seats, or
+  one over the whole room, at `high` sensitivity: in it they are kept for minutes
+  ([zones and grids](configuration.md#zones-and-grids)). After everyone has
+  left, presence then also stays on longer, unless the entrances are drawn.
+- **The radar has learned them as background.** That happens when Reset
+  Absence or Calibrate Interference runs while someone is in the room. Press
+  **Reset Absence** again with the room empty, and leave it empty for 17 s.
+
 ### Room boundaries: "no usable result"
 Calibrate Room Boundaries (the editor's **Auto-detect** for Excluded) ended
 with the radar marking every cell as outside the room. That happens when the
@@ -86,8 +109,9 @@ own `reboot_timeout` still restarts a device that has lost the network.
 - **Something moves** (fan, curtain, plant). With the room empty, press
   **Calibrate Interference**, or paint interference cells in the map editor.
 - **Targets beyond a wall or window.** Mark those cells as excluded.
-- **A ghost target.** Press **Delete False Targets**, or **Reset Absence** to
-  force the radar's presence state to empty.
+- **A ghost target.** Press **Delete False Targets**, or, **with the room
+  empty**, **Reset Absence**: the radar then also learns the ghost as
+  background.
 - **Sensitivity too high.** Lower `presence_sensitivity` for the room or zone.
 - **The radar is gone.** Radar State says `Lost`. Presence then reads unknown,
   unless you set `presence_when_lost: keep`

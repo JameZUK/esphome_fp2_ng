@@ -68,7 +68,7 @@ The full block is in [install.md](install.md#5-write-a-first-config).
 | `zone_slots` | 0–30 | 4 | Spare zones for the card's **Add zone**: zones added, named and deleted from the card with no YAML. See [Zones added from the card](#zones-added-from-the-card) |
 | `edge_grid` | grid | empty | Cells the radar ignores |
 | `interference_grid` | grid | empty | Spots with moving objects |
-| `exit_grid` | grid | empty | Entrances. Empty lets the radar learn them |
+| `exit_grid` | grid | empty | Entrances. Empty lets the radar learn them. A grid it has learned stays in force until you draw one |
 | `target_tracking_interval` | time | `500ms` | Minimum time between `target_tracking` publishes |
 | `heatmap_interval` | time | `60s` | How often `occupancy_heatmap` publishes a summary (10 s–10 min) |
 | `emulate_stock` | bool | `false` | Skip the init write burst in Sleep Monitoring. See [Sleep Monitoring setup](#sleep-monitoring-setup) |
@@ -120,7 +120,7 @@ entities can have any names.
 | `proximity_event` | text_sensor | 0x0103 | Decoded global movement/proximity event (`present`, `none`, `motion`, `approaching`, `receding`) | — |
 | `target_tracking` | text_sensor (diagnostic) | 0x0117 | Base64 target list for the card, while **Report Targets** is on. Up to 170,000 recorder rows a day if it is left on and people keep moving; see [how to keep it out of the database](dashboard.md#what-it-stores-in-home-assistant) | Targets |
 | `location_report_switch` | switch (configuration) | — | **Report Targets**: publish `target_tracking`. Off at boot. Doesn't affect counting. The card or the Aqara FP2 integration can turn it on just while someone is watching ([Live tracking](dashboard.md#live-tracking)) | Report Targets |
-| `pet_filter_switch` | switch (configuration) | 0x0163 | Pet and non-human target filter. Off at boot. While it is on, presence sensitivity is high whatever `presence_sensitivity` says ([Report enables](#report-enables)) | — |
+| `pet_filter_switch` | switch (configuration) | 0x0163 | Pet and non-human target filter. Off at boot. While it is on, someone first seen sitting or lying may not count as present, and presence sensitivity is high whatever `presence_sensitivity` says ([Report enables](#report-enables)) | — |
 | `radar_debug_switch` | switch (configuration) | 0x0901 | The radar's own debug text, in the log and on the debug port. Off at boot ([Radar debug text](#radar-debug-text)) | — |
 | `radar_debug_sensor` | text_sensor (diagnostic) | 0x0901 | The same text for the [radar viewer](dashboard.md#radar-viewer), one state per radar frame. Needs `radar_debug_switch`. Disabled in Home Assistant, and it should stay so | — |
 | `radar_debug_points` | boolean | — | Experimental: adds the radar's raw points to that text, for the viewer's [Echoes](dashboard.md#echoes) view. Needs `radar_debug_sensor` | `false` |
@@ -266,11 +266,11 @@ aqara_fp2:
 | Key | SubID | What it does | Name |
 |-----|-------|--------------|------|
 | `calibrate_edge` | 0x0150 → 0x0149 | Auto-detects the room boundary into the edge grid (below). About 27 s | Calibrate Room Boundaries |
-| `calibrate_interference` | 0x0139 → 0x0125 | Auto-detects interference into the interference grid. Leave the room empty while it runs. About 8 s | Calibrate Interference |
+| `calibrate_interference` | 0x0139 → 0x0125 | Auto-detects interference into the interference grid. **Leave the room empty for 25 s:** the grid comes after 8 s, then the radar learns the room's background for 12 s and saves it | Calibrate Interference |
 | `clear_edge` | 0x0107 | Sends an empty edge grid | Clear Room Boundaries |
 | `clear_interference` | 0x0110 | Sends an empty interference grid | Clear Interference |
-| `delete_false_targets` | 0x0160 | Deletes every current track (IDs 0–9), real people included. A person comes back once they move about 0.5 m; someone sitting still stays untracked until then | Delete False Targets |
-| `reset_absence` | 0x0113 | Forces the radar's presence state to empty. In Sleep Monitoring the radar also saves and restarts | Reset Absence |
+| `delete_false_targets` | 0x0160 | Deletes every current track (IDs 0–9), real people included. They come back within a second or two; with entrances drawn or learned, or while someone else is tracked, only after they move 0.5 to 1 m | Delete False Targets |
+| `reset_absence` | 0x0113 | **Press it only when the room is empty.** Forces the radar's presence state to empty; for the next 12 s the radar then learns what it sees as background, and ignores it from then on, also after a restart. If someone was there, press it again with the room empty, and leave it empty for 17 s. In Sleep Monitoring the radar also saves and restarts | Reset Absence |
 
 How the two auto-detections work (FW1, the Zone Detection radar image):
 
@@ -295,7 +295,9 @@ How the two auto-detections work (FW1, the Zone Detection radar image):
     along the far side wall, or draw the room in the map editor instead
     ([troubleshooting.md](troubleshooting.md#room-boundaries-no-usable-result)).
 - **Interference** runs for 50 frames, about 8 s. The radar reports no
-  people while it runs.
+  people while it runs. Then it learns what it sees as background for 80
+  frames, about 12 s, so leave the room empty for 25 s
+  ([firmware.md](firmware.md#still-for-an-hour-the-background-map)).
 - **No progress from the radar:** it sends only the result.
   - The component counts the radar's frames from its heartbeats (every 8
     frames), so it knows how far a run is and how long it has left.
@@ -453,6 +455,15 @@ leave less room under 30.
 **Don't fill `edge_grid` with `X`:** that hides the whole room. Mark only
 areas to ignore, such as space beyond a wall. The edge, interference and
 entrance grids are sent at every init, empty if not configured.
+
+**If a door leads into an Excluded area, draw an entrance over it:** over the
+last row of cells in the room and the first row of excluded cells beyond it (the
+grids may overlap). The row in the room is the one that counts. Without it, a
+zone that reaches up to the door keeps whoever has walked out for a minute or
+more. Make an entrance at least 2 m wide, to both sides of the door, and two
+cells (1 m) deep, and in a small room so wide that every place is near it: people
+who are first seen elsewhere have to move up to 1 m before they count
+([firmware.md](firmware.md#a-new-track)).
 
 ### Mounting
 
@@ -668,9 +679,9 @@ a big difference:
 
 - **Draw a zone over every seat and bed, at `high` sensitivity** (or with a
   `type` such as `sofa_area` or `bed`). Outside every zone, a still person
-  who gives the radar no points for about 7.5 s (12 s when alone) is
-  dropped. In a zone at `high` they stay tracked while they move now and
-  then (points in 1% of the last minute).
+  who gives the radar no points for about 7.5 s (12 s when alone, up to 28 s
+  with entrances) is dropped. In a zone at `high` they stay tracked while they
+  move now and then (points in 1% of the last minute).
 - **Arrive one at a time, and apart.** A second person is picked up only
   more than about 1.2 m from someone already tracked, and only once they
   have moved 0.5 m within about 2 s. Two people walking in together, or
