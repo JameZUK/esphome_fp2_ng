@@ -481,11 +481,30 @@ Learning it again does, with the room empty for 12 s and no radar restart for
 ### Delete False Targets
 
 0x0160 with a track slot deletes that track if it is a confirmed, visible
-person (`0x14638`). The component's button sends every slot, so it removes
-everyone tracked, real people included. Without an entrance grid, drawn or
-learned, they are back as soon as one frame has enough points of them, sitting
-or not. With one, or while someone else is tracked, they must move 0.5 to 1 m
-first.
+person (`0x14638`). If it was the only one, the radar reports an empty room
+with its next frame.
+
+**For any other track, one just found for instance, FW1 hangs** (CONFIRMED in
+the code of builds 99 and 100). Its loop over the tracks goes back to the
+start without moving on (`0x147ec`), in the task that receives commands
+(`0x1f2b1`, priority 4), which the tracker (`0x1a2bd`, priority 3) can't
+interrupt. The radar sends nothing more until it is reset; the component's
+watchdog does that after 60 s. A slot without a track does no harm.
+
+So the component deletes a track only in the moment after a target report
+(0x0117) that shows it. The radar reports only tracks it can delete, 2–36 ms
+into its 149 ms frame, and the tracker doesn't run again before the next one.
+Its debug text and raw points, while they are on, come before the report. At
+89 bytes per ms and with 100 points that makes the report about 30 ms later. A
+command that can't go out within 60 ms is dropped, and none is repeated: half a
+second later the slot may belong to a new track. The **Delete False Targets**
+button deletes everybody in this way, one with each report, real people
+included. Without an entrance grid, drawn or learned, they are back as soon as
+one frame has enough points of them, sitting or not. With one, or while someone
+else is tracked, they must move 0.5 to 1 m first.
+
+FW2 deletes every track, whatever the value (`0x1eed0` → `0x1c344`). FW3 only
+logs the command (`0x2e52c`).
 
 ## FW3 sleep and vital signs
 

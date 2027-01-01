@@ -10,6 +10,7 @@ then **Configuration** and **Dashboard**. The rest is reference.
 | [install.md](install.md) | Back up the stock firmware, flash ESPHome, install the card, recover a bricked unit |
 | [ota-migration.md](ota-migration.md) | Move a stock FP2 to ESPHome over the air, without opening the case, and back to stock the same way (`fp2-migrate`, with a spare ESP32 board from macOS, Windows or Linux, or a Linux Wi-Fi adapter) |
 | [configuration.md](configuration.md) | Look up a YAML option or entity, set up zones and grids, pick an operating mode, set up sleep monitoring |
+| [light-check.md](light-check.md) | Switch the light on again when the room stays dark although somebody has come in, with an FP2 or other sensors |
 | [dashboard.md](dashboard.md) | Use the Lovelace card and its map editor, set up live tracking and choose if positions are recorded, see what the radar sees in the radar viewer, build a dashboard, call the map API |
 | [naming.md](naming.md) | Choose a unit's names, have Home Assistant connect by name rather than IP, rename a unit that is in use |
 | [factory-data.md](factory-data.md) | Check or restore the per-unit calibration (`fctry` partition) |

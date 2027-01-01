@@ -11,6 +11,7 @@ protocol). Human docs start at [README.md](README.md); the full index is
 |------|------------|
 | `components/aqara_fp2/` | Main component: `__init__.py` (YAML schema, codegen), `fp2_component.cpp/.h` (UART protocol, init, reports, map API, radar OTA), `partitions_fp2.csv` |
 | `components/aqara_fp2_accel/` | Accelerometer, OPT3001 light sensor, factory calibration from `fctry` |
+| `components/light_check/` | Switches the light on again when the room stays dark. Any presence and light sensor, nothing of the FP2 |
 | `card.js` | Lovelace card (single file, no build step, installed from the Marketplace/HACS) |
 | `fp2-card-test.html` | Browser test page for the card: fake HA and sensor |
 | `example_config.yaml`, `examples/` | Device config, example dashboard, fctry restore fragment |

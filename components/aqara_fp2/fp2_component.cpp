@@ -73,12 +73,13 @@ struct ZoneTypeInfo {
   const char *key;
   uint8_t sensitivity;
 };
+static const uint8_t ZONE_TYPE_BED = 39;
 static const ZoneTypeInfo ZONE_TYPES[] = {
     {2, "television_area", 1},   {3, "sofa_area", 3},         {4, "fitness_area", 2},
     {5, "entertainment_area", 2}, {6, "reading_area", 3},     {7, "storage_area", 1},
     {9, "cloth_drying_area", 1}, {10, "green_plant_area", 1}, {11, "leisure_area", 1},
     {13, "dressing_table", 3},   {14, "closet", 1},           {15, "desk", 3},
-    {16, "deck_chair", 3},       {17, "wardrobe", 1},         {39, "bed", 3},
+    {16, "deck_chair", 3},       {17, "wardrobe", 1},         {ZONE_TYPE_BED, "bed", 3},
     {19, "dining_table", 3},     {20, "refrigerator", 2},     {21, "wine_cabinet", 2},
     {23, "shower_area", 2},      {24, "bathtub_area", 3},     {25, "toilet_area", 3},
     {27, "wash_basin", 2},       {28, "cooking_area", 1},     {30, "conference_table", 3},
@@ -1089,13 +1090,55 @@ void FP2DeleteFalseTargetsButton::press_action() {
 }
 
 void FP2Component::trigger_delete_false_targets() {
-  // 0x0160 deletes ONE track: its value is the target ID (stock range-checks
-  // < 10; FW1 FUN_00014590 deletes the matching track). The old code always
-  // sent 1, i.e. deleted track 1 only. Clear all ten; real people are
-  // re-acquired within a few frames.
-  ESP_LOGI(TAG, "Deleting all radar tracks (IDs 0-9)...");
-  for (uint8_t id = 0; id < 10; id++) {
-    enqueue_command_(OpCode::WRITE, AttrId::DELETE_FALSE_TARGETS, id);
+  if (active_scene_mode_ == 8 && radar_mode_ == 8) {  // selected, and the radar says it runs it
+    // The fall firmware deletes every track, whatever the value (FW2 0x1c344).
+    ESP_LOGI(TAG, "Deleting all radar tracks...");
+    enqueue_command_(OpCode::WRITE, AttrId::DELETE_FALSE_TARGETS, (uint8_t) 0);
+    return;
+  }
+  // Zone Detection: 0x0160 deletes ONE track, the one in that slot. Clear all
+  // that the radar reports, one with each report (delete_tracks_()); real
+  // people are found again when they move. While it tracks anybody, it reports
+  // every 0.75 s.
+  delete_slots_ = millis() - tracked_millis_ < TRACK_GAP_MS ? tracked_slots_ : 0;
+  ESP_LOGI(TAG, "Deleting all radar tracks (%d)...", __builtin_popcount(delete_slots_));
+}
+
+// Deletes the track in a slot. Only for a track in the 0x0117 frame that is
+// being handled now, because WRITE 0x0160 can hang FW1: for a track it can't
+// delete (just found, not confirmed yet) its loop over the tracks never moves
+// on (0x14638). The radar then sends nothing until the watchdog resets it. It
+// reports only tracks that it can delete, and its next frame is 149 ms away.
+// So the command goes out at once or not at all, and is never repeated.
+// Returns whether it was sent; the next report is another chance.
+bool FP2Component::delete_track_(uint8_t slot) {
+  if (!command_queue_.empty() || !radar_running_() || millis() - rx_empty_millis_ > DELETE_WITHIN_MS)
+    return false;
+  enqueue_command_(OpCode::WRITE, AttrId::DELETE_FALSE_TARGETS, slot);
+  if (command_queue_.empty())
+    return false;
+  command_queue_.back().once = true;
+  send_next_command_();
+  return true;
+}
+
+// For each 0x0117 frame: deletes the next track that the Delete False Targets
+// button is to clear.
+void FP2Component::delete_tracks_(const std::vector<uint8_t> &payload) {
+  const uint32_t now = millis();
+  if (now - tracked_millis_ >= TRACK_GAP_MS)
+    delete_slots_ = 0;  // the radar has restarted, or a report was lost: these are other tracks
+  tracked_millis_ = now;
+  tracked_slots_ = 0;
+  for (size_t i = 0, off = 6; i < payload[5] && off + 14 <= payload.size(); i++, off += 14) {
+    if (payload[off] < 10)
+      tracked_slots_ |= 1 << payload[off];
+  }
+  delete_slots_ &= tracked_slots_;  // the others have gone by themselves
+  if (delete_slots_ != 0) {
+    const uint8_t slot = __builtin_ctz(delete_slots_);
+    if (delete_track_(slot))
+      delete_slots_ &= ~(1 << slot);
   }
 }
 
@@ -1256,11 +1299,18 @@ void FP2Component::loop() {
     }
     bytes_read++;
   }
+  if (state_ == SYNC)  // no frame half-way
+    rx_empty_millis_ = millis();
 #ifdef USE_FP2_DEBUG_PORT
   // Send the bytes read in this pass as one raw-channel line.
   debug_flush_rx_burst_();
 #endif
 
+#ifdef USE_FP2_FINE_ZONES
+  // Only now: after a loop that was blocked the reports were still waiting.
+  if (fine_zones_millis_ != 0 && millis() - fine_zones_millis_ > FINE_ZONES_QUIET_MS)
+    clear_fine_zones_();
+#endif
 
   if (debug_mode_ && bytes_read > 0) {
     ESP_LOGD(TAG, "[DBG] rd=%d init=%d rdy=%d hb=%" PRIu32 " q=%d ack=%" PRIu32 " drop=%" PRIu32 " init@%" PRIu32,
@@ -1656,6 +1706,9 @@ void FP2Component::check_initialization_() {
           }
         }
       }
+#ifdef USE_FP2_FINE_ZONES
+      publish_fine_zones_(fine_zones_occupied_);
+#endif
 
       if (global_presence_sensor_ != nullptr) global_presence_sensor_->publish_state(global_presence_active_);
       if (global_motion_sensor_ != nullptr) global_motion_sensor_->publish_state(reported_.motion);
@@ -1749,10 +1802,10 @@ void FP2Component::process_command_queue_() {
           return;
         }
         cmd.retry_count++;
-        if (cmd.retry_count >= MAX_RETRIES) {
+        if (cmd.once || cmd.retry_count >= MAX_RETRIES) {
           diag_drops++;
-          ESP_LOGE(TAG, "### TIMEOUT DROP: 0x%04X after %d retries, queue=%d",
-                   (uint16_t) cmd.attr_id, MAX_RETRIES, (int)command_queue_.size());
+          ESP_LOGE(TAG, "### TIMEOUT DROP: 0x%04X after %d tries, queue=%d",
+                   (uint16_t) cmd.attr_id, cmd.retry_count, (int)command_queue_.size());
           if ((uint16_t) cmd.attr_id == 0x0116) {
             awaiting_mode_restart_ = false;  // never ACKed: stop waiting, init on next heartbeat
           }
@@ -2204,6 +2257,39 @@ void FP2Component::check_zone_presence_(FP2Zone *zone, const std::vector<uint8_t
   }
 }
 
+// For each 0x0117 frame: deletes a track that has nobody in it any more
+// (ghost_timeout, still_timeout, interference_timeout). Only in Zone Detection,
+// and only when the radar itself says it runs that: the fall firmware would
+// delete everybody, also somebody who lies on the floor.
+void FP2Component::delete_ghosts_(const std::vector<uint8_t> &payload) {
+  const bool zone_detection = radar_mode_ == 3 || radar_mode_ == 5;  // 5 runs FW1 too
+  if (!ghosts_.enabled() || active_scene_mode_ != 3 || (radar_mode_ != 0 && !zone_detection))
+    return;
+  GhostTracks::Target targets[GhostTracks::MAX_SLOTS];
+  size_t count = 0;
+  for (size_t off = 6; count < payload[5] && count < GhostTracks::MAX_SLOTS && off + 14 <= payload.size(); off += 14) {
+    auto word = [&payload, off](size_t i) {
+      return static_cast<int16_t>((static_cast<uint16_t>(payload[off + i]) << 8) | payload[off + i + 1]);
+    };
+    const bool bed = ghosts_.interference_timeout().ms != 0 &&
+                     std::any_of(zones_.begin(), zones_.end(), [&payload, off](const FP2Zone *zone) {
+                       return zone->type == ZONE_TYPE_BED && target_in_zone(&payload[off], *zone) != InZone::NO;
+                     });
+    targets[count++] = {payload[off], word(1), word(3), word(7), bed};
+  }
+  const int ghost = ghosts_.report(targets, count, exit_grid_.data(), interference_grid_.data(), millis());
+  for (const std::string &note : ghosts_.notes)
+    ESP_LOGI(TAG, "%s", note.c_str());
+  if (ghost < 0)
+    return;
+  if (!zone_detection) {
+    enqueue_read_(AttrId::WORK_MODE);  // its answer at the end of init was lost
+  } else if (delete_track_(ghost)) {
+    ESP_LOGI(TAG, "%s. Deleting it", ghosts_.describe(ghost).c_str());
+    ghosts_.deleting(ghost);
+  }
+}
+
 void FP2Component::handle_ack_(AttrId attr_id, const std::vector<uint8_t> &payload) {
   // ACK payload: [SubID][0x00][status]. Non-zero status has not been decoded
   // yet; log it so rejected WRITEs are visible.
@@ -2531,6 +2617,9 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
                     }
                 }
                 reported_.people = 0;
+#ifdef USE_FP2_FINE_ZONES
+                clear_fine_zones_();
+#endif
                 if (people_count_sensor_ != nullptr) {
                     people_count_sensor_->publish_state(0);
                 }
@@ -3120,6 +3209,13 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
     return;
   }
 
+  delete_tracks_(payload);
+  delete_ghosts_(payload);
+#ifdef USE_FP2_FINE_ZONES
+  if (active_scene_mode_ == 3)
+    update_fine_zones_(payload);
+#endif
+
   // Remember which zone the radar placed each track in (byte 13 of each
   // 14-byte target record); 0x0154 log lines use it. The same bytes give the
   // live per-zone people counts (0x0175 is a 60 s peak, 0x0155 a visit
@@ -3245,6 +3341,45 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
   }
 
 }
+
+#ifdef USE_FP2_FINE_ZONES
+void FP2Component::add_fine_zone(binary_sensor::BinarySensor *sensor, const std::vector<int16_t> &corners) {
+  std::vector<FineZones::Point> points;
+  for (size_t i = 0; i + 1 < corners.size(); i += 2)
+    points.push_back({corners[i], corners[i + 1]});
+  fine_zones_.add(std::move(points));
+  fine_zone_sensors_.push_back(sensor);
+}
+
+void FP2Component::update_fine_zones_(const std::vector<uint8_t> &payload) {
+  FineZones::Target targets[FineZones::MAX_SLOTS];
+  size_t count = 0;
+  for (size_t off = 6; count < payload[5] && count < FineZones::MAX_SLOTS && off + 14 <= payload.size(); off += 14) {
+    auto word = [&payload, off](size_t i) {
+      return static_cast<int16_t>((static_cast<uint16_t>(payload[off + i]) << 8) | payload[off + i + 1]);
+    };
+    targets[count++] = {payload[off], word(1), word(3), word(7), payload[off + 11]};
+  }
+  const uint32_t occupied = fine_zones_.report(targets, count);
+  if (occupied != fine_zones_occupied_) {
+    for (size_t i = 0; i < count; i++)
+      ESP_LOGD(TAG, "Fine zones: track %u at x %d, y %d cm", targets[i].slot, targets[i].x, targets[i].y);
+  }
+  fine_zones_millis_ = millis();
+  publish_fine_zones_(occupied);
+}
+
+void FP2Component::clear_fine_zones_() {
+  fine_zones_millis_ = 0;
+  publish_fine_zones_(fine_zones_.report(nullptr, 0));
+}
+
+void FP2Component::publish_fine_zones_(uint32_t occupied) {
+  fine_zones_occupied_ = occupied;
+  for (size_t i = 0; i < fine_zone_sensors_.size(); i++)
+    fine_zone_sensors_[i]->publish_state((occupied >> i & 1) != 0);  // drops repeats
+}
+#endif  // USE_FP2_FINE_ZONES
 
 bool FP2Component::posture_reports_wanted_() const {
   if (disable_extended_reports_)
@@ -3605,6 +3740,19 @@ void FP2Component::dump_config() {
   ESP_LOGCONFIG(TAG, "  Emulate Stock (skip init burst): %s", emulate_stock_ ? "ON" : "OFF");
   ESP_LOGCONFIG(TAG, "  Mounting Position: %d", mounting_position_);
   ESP_LOGCONFIG(TAG, "  Zones: %d", zones_.size());
+  auto log_timeout = [](const char *name, const GhostTracks::Timeout &timeout, const GridMap *grid, const char *missing) {
+    const bool drawn = grid == nullptr || std::any_of(grid->begin(), grid->end(), [](uint8_t b) { return b != 0; });
+    if (timeout.ms != 0)
+      ESP_LOGCONFIG(TAG, "  %s Timeout: %" PRIu32 " s%s%s", name, timeout.ms / 1000, timeout.log_only ? ", log only" : "",
+                    drawn ? "" : missing);
+  };
+  log_timeout("Ghost", ghosts_.ghost_timeout(), &exit_grid_, " (no effect: no entrance is drawn)");
+  log_timeout("Still", ghosts_.still_timeout(), nullptr, "");
+  log_timeout("Interference", ghosts_.interference_timeout(), &interference_grid_, " (no effect: no interference is drawn)");
+#ifdef USE_FP2_FINE_ZONES
+  for (auto *sensor : fine_zone_sensors_)
+    LOG_BINARY_SENSOR("  ", "Fine Zone", sensor);
+#endif
 #ifdef USE_FP2_DEBUG_PORT
   {
     ESP_LOGCONFIG(TAG, "  Debug Port: %u (Noise with the pre-shared key; commands %s; %s)",
@@ -5587,6 +5735,9 @@ void FP2Component::forget_radar_reports_() {
     global_presence_active_ = false;
   for (auto *z : zones_)
     z->presence = z->motion = z->approach = z->contradicted = false;
+#ifdef USE_FP2_FINE_ZONES
+  fine_zones_.report(nullptr, 0);
+#endif
   reported_ = {};
   text_route_ = TextRoute::NONE;  // its memory is as new
   radar_text_sent_ = false;
@@ -5698,6 +5849,10 @@ void FP2Component::publish_nobody_(bool unknown) {
     number(z->zone_people_count_sensor);
     text(z->posture_sensor, "none");
   }
+#ifdef USE_FP2_FINE_ZONES
+  for (auto *sensor : fine_zone_sensors_)
+    binary(sensor);
+#endif
   number(people_count_sensor_);
   number(peak_people_count_sensor_);
   number(new_tracks_count_sensor_);

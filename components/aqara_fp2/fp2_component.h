@@ -15,9 +15,13 @@
 
 #include "../aqara_fp2_accel/aqara_fp2_accel.h"
 #include "debug_server.h"
+#include "ghost_tracks.h"
 #include "radar_points.h"
 #include "radar_text.h"
 
+#ifdef USE_FP2_FINE_ZONES
+#include "fine_zones.h"
+#endif
 #ifdef USE_FP2_RADAR_UPDATE
 #include "esphome/components/update/update_entity.h"
 #endif
@@ -316,7 +320,7 @@ enum class AttrId : uint16_t {
     INTERFERENCE_AUTO_ENABLE        = 0x0139, // Enable interference auto-detection (BOOL)
     EDGE_AUTO_SET                   = 0x0149, // Auto-detected edge grid (BLOB2)
     EDGE_AUTO_ENABLE                = 0x0150, // Enable edge auto-detection (BOOL)
-    DELETE_FALSE_TARGETS            = 0x0160, // Delete one track: UINT8 target ID 0..9 (FW1 FUN_00014590)
+    DELETE_FALSE_TARGETS            = 0x0160, // Delete one track: UINT8 slot 0..9. Can hang FW1, see delete_track_()
     RESET_ABSENT_STATUS             = 0x0113, // BOOL: force "room empty" (FW1 FUN_00029180)
 
     // --- Location Tracking ---
@@ -391,6 +395,7 @@ struct FP2Command {
   uint8_t seq{0};  // sequence number of the last transmission
   bool init_burst{false};  // part of the init burst (see init_burst_done_())
   bool text_route{false};  // a step of RadarTextRoute
+  bool once{false};  // dropped, not sent again, when the radar doesn't ACK it
 };
 
 class FP2LocationSwitch : public switch_::Switch {
@@ -611,9 +616,21 @@ public:
   //void add_zone(uint8_t id, binary_sensor::BinarySensor *sens,
   //              const std::vector<uint8_t> &grid, uint8_t sensitivity);
   void set_zones(const std::vector<FP2Zone*> &zones);
+#ifdef USE_FP2_FINE_ZONES
+  // A zone of any shape. `corners`: x, y, x, y, ... in cm, as in 0x0117.
+  void add_fine_zone(binary_sensor::BinarySensor *sensor, const std::vector<int16_t> &corners);
+#endif
 
   void set_occupancy_heatmap_sensor(text_sensor::TextSensor *sensor) { heatmap_sensor_ = sensor; }
   void set_heatmap_interval(uint32_t ms) { heatmap_interval_ms_ = ms; }
+  // Deletes a track after this long without a sign of life (0 = never). Zone
+  // Detection only. log_only deletes nothing and logs what it would delete.
+  void set_still_timeout(uint32_t ms, bool log_only = false) { ghosts_.set_still_timeout(ms, log_only); }
+  // The same for a track that has been in interference cells, or near them
+  // without a sign of life, for this long.
+  void set_interference_timeout(uint32_t ms, bool log_only = false) { ghosts_.set_interference_timeout(ms, log_only); }
+  // The same for somebody who was last seen walking at a drawn entrance.
+  void set_ghost_timeout(uint32_t ms, bool log_only = false) { ghosts_.set_ghost_timeout(ms, log_only); }
   void set_target_tracking_sensor(text_sensor::TextSensor *sensor) {
     target_tracking_sensor_ = sensor;
   }
@@ -1165,6 +1182,29 @@ protected:
   bool people_contradicted_{false};        // the target records say another number,
   uint32_t people_contradicted_since_{0};  // since this millis()
   std::array<uint8_t, 10> track_zone_{};  // track ID -> zone ID from the latest 0x0117 frame (0 = none)
+  // Deleting tracks (0x0160): see delete_track_().
+  static constexpr uint32_t DELETE_WITHIN_MS = 60;
+  static constexpr uint32_t TRACK_GAP_MS = 2000;  // no 0x0117 frame for this long: the next one shows other tracks
+  bool delete_track_(uint8_t slot);
+  void delete_tracks_(const std::vector<uint8_t> &payload);
+  void delete_ghosts_(const std::vector<uint8_t> &payload);
+  GhostTracks ghosts_;
+  uint32_t rx_empty_millis_{0};       // when everything the radar had sent was read, to the end of a frame
+  uint32_t tracked_millis_{0};        // of the latest 0x0117 frame
+  uint16_t tracked_slots_{0};         // ... and its track slots, as bits
+  uint16_t delete_slots_{0};          // those the button still has to delete
+#ifdef USE_FP2_FINE_ZONES
+  // 0x0117 comes every 0.75 s while the radar tracks anybody. Without it for
+  // this long nobody is there, or the radar has restarted.
+  static constexpr uint32_t FINE_ZONES_QUIET_MS = 3000;
+  void update_fine_zones_(const std::vector<uint8_t> &payload);
+  void clear_fine_zones_();
+  void publish_fine_zones_(uint32_t occupied);
+  FineZones fine_zones_;
+  std::vector<binary_sensor::BinarySensor *> fine_zone_sensors_;  // in the same order
+  uint32_t fine_zones_occupied_{0};  // as bits
+  uint32_t fine_zones_millis_{0};    // of the latest 0x0117 frame; 0: cleared since
+#endif
   text_sensor::TextSensor *radar_software_sensor_{nullptr};
   binary_sensor::BinarySensor *fall_detection_sensor_{nullptr};
   binary_sensor::BinarySensor *fall_overtime_sensor_{nullptr};

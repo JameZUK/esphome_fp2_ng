@@ -106,12 +106,19 @@ Set `reboot_timeout: 0s` under `api:`, as in the example configs. The Wi-Fi's
 own `reboot_timeout` still restarts a device that has lost the network.
 
 ### Presence stays on in an empty room
-- **Something moves** (fan, curtain, plant). With the room empty, press
-  **Calibrate Interference**, or paint interference cells in the map editor.
+- **Something moves** (fan, curtain, plant, 3D printer). While it moves and the
+  room is empty, press **Calibrate Interference**, or paint interference cells in
+  the map editor. If presence still stays on after somebody has been near it, set
+  [`interference_timeout`](configuration.md#people-who-have-left) (experimental).
 - **Targets beyond a wall or window.** Mark those cells as excluded.
 - **A ghost target.** Press **Delete False Targets**, or, **with the room
   empty**, **Reset Absence**: the radar then also learns the ghost as
-  background.
+  background. If it is always somebody who has just walked out, draw the
+  entrance and try [`ghost_timeout`](configuration.md#people-who-have-left)
+  (experimental).
+- **A zone of type `bed`.** There the radar keeps whoever walked in for ever, also
+  when it didn't see them leave. Set
+  [`still_timeout`](configuration.md#people-who-have-left) (experimental).
 - **Sensitivity too high.** Lower `presence_sensitivity` for the room or zone.
 - **The radar is gone.** Radar State says `Lost`. Presence then reads unknown,
   unless you set `presence_when_lost: keep`

@@ -120,6 +120,20 @@ aqara_fp2:
   # to empty. Draw them in the card's map editor, or add them here as 14 rows
   # of 14 '.'/'X' characters (docs/configuration.md#zones-and-grids).
 
+  # Experimental. In a zone of type bed the radar keeps people for ever, also
+  # when it didn't see them leave. This deletes whoever it has seen nothing of
+  # for this long (docs/configuration.md#people-who-have-left).
+  # still_timeout: 2h
+  # Experimental. The same for whoever a running fan or 3D printer keeps, once
+  # its spot is marked as interference.
+  # interference_timeout: 1h
+  # Experimental. The radar can keep presence on for minutes after somebody has
+  # walked out. With an entrance drawn, this ends it. Try it with log_only first:
+  # it deletes nothing, and logs what it would delete.
+  # ghost_timeout:
+  #   time: 30s
+  #   log_only: true
+
   global_zone:
     presence_sensitivity: medium
     presence:
@@ -156,6 +170,12 @@ aqara_fp2:
         name: "Bed Posture"
       zone_map_sensor:
         name: "Bed Zone Grid"
+
+  # Zones of any shape, for places that 50 cm cells can't tell apart. Corners
+  # are [x, y] in cm (docs/configuration.md#fine-zones).
+  # fine_zones:
+  #   - name: "At the Desk"
+  #     corners: [[-40, 120], [60, 120], [60, 210], [-40, 210]]
 
   # Live map and modes
   target_tracking:
@@ -228,6 +248,18 @@ aqara_fp2:
     name: "Interference Grid"
 
   # Radar firmware updates and repair: docs/radar-ota.md
+
+# Switch the light on again when the room stays dark although somebody has come
+# in (docs/light-check.md). Add light_check to the components above, and give
+# Global Presence and Ambient Light these ids.
+# light_check:
+#   presence_sensor: global_presence
+#   light_sensor: ambient_light
+#   on_dark:
+#     - homeassistant.action:
+#         action: light.turn_on
+#         data:
+#           entity_id: light.bathroom
 
 binary_sensor:
   - platform: gpio

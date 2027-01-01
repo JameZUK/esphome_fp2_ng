@@ -40,6 +40,33 @@ Compared with upstream it:
 - The radar's [debug text](configuration.md#radar-debug-text), the
   [radar viewer](dashboard.md#radar-viewer) and its
   [Echoes](dashboard.md#echoes) also work with radar build 99.
+- `still_timeout` (experimental, off by default): deletes any track the radar
+  has seen nothing of for this long, for example 2 h. In a zone of type `bed`
+  at sensitivity high the radar keeps somebody for ever, also when they have
+  left unseen ([configuration.md](configuration.md#people-who-have-left)).
+- `interference_timeout` (experimental, off by default): deletes a track that for
+  this long only something in the interference cells has kept, such as a fan or a
+  3D printer, after somebody has walked away from it
+  ([configuration.md](configuration.md#people-who-have-left)).
+- `ghost_timeout` (experimental, off by default): the radar can keep presence on
+  for up to 5 minutes after somebody has walked out. This deletes the track of
+  somebody last seen walking at a drawn entrance, once the radar has seen nothing
+  of them for this long, for example 30 s
+  ([configuration.md](configuration.md#people-who-have-left)).
+- `log_only: true` for each of these three: it deletes nothing, and the log says
+  what it would have deleted and when somebody was next seen.
+- `light_check`, a component of its own: notices that the light didn't come on
+  when somebody walked in, and switches it on again. It works with any presence
+  sensor and light sensor ([light-check.md](light-check.md)).
+- `fine_zones`: zones of any shape, given by their corners in cm, for places
+  that the radar's 50 cm cells can't tell apart, such as a toilet and the sink
+  beside it ([configuration.md](configuration.md#fine-zones)).
+- Card: **Suggest zones** in the map editor adds draft zones where the heat map
+  shows that people stay, each with a name, a sensitivity and the reason. Check
+  them, then save. It needs `occupancy_heatmap` and 3 days of data. Days from
+  before the sensor's mount, mirror or position changed don't count; the
+  integration's heat-map history notes the first two
+  ([dashboard.md](dashboard.md#suggest-zones)).
 
 **Fixed**
 
@@ -59,6 +86,11 @@ Compared with upstream it:
   Firmware**) could restart the ESP32 on a busy sensor. Nothing else runs
   while the flash is being erased, and the pauses in between were too short
   for the main loop. They are longer now, which takes about 6 seconds more.
+- **Delete False Targets**, and the card's **Clear ghost targets**, could hang
+  the radar until the watchdog reset it a minute later: in Zone Detection it
+  can't delete a track it has only just found. The component now deletes only
+  what the radar reports, one track with each report
+  ([firmware.md](firmware.md#delete-false-targets)).
 
 **Docs**
 

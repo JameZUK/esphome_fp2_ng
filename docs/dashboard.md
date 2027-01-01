@@ -80,6 +80,7 @@ any with `entities: {<role>: <entity_id>}`.
 | `heart_rate`, `respiration` | `sensor…_heart_rate`, `sensor…_respiration_rate` | Sleep panel |
 | `sleep_state`, `sleep_presence` | `sensor…_sleep_state`, `binary_sensor…_sleep_presence` | Sleep panel |
 | `calibrate_edge`, `calibrate_interference` | `button…_calibrate_room_boundaries`, `button…_calibrate_interference` | Editor's Auto-detect |
+| `mounting_position`, `confirm_position` | `sensor…_mounting_position`, `button…_confirm_position` | [Suggest zones](#suggest-zones): when the sensor was last moved |
 | `clear_edge`, `clear_interference` | `button…_clear_room_boundaries`, `button…_clear_interference` | Re-reading the map after a Clear |
 
 Zone entities are matched by the friendly names `get_map_config` reports, so
@@ -263,6 +264,8 @@ the card asks the integration, and any range works. Without it, the card reads
 the recorder history of `occupancy_heatmap`, so it goes back only as far as
 the recorder keeps (its `purge_keep_days`), and says where the history starts.
 
+The map editor can [suggest zones](#suggest-zones) from it.
+
 ## Map editor
 
 ![Map editor, renaming the Desk zone: the tabs, tools and Save above the map](../images/card-editor.png)
@@ -327,6 +330,9 @@ left. It uses one of the sensor's spare zones
 - **Delete zone** removes a zone added this way and disables its entities.
 - Renaming a zone renames its entities too; their entity IDs stay.
 
+**Suggest zones**, next to it, adds zones where people stay
+([below](#suggest-zones)).
+
 With no spare zone left (or `zone_slots: 0`, or firmware older than this
 feature), **Add zone** draws the zone and **YAML** gives it, with its entities,
 to add under `zones:` after the existing zones and install. The radar takes at
@@ -370,6 +376,73 @@ most 30 zones.
   the mount.
 
 ![The Excluded tab: a strip by the window boxed out, with Auto-detect](../images/card-editor-excluded.png)
+
+### Suggest zones
+
+**Suggest zones** (on **Zones**) adds new zones where the
+[heat map](#heat-map) shows that people stay, because a zone is what keeps
+someone who sits still tracked
+([firmware.md](firmware.md#when-a-track-is-dropped)). Rename, repaint or
+delete them like zones you added yourself; **Undo** takes them all back.
+Nothing reaches the sensor until you press **Save**.
+
+- **What counts as a place:** somebody was in the same 25 cm square for 10
+  minutes in a day, or for one minute sitting or lying, on 3 different days of
+  the last 30. The range and filters picked in the heat map don't matter.
+- **How far:** the heat map covers the first 7 m from the sensor. Nothing is
+  suggested beyond that.
+- **What doesn't count:** walking through now and then, and one evening with
+  guests. Days count more than hours, so a desk used all day doesn't hide a
+  sofa used once a week.
+- **A busy walkway can show up.** The radar sometimes says that somebody who
+  passes is sitting, and where people walk a lot, that adds up to the minute.
+  Delete such a zone before you save.
+- **Area:** the cells where people were, with a margin of 25 cm. It keeps
+  clear of other zones, excluded cells, interference and the entrances you
+  drew.
+- **Name, type and sensitivity:** **Bed**, with the type Bed, where people
+  mostly lie; **Seat** where they stay for 15 minutes or more on a day of use,
+  or sit or lie at least half of the time; otherwise **Place**. Beds and seats
+  get High sensitivity, places Medium. In Zone Detection the radar never
+  reports lying, so set the type of a bed yourself.
+- **Why the length of the stay:** the radar can say "standing" nearly all the
+  time somebody sits at a desk. But the heat map can't tell 15 minutes at a
+  stove from 15 minutes on a chair, so a stove, a counter or a busy walkway can
+  be called Seat too. That is the smaller mistake: High keeps somebody who gives
+  no echo for up to a minute instead of half a minute
+  ([firmware.md](firmware.md#when-a-track-is-dropped)), while Medium can lose
+  somebody who sits still. Rename it and pick Medium if you like.
+- **Reason:** shown under each new zone, for example "36 h on 21 days, mostly
+  sitting". Two people for an hour count as two hours.
+- **Skipped spots:** nobody sits in exactly the same spot every day. Where
+  nearly all the time falls within half a metre, the card says where that is
+  and adds no zone: it is more likely a fan or a plant. If somebody does sit
+  there, add the zone yourself.
+- **Spare zones:** each suggestion takes one. The places used on the most days
+  come first, and the card says how many are left out.
+
+A curtain, a pet's bed or a reflection behind a wall can look like a person.
+Draw the room on **Excluded** first, and check every suggestion. Delete the
+ones that aren't places, and paint what moves there on **Interference**.
+
+**After the sensor was moved,** the same square of the heat map is another
+place in the room. Days from before the change don't count, and the card says
+from which date they do. This is how it knows:
+
+- **Mount and mirror:** the Aqara FP2 integration's
+  [heat-map history](home-assistant.md#heat-map-history) asks the sensor for
+  them once an hour. Without it, the card looks in the recorder's history of
+  the **Mounting Position** entity, which doesn't show a changed mirror.
+- **Position:** press **Confirm Position**
+  ([configuration.md](configuration.md#sensor-moved)) once the sensor is in its
+  new place. Days from before the last press don't count.
+
+Nothing else shows that a sensor was moved, for example to another room with
+the same mount. For up to 30 days, the card can then suggest zones where things
+used to be. Delete those.
+
+Without the Aqara FP2 integration's heat-map history, suggestions go back only
+as far as the recorder does.
 
 ### Objects tab
 
@@ -858,6 +931,8 @@ The response is `{"success": true, "map": {...}}`, with `map` as in
 | No posture icons | No zone has a `posture` entity, or `disable_extended_reports` is on |
 | Zones look shifted | Check `mounting_position` ([configuration.md](configuration.md#mounting)) |
 | "Configuration error" in place of the card, after a Home Assistant restart | Reload the page. The integration serves the card; a page opened while Home Assistant was still starting doesn't have it |
+| **Suggest zones** finds nothing, or says what is missing | It needs `occupancy_heatmap` and 3 different days on which people stayed in the same place ([Suggest zones](#suggest-zones)) |
+| **Suggest zones** adds a zone where nobody sits | A busy walkway, a curtain, a pet's bed, a reflection, or a place from before the sensor was moved. Delete the zone, exclude what lies outside the room, and paint what moves on **Interference** |
 | People or zone tags off the map in a wide column | Update to card 2.1.1; earlier cards misplaced them when the map was limited by screen height |
 
 | The radar viewer shows no data | The card says why: an option is missing from the YAML, the integration is too old, **Radar Debug Data** is enabled, the switch was turned off, or the sensor is offline. See [Set up the viewer](#set-up-the-viewer) |

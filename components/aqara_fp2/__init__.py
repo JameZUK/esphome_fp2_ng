@@ -21,6 +21,7 @@ from esphome.const import (
     CONF_NAME,
     CONF_PORT,
     CONF_SECOND,
+    CONF_TIME,
     CONF_MOTION,
     DEVICE_CLASS_TEMPERATURE,
     DEVICE_CLASS_OCCUPANCY,
@@ -69,12 +70,19 @@ CONF_MOUNTING_POSITION = "mounting_position"
 CONF_LEFT_RIGHT_REVERSE = "left_right_reverse"
 CONF_INTERFERENCE_GRID = "interference_grid"
 CONF_EXIT_GRID = "exit_grid"
+CONF_GHOST_TIMEOUT = "ghost_timeout"
+CONF_STILL_TIMEOUT = "still_timeout"
+CONF_INTERFERENCE_TIMEOUT = "interference_timeout"
+CONF_LOG_ONLY = "log_only"
 CONF_EDGE_GRID = "edge_grid"
 CONF_ZONES = "zones"
 CONF_ZONE_SLOTS = "zone_slots"
+CONF_FINE_ZONES = "fine_zones"
+CONF_CORNERS = "corners"
 CONF_SLOT = "slot"
 DEFAULT_ZONE_SLOTS = 4
 MAX_ZONES = 30  # zone IDs are 1..N and the radar accepts IDs up to 30 (0x0114)
+MAX_FINE_ZONES = 32  # FineZones::MAX_ZONES in fine_zones.h
 CONF_GRID = "grid"
 CONF_SENSITIVITY = "sensitivity"
 
@@ -187,6 +195,22 @@ PRESENCE_WHEN_LOST = {
 def _presence_when_lost(value):
     # YAML reads a bare `off` as false.
     return cv.enum(PRESENCE_WHEN_LOST, lower=True)("off" if value is False else value)
+
+
+def _track_timeout(**minimum):
+    """After how long without a sign of life a track is deleted, or only logged.
+
+    Either the time alone, or `time` and `log_only`. A day at most: longer has no
+    use, and from 50 days on the milliseconds don't fit into 32 bits.
+    """
+    time = cv.All(
+        cv.positive_time_period_milliseconds,
+        cv.Range(min=cv.TimePeriod(**minimum), max=cv.TimePeriod(hours=24)),
+    )
+    return cv.maybe_simple_value(
+        cv.Schema({cv.Required(CONF_TIME): time, cv.Optional(CONF_LOG_ONLY, default=False): cv.boolean}),
+        key=CONF_TIME,
+    )
 
 
 # The radar's grid is 20 rows x 16 columns of 0.5 m cells, and a target at
@@ -346,6 +370,17 @@ ZONE_ENTITIES_SCHEMA = cv.Schema(
 )
 ZONE_BASE_SCHEMA = ZONE_ENTITIES_SCHEMA.extend(
     {cv.Optional(CONF_PRESENCE_SENSITIVITY, default="medium"): cv.enum(SENSITIVITY_LEVELS)}
+)
+
+# Zones of any shape (docs/configuration.md#fine-zones). A corner is [x, y] in
+# cm, as in the radar's target reports (0x0117).
+def _corner(value):
+    x, y = cv.All(cv.ensure_list(cv.int_), cv.Length(min=2, max=2, msg="a corner is [x, y] in cm"))(value)
+    return [cv.int_range(min=-400, max=400)(x), cv.int_range(min=0, max=1000)(y)]
+
+
+FINE_ZONE_SCHEMA = binary_sensor.binary_sensor_schema(device_class=DEVICE_CLASS_OCCUPANCY).extend(
+    {cv.Required(CONF_CORNERS): cv.All([_corner], cv.Length(min=3, max=32))}
 )
 
 ZONE_SCHEMA = cv.All(
@@ -545,6 +580,17 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_INTERFERENCE_GRID): parse_ascii_grid,
             cv.Optional(CONF_EXIT_GRID): parse_ascii_grid,
             cv.Optional(CONF_EDGE_GRID): parse_ascii_grid,
+            # Deletes the track of somebody who was last seen walking at the drawn
+            # entrance (exit_grid), once the radar has seen nothing of them for this
+            # long. Shorter, and it would delete people who stop in the door.
+            cv.Optional(CONF_GHOST_TIMEOUT): _track_timeout(seconds=10),
+            # Deletes any track the radar has seen nothing of for this long. In a
+            # zone of type bed the radar keeps somebody for ever.
+            cv.Optional(CONF_STILL_TIMEOUT): _track_timeout(minutes=1),
+            # Deletes a track that only what moves in the interference cells, such
+            # as a fan, has kept for this long. Shorter, and it would delete people
+            # who do something to it.
+            cv.Optional(CONF_INTERFERENCE_TIMEOUT): _track_timeout(minutes=1),
 
             cv.Optional(CONF_TARGET_TRACKING): text_sensor_.text_sensor_schema(
                 icon="mdi:target-account", entity_category=ENTITY_CATEGORY_DIAGNOSTIC
@@ -655,6 +701,7 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_ZONES): cv.All(cv.ensure_list(ZONE_SCHEMA), cv.Length(max=MAX_ZONES)),
             # Spare zones for the card's Add zone (see _expand_zone_slots).
             cv.Optional(CONF_ZONE_SLOTS, default=DEFAULT_ZONE_SLOTS): cv.int_range(min=0, max=MAX_ZONES),
+            cv.Optional(CONF_FINE_ZONES): cv.All(cv.ensure_list(FINE_ZONE_SCHEMA), cv.Length(max=MAX_FINE_ZONES)),
 
             cv.Optional(CONF_RADAR_SOFTWARE_VERSION): text_sensor_.text_sensor_schema(
                 entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
@@ -1010,7 +1057,20 @@ async def to_code(config):
     if CONF_EDGE_GRID in config:
         cg.add(var.set_edge_grid(radar_grid(config[CONF_EDGE_GRID])))
 
+    for key, setter in (
+        (CONF_GHOST_TIMEOUT, var.set_ghost_timeout),
+        (CONF_STILL_TIMEOUT, var.set_still_timeout),
+        (CONF_INTERFERENCE_TIMEOUT, var.set_interference_timeout),
+    ):
+        if key in config:
+            cg.add(setter(config[key][CONF_TIME], config[key][CONF_LOG_ONLY]))
+
     cg.add(var.set_zones(zones))
+    if fine_zones := config.get(CONF_FINE_ZONES):
+        cg.add_define("USE_FP2_FINE_ZONES")
+        for zone_conf in fine_zones:
+            sens = await binary_sensor.new_binary_sensor(zone_conf)
+            cg.add(var.add_fine_zone(sens, [cm for corner in zone_conf[CONF_CORNERS] for cm in corner]))
 
     for key, (new, funcName) in SENSOR_MAP.items():
         if key in config:

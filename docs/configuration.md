@@ -66,9 +66,13 @@ The full block is in [install.md](install.md#5-write-a-first-config).
 | `global_zone` | block | — | `presence_sensitivity` (`low`, `medium`, `high`; default `medium`; 0x0111) and the `presence` and `motion` entities |
 | `zones` | list, max 30 | — | Detection zones. See [Zones and grids](#zones-and-grids) |
 | `zone_slots` | 0–30 | 4 | Spare zones for the card's **Add zone**: zones added, named and deleted from the card with no YAML. See [Zones added from the card](#zones-added-from-the-card) |
+| `fine_zones` | list, max 32 | — | Zones of any shape, for places that 50 cm cells can't tell apart. See [Fine zones](#fine-zones) |
 | `edge_grid` | grid | empty | Cells the radar ignores |
 | `interference_grid` | grid | empty | Spots with moving objects |
 | `exit_grid` | grid | empty | Entrances. Empty lets the radar learn them. A grid it has learned stays in force until you draw one |
+| `ghost_timeout` | time, 10 s–24 h | — (off) | Experimental. Deletes the track of somebody who has walked out by a drawn entrance, once the radar has seen nothing of them for this long. See [People who have left](#people-who-have-left) |
+| `still_timeout` | time, 1 min–24 h | — (off) | Experimental. Deletes any track the radar has seen nothing of for this long. For zones of type `bed`. See [People who have left](#people-who-have-left) |
+| `interference_timeout` | time, 1 min–24 h | — (off) | Experimental. Deletes a track that only what moves in the interference cells, such as a fan, has kept for this long. See [People who have left](#people-who-have-left) |
 | `target_tracking_interval` | time | `500ms` | Minimum time between `target_tracking` publishes |
 | `heatmap_interval` | time | `60s` | How often `occupancy_heatmap` publishes a summary (10 s–10 min) |
 | `emulate_stock` | bool | `false` | Skip the init write burst in Sleep Monitoring. See [Sleep Monitoring setup](#sleep-monitoring-setup) |
@@ -144,7 +148,9 @@ Light uses the unit's factory calibration when `fctry` is intact
 ([factory-data.md](factory-data.md)). Because the onboard LED shares the front
 window with the OPT3001, `pause_lux_on_led` (on by default) pauses lux
 sampling while GPIO14, GPIO26 or GPIO27 is lit and for 1.8 s afterwards,
-holding the last clean value until a fresh 800 ms conversion finishes.
+holding the last clean value until a fresh 800 ms conversion finishes. With
+[`light_check`](light-check.md) the sensor can tell that the light didn't come
+on when somebody walked in.
 
 ### Sensor moved
 
@@ -174,6 +180,8 @@ aqara_fp2_accel:
   you have drawn the map for a new position; saving a map doesn't do it for
   you. It averages ten steady seconds. If there are none within a minute, it
   keeps the old reference and logs a warning. Automations use `button.press`.
+  The card's [Suggest zones](dashboard.md#suggest-zones) leaves out the days
+  before the last press.
 - **Unknown** means that there is no reference yet, or that the accelerometer
   has given no usable reading for a minute.
 
@@ -269,7 +277,7 @@ aqara_fp2:
 | `calibrate_interference` | 0x0139 → 0x0125 | Auto-detects interference into the interference grid. **Leave the room empty for 25 s:** the grid comes after 8 s, then the radar learns the room's background for 12 s and saves it | Calibrate Interference |
 | `clear_edge` | 0x0107 | Sends an empty edge grid | Clear Room Boundaries |
 | `clear_interference` | 0x0110 | Sends an empty interference grid | Clear Interference |
-| `delete_false_targets` | 0x0160 | Deletes every current track (IDs 0–9), real people included. They come back within a second or two; with entrances drawn or learned, or while someone else is tracked, only after they move 0.5 to 1 m | Delete False Targets |
+| `delete_false_targets` | 0x0160 | Deletes every current track, one after the other, real people included. They come back within a second or two; with entrances drawn or learned, or while someone else is tracked, only after they move 0.5 to 1 m | Delete False Targets |
 | `reset_absence` | 0x0113 | **Press it only when the room is empty.** Forces the radar's presence state to empty; for the next 12 s the radar then learns what it sees as background, and ignores it from then on, also after a restart. If someone was there, press it again with the room empty, and leave it empty for 17 s. In Sleep Monitoring the radar also saves and restarts | Reset Absence |
 
 How the two auto-detections work (FW1, the Zone Detection radar image):
@@ -442,6 +450,61 @@ leave less room under 30.
   entities in Home Assistant yourself. `zone_slots: 0` turns the feature off;
   **Add zone** then gives YAML to add instead.
 
+### Fine zones
+
+The radar's zones are made of cells half a metre wide. In a small room that
+is too coarse: a toilet and a sink can share a cell. But the radar also
+reports in cm where each person is, and `fine_zones` compares those places
+with shapes of your own:
+
+```yaml
+aqara_fp2:
+  fine_zones:
+    - name: "At the Sink"
+      corners: [[100, 80], [180, 80], [180, 150], [100, 150]]
+    - name: "At the Toilet"
+      corners: [[100, 155], [150, 155], [180, 190], [180, 240], [100, 240]]
+```
+
+Each one is an occupancy sensor and takes the options of any ESPHome binary
+sensor, such as `filters`. `corners` lists 3 to 32 corners in order around
+the zone, each as `[x, y]` in cm: y is the distance out from the sensor, and
+x runs across it, from 400 at column 0 of a 20 × 16 grid to −400.
+
+**Measure the places, don't take them from a floor plan.** Stand, or sit,
+where people do and read x and y with
+[`fp2_debug.py`](../scripts/README.md#fp2_debugpy), which prints them live.
+The radar sees the upper body and is 10–30 cm off, for a child not by the same
+amount as for a grown-up, and a person who keeps still stays at one place to
+the cm. Places less than about 30 cm apart can't be told apart.
+
+- **On** with the first report from inside. Places come every 0.75 s, and a
+  person who walks is about a metre further on by then. So a zone that lies
+  between two places counts too: it is on for the second report, usually
+  0.75 s, when they have just left it. To leave out people who only walk
+  through, add the filter `delayed_on: 2s`.
+- **Off** when it reports them more than 15 cm outside, when it stops
+  tracking them, or 3 s after its last report. How long it keeps somebody who
+  sits still is up to the radar's own zones, so draw one at `high` over the
+  whole area ([Counting more than one person](#counting-more-than-one-person)).
+- **Only a sign of life puts somebody into a zone.** The radar goes on reporting
+  people it has lost, now and then at a place where they were before. So a
+  report with speed 0 doesn't count, nor does a step of more than 70 cm back
+  the way they came. Somebody who turns round and walks back that fast is in
+  again one report later.
+- **Animals don't count** while `pet_filter_switch` is on. A person who is new
+  counts once the radar has decided about them, at least 1.3 s after its first
+  report.
+- **What it gets wrong.** The radar reports somebody new after about a second
+  of walking, so a zone right at the door may lie behind them by then. When
+  two people meet, it sometimes takes one for the other, and a zone between
+  them comes on for 0.75 s.
+- Each time a fine zone changes, the log (level `DEBUG`) says where everybody
+  is.
+
+Fine zones work in Zone Detection. They don't count towards the radar's 30
+zones, and the card doesn't show them.
+
 ### Grid types
 
 | Grid | Key | SubID | Set cells mean | If unset |
@@ -464,6 +527,145 @@ more. Make an entrance at least 2 m wide, to both sides of the door, and two
 cells (1 m) deep, and in a small room so wide that every place is near it: people
 who are first seen elsewhere have to move up to 1 m before they count
 ([firmware.md](firmware.md#a-new-track)).
+
+### People who have left
+
+In a zone of type `bed` at sensitivity `high` the radar keeps somebody who
+walked in for ever, even if it gets no points of them
+([firmware.md](firmware.md#when-a-track-is-dropped)). A bed needs that. It also
+helps at a desk right under the sensor, where the radar can see nothing of
+somebody for ten minutes. But when it doesn't notice them getting up and
+leaving, presence stays on. `still_timeout` ends that:
+
+```yaml
+aqara_fp2:
+  still_timeout: 2h
+```
+
+It deletes any track, wherever it is, once the radar has seen nothing of it for
+this long. Every sign of life starts the time again.
+
+- **Experimental,** and off by default: it can delete somebody who is still
+  there.
+- **Choose hours, not minutes.** Somebody asleep, or at such a desk, can go
+  without a sign of life for longer than you think. In a simulation with the
+  radar's own code, somebody worked at a desk almost under the sensor, in a
+  zone of type `bed`. `30min` removed them while they were still there in 10 of
+  24 stays of 40 minutes, `2h` in 3 of 24 stays of 4 hours.
+- **Whoever is deleted while still there** may have to move 0.5 to 1 m before the
+  radar takes them for a person again
+  ([firmware.md](firmware.md#delete-false-targets)). At a seat that it hardly sees,
+  that can last until they get up.
+- **Zone Detection only.** The other modes ignore it.
+
+**Fans, 3D printers and other things that keep moving.** Interference cells stop
+such a thing from becoming a person by itself. But when somebody has been near it
+and walks away, their track can stay behind, either on the thing or where they
+were last seen beside it. It then keeps the track, and presence, for as long as
+it runs. `interference_timeout` ends that:
+
+```yaml
+aqara_fp2:
+  interference_timeout: 1h
+```
+
+It deletes a track that for this long has been nowhere but in interference cells,
+or within 1.5 m of them without a sign of life.
+
+- **Experimental,** off by default, and for Zone Detection only, as above.
+- **Mark only the thing that moves.** The component can't tell somebody who works
+  on the printer from the printer. Up to 25 cm beside a marked cell counts as in
+  it.
+- **What `1h` means for people.** Somebody 40 cm from a fan with a sign of life
+  every 5 minutes, or 1 m from it with one every 13 minutes, was never deleted in
+  8 simulated hours. Only somebody in the marked cells for the whole hour, or
+  within 1.5 m of them without any sign of life, was. Whoever is deleted there is
+  mostly found again only when they walk away.
+- **It needs interference cells.** Press **Calibrate Interference** while the
+  thing is running and the room is empty, or paint them in the card.
+- **A zone of type `bed` is left alone:** somebody may sleep beside a fan. There
+  `still_timeout` is the limit.
+
+**Doors.** The radar forgets a person within seconds when it loses them in an
+entrance cell. When it loses them one step before that, inside a zone, it waits up
+to 5 minutes for them, as it does for somebody who sits still. And when something
+else moves close to them on their way out, such as the door they open, it can put
+them back to where they last stood. `ghost_timeout` ends that:
+
+```yaml
+aqara_fp2:
+  ghost_timeout: 30s
+```
+
+It deletes the track of somebody who was last seen walking, within 25 cm of an
+entrance, once the radar has seen nothing of them for this long.
+
+- **Experimental,** off by default, and for Zone Detection only, as above. It has
+  to guess more than the other two, so try it with `log_only` first (below).
+- **It needs a drawn entrance:** `exit_grid`, or the card's map editor. The
+  entrances the radar learns by itself don't count. Draw every door, at least 2 m
+  wide and 1 m deep ([Grid types](#grid-types)).
+- **Keep entrance cells a metre away from seats.** Somebody who comes to a desk
+  right beside one, and then sits still, looks like somebody who walks out.
+- **30 s is a good start.** The radar sees somebody in the room again after a few
+  seconds, but it can take half a minute. The shorter the time, the more often it
+  is wrong.
+- **People who stay are mostly left alone,** at the door as well: they stop, and
+  are still seen moving for a moment after that.
+- **Where it can be wrong:** somebody walks to the door and stands there without
+  the slightest movement, from the first moment and for the whole time. Or they
+  turn round there, hurry back into the room and then don't move at all. In a
+  simulation with the radar's own code, 144 people stopped in the doorway and
+  hardly moved for 5 minutes. Presence was off for more than a minute over 14 of
+  them, and over 4 without the option.
+- **How often it was right:** on ten sensors in one home, with `30s` for two days,
+  in 26 of the 29 cases that could be checked. Two of the other three people sat
+  at a desk beside an entrance cell, and one stood still at the door.
+
+Each time one of the three deletes a track, the log says so (tag `aqara_fp2`):
+
+```
+Track 1: nobody seen for 7200 s, last here (x 110, y 240 cm). Deleting it
+Track 0: nothing but interference for 3600 s, last here (x 30, y 280 cm). Deleting it
+Track 2: nobody seen for 30 s, last walking at the entrance (x 20, y 310 cm). Deleting it
+```
+
+**Try it out first: `log_only`.** Each of the three can delete nothing, and only
+write down what it would delete and when somebody was next seen:
+
+```yaml
+aqara_fp2:
+  ghost_timeout:
+    time: 30s
+    log_only: true
+```
+
+```
+Track 0: nobody seen for 30 s, last walking at the entrance (x 20, y 310 cm). Would delete it (log_only)
+Track 0: seen again after 155 s (x 30, y 180 cm)
+```
+
+The second line says when this track moved again, and where. In the middle of the
+room they had been there all the time, and the option would have been wrong. At
+the door it can also be somebody who comes in: the radar then often goes on with
+the old track.
+
+When the radar has dropped the track by itself, there are two other lines. The
+next person can be the same one or somebody else:
+
+```
+Track 0: gone after 300 s, not seen again
+Track 0: next person after 930 s: track 2 (x 10, y 330 cm)
+```
+
+- **The log can't tell who it was.** Compare the times with a door sensor, or with
+  what you remember.
+- **The seconds** count from the last sign of life. For `interference_timeout`
+  they count from when the track was last clear of the marked cells.
+- **To collect this for days,** let Home Assistant keep the log: turn on
+  **Subscribe to logs from the device** in the options of the sensor's ESPHome
+  entry, and set `homeassistant.components.esphome: info` under `logger: logs:` in
+  Home Assistant's configuration.
 
 ### Mounting
 
@@ -759,6 +961,8 @@ presence reads *unknown*. `presence_when_lost` changes that:
   `none`. A fall alarm stays: only the radar ends it.
 - When the radar answers again, presence is off until it reports somebody.
 - In Sleep Monitoring presence goes off sooner, after 60 s without a signal.
+- [Fine zones](#fine-zones) go off 3 s after the last report, also with `keep`.
+  With `unknown` they are unknown too while it is `Lost`.
 - **`unknown` reaches only Home Assistant,** where the card says Unknown. MQTT,
   the sensor's own web page and automations on the sensor keep the last state.
   In Home Assistant, an automation that waits for `off` doesn't run: to switch
