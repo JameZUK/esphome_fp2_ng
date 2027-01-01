@@ -745,7 +745,8 @@ echo it picks out of a frame, with its place, speed and strength, for the
 viewer's [Echoes](dashboard.md#echoes) view. In the text each frame then has a
 line `Points <frame> <moving> <still> <data>`. It takes eight more changed bytes
 in the radar's memory, and presence, zones and people counts go on with it. So
-far it has been tried on one sensor, for minutes at a time.
+far it has been tried on one sensor, for minutes at a time, with hardly anybody
+in the room.
 
 The switch doesn't change what the radar detects, and it writes nothing to the
 radar's flash. The radar can send its text to the ESP32 or its reports, but not

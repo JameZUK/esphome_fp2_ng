@@ -35,7 +35,9 @@ Compared with upstream it:
 - **Radar viewer: Echoes.** Every single echo the radar picks up, as a radar
   screen with an afterglow, as Doppler, from the side, and as a list of the
   things that keep echoing. It needs the new option `radar_debug_points`, which
-  is experimental and off by default ([Echoes](dashboard.md#echoes)).
+  is experimental and off by default ([Echoes](dashboard.md#echoes)). The idea
+  comes from s0meguy1's raw points
+  ([#105](https://github.com/JameZUK/esphome_fp2_ng/pull/105)).
 
 **Fixed**
 
