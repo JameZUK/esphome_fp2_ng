@@ -13,6 +13,7 @@ enum DebugChannel : uint8_t {
   DEBUG_CH_EVENTS = 1 << 1,   // presence, motion, zones, people, posture, vitals, temp, radar debug strings
   DEBUG_CH_RAW = 1 << 2,      // every UART byte from the radar and every frame the component sends
   DEBUG_CH_ACCEL = 1 << 3,    // raw accelerometer samples at 100 Hz
+  DEBUG_CH_TEXT = 1 << 4,     // the radar's own debug text, while radar_debug_switch is on
 };
 
 }  // namespace aqara_fp2

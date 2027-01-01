@@ -35,7 +35,7 @@ import time
 PROTOCOL = b"Noise_NNpsk0_25519_ChaChaPoly_SHA256"
 PROLOGUE = b"fp2-debug-port/1"
 DEFAULT_PORT = 6060
-CHANNELS = ("targets", "events", "raw", "accel")
+CHANNELS = ("targets", "events", "raw", "accel", "text")
 
 
 class DebugPortError(Exception):

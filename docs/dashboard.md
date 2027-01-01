@@ -2,7 +2,9 @@
 
 This page covers the **Aqara FP2** Lovelace card: installing it, its options,
 what it shows, the map editor, the example dashboard and the map API behind
-them. It's for anyone putting an FP2 on a dashboard or scripting its map.
+them. It's for anyone putting an FP2 on a dashboard or scripting its map. A
+second card, the [radar viewer](#radar-viewer), shows why the radar does or
+doesn't see somebody.
 
 ## Install the card
 
@@ -489,6 +491,143 @@ Saved grids replace the YAML ones until that YAML grid changes
 there are come from the YAML and `zone_slots`. Without
 `set_map_config`, **Save** and **Reset to YAML** are disabled; **YAML** works.
 
+## Radar viewer
+
+![The radar viewer's map: two people with their trails, something by the window that the radar keeps dropping, the tracks as a table, the points per radar frame and what happened](../images/card-radar.png)
+
+The **Aqara FP2 radar viewer** is a card of its own for finding out why the
+radar misses somebody, sees somebody who isn't there or lets go of somebody.
+It shows the radar's [debug text](configuration.md#radar-debug-text) live.
+Nothing is recorded, and the radar only sends the text while a viewer is open.
+
+| You want to know | Open |
+|------------------|------|
+| What does the radar see right now? | [Map](#map-view) |
+| Why did the light go off, or stay on? | [Timeline](#timeline) |
+| Why doesn't it detect me? | [Steps](#steps) |
+| Is the sensor in the right place? | [Coverage](#coverage) |
+| What exactly does the radar print? | [Log](#log-view) |
+
+### Set up the viewer
+
+You need:
+
+- the [Aqara FP2 integration](home-assistant.md#install) with an entry added
+- radar firmware build 100 (the **Radar Version** entity;
+  [how to update](radar-ota.md))
+- the **Zone Detection** operating mode
+
+1. Add both options to the FP2's YAML and flash it. Keep the two names: the
+   integration finds the entities by them.
+
+   ```yaml
+   aqara_fp2:
+     radar_debug_switch:
+       name: "Radar Debug Text"
+     radar_debug_sensor:
+       name: "Radar Debug Data"
+   ```
+
+2. Leave the **Radar Debug Data** entity disabled, as it comes. Home Assistant
+   would try to store each radar frame, and a frame is too long for a state.
+3. Edit a dashboard, add the **Aqara FP2 radar viewer** card and pick the FP2.
+
+| Option | Default | What it does |
+|--------|---------|--------------|
+| `type` | — | `custom:aqara-fp2-radar-card` |
+| `device` | — | The FP2's Home Assistant device ID. The visual editor sets it |
+| `title` | the device name and "radar" | Card title |
+| `view` | `map` | The view it opens with: `map`, `time` (Timeline), `steps`, `cover` (Coverage) or `log` |
+
+`entity_prefix`, `show_trails`, `show_grid`, `show_zone_labels`,
+`display_mode`, `service_prefix` and `entities` work as in
+[Add the card](#add-the-card).
+
+### Map view
+
+- **Tracks on the map.** A track is what the radar follows, usually a person.
+  - A filled circle is a track the radar has accepted, with its trail. It is
+    pale while the radar holds on to it without any points.
+  - A dashed circle is a track on trial. The radar watches it for about two
+    seconds and keeps it only if it moves enough. Presence and the people
+    count leave it out.
+  - A cross is where a track ended. It fades after 8 seconds.
+- **Tracks:** where each one is, its moving + still points, its signal
+  strength, its zone and how long it has been there.
+- **Points the radar sees:** how many moving and still points each radar frame
+  had over the last minute, in the whole room. The radar gives only their
+  number here, not where they are.
+- **What happened:** the last tracks that started or ended, with the radar's
+  reason and what to make of it.
+
+**Follow one person.** Tap a track on the map or in the table. You get its
+points, signal strength, distance and speed over the last minute. A bar shows
+how much of its two seconds a new track has used, or how close somebody
+without points is to being dropped. Tap the track again to stop.
+
+### Timeline
+
+![The timeline: a bar for each track with its gaps, the tracks that weren't accepted, and under them the room, the people count and the zones](../images/card-radar-timeline.png)
+
+One bar for each person over the last 1, 5 or 15 minutes. Point at a bar, or
+tap it, to read what happened there.
+
+- **Dashed** is a track on trial, **filled** one the radar follows. **Pale**
+  is a stretch without any points, and a cross is where the track ended.
+- **Not accepted** collects everything the radar tried and gave up on.
+- **What the sensor reports** has the room, the people count and each zone as
+  Home Assistant got them, on the same time scale.
+
+It covers the time since you opened the card.
+
+### Steps
+
+![The steps from echoes to presence, each with its number and the last minute](../images/card-radar-steps.png)
+
+How the radar gets from echoes to a presence, one step at a time, each with
+its number and the last minute:
+
+1. **Echoes:** the points the radar picks out of a frame.
+2. **After the background filter:** what is left once the points that match
+   the empty room are thrown away.
+3. **Tracks on trial:** new spots, and how far they have got.
+4. **People:** the tracks it accepted.
+5. **Zones:** which zone each person is in.
+6. **Room:** what the sensor tells Home Assistant.
+
+The line at the top says what it comes to, and what you can do about it. If
+you sat down before the radar had accepted you, for example, it tells you to
+get up and move about half a metre.
+
+### Coverage
+
+Walk slowly around the room with this view open, on your phone for example.
+The map fills in with the signal strength at every place the radar followed you
+to, and marks where it found and lost people. A stroke through a cell means you
+often gave no echoes there.
+
+- **Lost in the middle of the room?** Try another place or angle for the
+  sensor.
+- **Lost at a door?** Mark the door as an [entrance](#map-editor).
+
+**Start again** clears it. It is also gone when you close the card.
+
+### Log view
+
+Every line the radar prints, with its time and radar frame.
+
+- **What happened, Tracks, Points** and **Details** choose the kinds of lines;
+  **Find** shows only lines with your text.
+- The buttons copy the lines shown, save everything to a file, or clear the
+  log. The card keeps the last 20,000 lines, about five minutes with one
+  person in the room, and only in that browser tab.
+- Scroll up to read; **Newest** takes you back to the end.
+
+**Pause** holds every view as it is. The card goes on collecting meanwhile.
+
+A saved log shows when people were in the room, so look through it before you
+post it in an issue.
+
 ## Required API actions
 
 Add both to the device's `api:` block and flash. Home Assistant shows them
@@ -674,5 +813,7 @@ The response is `{"success": true, "map": {...}}`, with `map` as in
 | Zones look shifted | Check `mounting_position` ([configuration.md](configuration.md#mounting)) |
 | "Configuration error" in place of the card, after a Home Assistant restart | Reload the page. The integration serves the card; a page opened while Home Assistant was still starting doesn't have it |
 | People or zone tags off the map in a wide column | Update to card 2.1.1; earlier cards misplaced them when the map was limited by screen height |
+
+| The radar viewer shows no data | The card says why: an option is missing from the YAML, the integration is too old, **Radar Debug Data** is enabled, the switch was turned off, or the sensor is offline. See [Set up the viewer](#set-up-the-viewer) |
 
 For sensor problems, see [troubleshooting.md](troubleshooting.md).

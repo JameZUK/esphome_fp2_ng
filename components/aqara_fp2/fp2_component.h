@@ -15,6 +15,7 @@
 
 #include "../aqara_fp2_accel/aqara_fp2_accel.h"
 #include "debug_server.h"
+#include "radar_text.h"
 
 #ifdef USE_FP2_RADAR_UPDATE
 #include "esphome/components/update/update_entity.h"
@@ -345,6 +346,7 @@ enum class AttrId : uint16_t {
     FALL_OVERTIME_REPORT            = 0x0136, // Historical name: null entry in stock's registration table
     FALL_DELAY_TIME                 = 0x0179, // Delay before confirming fall (uint16)
     FALLDOWN_BLIND_ZONE             = 0x0180, // Fall detection exclusion zones (40B grid)
+    RADAR_TEXT_OUTPUT               = 0x0901, // Its debug text: 0 nowhere, 1 to us but without reports, 2 second UART (at boot)
 
     // --- Sleep Monitoring ---
     SLEEP_REPORT_ENABLE             = 0x0156, // Enable sleep reporting (BOOL)
@@ -376,6 +378,7 @@ struct FP2Command {
   uint8_t retry_count;
   uint8_t seq{0};  // sequence number of the last transmission
   bool init_burst{false};  // part of the init burst (see init_burst_done_())
+  bool text_route{false};  // a step of RadarTextRoute
 };
 
 class FP2LocationSwitch : public switch_::Switch {
@@ -388,6 +391,16 @@ protected:
 };
 
 class FP2PetFilterSwitch : public switch_::Switch {
+public:
+  void set_parent(FP2Component *parent) { parent_ = parent; }
+
+protected:
+  void write_state(bool state) override;
+  FP2Component *parent_{nullptr};
+};
+
+// Has the radar send its own debug text (0x0901). Off at every boot by default.
+class FP2RadarDebugSwitch : public switch_::Switch {
 public:
   void set_parent(FP2Component *parent) { parent_ = parent; }
 
@@ -603,6 +616,11 @@ public:
     pet_filter_switch_ = sw;
     sw->set_parent(this);
   }
+  void set_radar_debug_switch(FP2RadarDebugSwitch *sw) {
+    radar_debug_switch_ = sw;
+    sw->set_parent(this);
+  }
+  void set_radar_debug_sensor(text_sensor::TextSensor *sensor) { radar_debug_sensor_ = sensor; }
   void set_operating_mode_select(FP2OperatingModeSelect *sel) {
     operating_mode_select_ = sel;
     sel->set_parent(this);
@@ -793,6 +811,8 @@ public:
 
   void set_location_reporting_enabled(bool enabled);
   void set_pet_filter_enabled(bool enabled);
+  // Returns false if it was refused.
+  bool set_radar_debug(bool enabled);
 
   // Grid format conversion
   std::string grid_to_hex_card_format(const GridMap &grid);
@@ -961,6 +981,30 @@ protected:
   FP2LocationSwitch *location_report_switch_{nullptr};
   FP2PetFilterSwitch *pet_filter_switch_{nullptr};
   bool pet_filter_enabled_{false};
+  // The radar's debug text. Only bytes outside frames go to it.
+  FP2RadarDebugSwitch *radar_debug_switch_{nullptr};
+  bool radar_debug_{false};
+  RadarText radar_text_;
+  text_sensor::TextSensor *radar_debug_sensor_{nullptr};  // every line, for the card's radar viewer
+  RadarTextBatch radar_text_batch_;
+  void radar_text_publish_();
+  enum class TextRoute : uint8_t { NONE, MOVING, READY };
+  TextRoute text_route_{TextRoute::NONE};  // since the radar's last start
+  uint8_t text_route_step_{0};             // steps it has confirmed
+  uint32_t text_route_started_ms_{0};
+  bool radar_text_sent_{false};            // the command that turns it on
+  uint32_t radar_text_asked_ms_{0};        // waiting for the first line since
+  uint8_t radar_build_{0};                 // from its heartbeat
+  void radar_text_loop_();
+  void radar_text_refuse_(const char *why);
+  void text_route_send_();
+  void text_route_acked_(bool ok);
+  void text_route_failed_();
+  bool radar_text_log_frame_{false};     // this radar frame's tracks go to the log
+  uint32_t radar_text_logged_ms_{0};
+  void radar_text_byte_(uint8_t byte);
+  bool ota_radar_text_on_{false};        // the OTA task must turn it off first
+  bool ota_stop_radar_text_();           // OTA task only
   FP2OperatingModeSelect *operating_mode_select_{nullptr};
   bool sleep_mode_active_{false};
   // True when the saved mode is "Fall Detection" (index 1). False for

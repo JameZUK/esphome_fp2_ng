@@ -20,6 +20,10 @@
  *   service_prefix: fp2_bedroom    # only if the card can't find the device's actions
  *   entities: { targets: sensor.x_targets, ... }   # only to override discovery
  *
+ * The file also holds the radar viewer, custom:aqara-fp2-radar-card (device,
+ * title, view: map | log, display_mode): what the radar's tracker is doing,
+ * from the radar's own debug text.
+ *
  * The DOM is built with createElement/textContent only (no HTML strings).
  */
 
@@ -162,6 +166,7 @@ const ROLES = {
   light: ["sensor", ["ambient_light"]],
   heart_rate: ["sensor", ["heart_rate"]],
   respiration: ["sensor", ["respiration_rate"]],
+  radar_debug: ["switch", ["radar_debug_text"]],
   sleep_state: ["sensor", ["sleep_state"]],
   sleep_presence: ["binary_sensor", ["sleep_presence"]],
   fall: ["binary_sensor", ["fall_detected"]],
@@ -804,7 +809,7 @@ class AqaraFP2Card extends HTMLElement {
     this._hass
       .callWS({ type: "aqara_fp2/map_actions", device_id: r.deviceId })
       .then(
-        (res) => ({ answered: true, prefix: res?.prefix || null, live: !!res?.live_targets }),
+        (res) => ({ answered: true, prefix: res?.prefix || null, live: !!res?.live_targets, radarText: res?.radar_text }),
         () => ({ answered: false, prefix: null, live: false })
       )
       .then((answer) => {
@@ -958,11 +963,9 @@ class AqaraFP2Card extends HTMLElement {
     conn
       .subscribeMessage(
         (ev) => {
-          if (this._liveSub !== sub) return;
-          this._liveFrame = ev?.targets || "";
-          this._renderTargets();
+          if (this._liveSub === sub) this._onLive(ev);
         },
-        { type: "aqara_fp2/subscribe_targets", device_id: device },
+        { type: this._liveCommand, device_id: device },
         { resubscribe: false }
       )
       .then((unsub) => {
@@ -970,6 +973,16 @@ class AqaraFP2Card extends HTMLElement {
         if (this._liveSub !== sub) this._endSubscription(sub);
         else if (this._built) this._renderPanels();
       }, failed);
+  }
+
+  // What the card subscribes to, and what it does with each message.
+  get _liveCommand() {
+    return "aqara_fp2/subscribe_targets";
+  }
+
+  _onLive(ev) {
+    this._liveFrame = ev?.targets || "";
+    this._renderTargets();
   }
 
   _unsubscribeLive() {
@@ -4464,6 +4477,1396 @@ const STYLES = `
   .heat-top li b { color: var(--primary-text-color); font-weight: 600; }
 `;
 
+// ---------- radar viewer ----------
+
+// What the radar's tracker does, from its own debug text: the component's
+// radar_debug_switch turns the text on, and the integration hands it to the
+// cards that are watching. A radar frame, every 150 ms, looks like this:
+//
+//   FrameCount=2780
+//   dynamic point num=4 static point num=24            moving and still points
+//   TID:  3 UID:2 x:-0.68 y:2.26 snr=  1612,zone= 1    a track's position
+//   TID:  3 UID:2 Dynamic:  4 Static:  3 State:255     the points it got
+//   Deleted a target at an entrance                    the component's English
+//   usetime=115.854858                                 always the last line
+//
+// A new track prints where it starts ("Dynamic:9 Static:9 snr:… x:… y:…", then
+// "TID: 24 UID:3"), and its next position once it is confirmed, two seconds
+// later. x and y are metres in the coordinates of the Targets positions.
+const RADAR_FRAME_MS = 150;
+const RADAR_LINES = 20000; // kept for the log view: about six minutes
+const RADAR_ROWS = 400; // of those, shown at once
+const RADAR_HISTORY_MS = 60000; // the chart
+const RADAR_ENDED_MS = 8000; // how long the map shows where a track ended
+const RADAR_KEEP_MS = 15 * 60000; // the timeline
+const RADAR_SAMPLES = 400; // of a track, for its charts: the last minute
+// The tracker's own limits, in radar frames (docs/firmware.md): how long a new
+// track has, and how long somebody without points is kept.
+const RADAR_TRIAL = 15;
+const RADAR_LIMITS = { entrance: 20, others: 50, alone: 80 };
+const COVER_M = 0.25; // the coverage map's cells
+const COVER_STEPS = [300, 1000, 3000, 10000, 30000]; // signal strength, weak to strong
+const RADAR_TABS = [
+  ["map", "mdi:radar", "Map"], ["time", "mdi:chart-gantt", "Timeline"], ["steps", "mdi:format-list-numbered", "Steps"],
+  ["cover", "mdi:signal-variant", "Coverage"], ["log", "mdi:text-long", "Log"],
+];
+const RADAR_RANGES = [[1, "1 min"], [5, "5 min"], [15, "15 min"]];
+const RADAR_KINDS = [
+  ["event", "What happened", "Tracks that start or end, and why"],
+  ["track", "Tracks", "Position, signal strength and points of each track"],
+  ["points", "Points", "The number of moving and still points in each radar frame"],
+  ["detail", "Details", "Everything else the radar prints, such as times and angles"],
+];
+// What to make of a deletion, for the tooltip in the list.
+const RADAR_REASONS = [
+  [/moved too few times/, "The radar saw something here for two seconds, but it didn't move enough to count as a person. Somebody who sits down before the radar has taken them up has to get up and move about half a metre."],
+  [/at an entrance/, "The track ended next to an entrance, so the radar takes it that the person left."],
+  [/interference source/, "The track was inside an area marked as interference."],
+  [/still for a long time/, "The track hadn't moved for about an hour, so the radar takes it for an object."],
+  [/hidden by another/, "Another track was between this one and the sensor."],
+];
+
+class RadarModel {
+  constructor() {
+    this.lines = [];
+    this.id = 0; // of the next line: lines go at the other end
+    this.events = []; // newest first, the same thing again counted
+    this.history = [];
+    this.missing = 0;
+    this.at = 0; // when the last text came
+    this.lives = []; // every track of the last quarter of an hour, oldest first
+    this.heard = []; // [from, to]: when there was text
+    this.clearCover();
+    this.resume();
+  }
+
+  clearCover() {
+    this.cover = new Map(); // "col,row" of a cell: {n, sum, quiet}
+    this.coverMarks = []; // where the radar found and lost people
+  }
+
+  // The text starts (again): what came before doesn't connect to it.
+  resume() {
+    this.frame = null;
+    for (const t of this.tracks?.values() || []) this._endLife(t, this.at, "");
+    this.tracks = new Map();
+    this.ended = [];
+    this._cur = this._last = null;
+    this._start = null;
+  }
+
+  add(text, now) {
+    this.at = now;
+    const last = this.heard[this.heard.length - 1];
+    if (last && now - last[1] < 2000) last[1] = now;
+    else this.heard.push([now, now]);
+    while (this.heard.length && now - this.heard[0][1] > RADAR_KEEP_MS) this.heard.shift();
+    while (this.lives.length && this.lives[0].end && now - this.lives[0].end > RADAR_KEEP_MS) this.lives.shift();
+    for (const line of text.split("\n")) if (line.trim()) this._line(line.trim(), now);
+  }
+
+  note(text, now) {
+    this._log("note", text, now);
+  }
+
+  // Radar frames per second, over the last five seconds.
+  rate(now) {
+    const n = this.history.filter((p) => now - p.at < 5000).length;
+    return n / 5;
+  }
+
+  _log(kind, text, at) {
+    this.lines.push({ id: this.id++, at, frame: this.frame, kind, text });
+    if (this.lines.length > RADAR_LINES * 1.1) this.lines.splice(0, this.lines.length - RADAR_LINES);
+  }
+
+  _event(text, at) {
+    const same = this.events.find((e) => e.text === text && at - e.last < 60000);
+    if (same) {
+      same.n++;
+      same.last = at;
+      this.events.splice(this.events.indexOf(same), 1);
+      this.events.unshift(same);
+    } else this.events.unshift({ text, n: 1, last: at });
+    this.events.length = Math.min(this.events.length, 30);
+  }
+
+  _track(tid) {
+    let t = this.tracks.get(tid);
+    if (!t) {
+      t = { tid, x: null, y: null, snr: null, zone: 0, moving: 0, still: 0, confirmed: false, born: this._cur.at, echo: this.frame, trail: [] };
+      t.life = { tid, key: `${tid}-${t.born}`, born: t.born, confirmed: null, end: null, why: "", quiet: [], frames: 0, hits: 0, samples: [], x: null, y: null };
+      this.lives.push(t.life);
+      this.tracks.set(tid, t);
+    }
+    if (t.seen !== this.frame) t.life.frames++;
+    t.seen = this.frame;
+    return t;
+  }
+
+  _endLife(t, at, why) {
+    const l = t.life;
+    l.end = at;
+    l.why = why;
+    if (l.confirmed && t.x !== null) this._mark("end", t, why);
+  }
+
+  _mark(kind, t, why) {
+    this.coverMarks.push({ id: (this.marks = (this.marks || 0) + 1), kind, x: t.x, y: t.y, tid: t.tid, why });
+    if (this.coverMarks.length > 100) this.coverMarks.shift();
+  }
+
+  // A position of a confirmed track: for its charts and the coverage map.
+  _sample(t, at) {
+    const l = t.life, n = t.moving + t.still;
+    l.samples.push({ at, x: t.x, y: t.y, snr: t.snr, points: n });
+    if (l.samples.length > RADAR_SAMPLES) l.samples.shift();
+    const key = `${Math.floor(t.x / COVER_M)},${Math.floor(t.y / COVER_M)}`;
+    let c = this.cover.get(key);
+    if (!c) this.cover.set(key, (c = { n: 0, sum: 0, quiet: 0 }));
+    if (n) {
+      c.n++;
+      c.sum += Math.log10(Math.max(1, t.snr));
+    } else c.quiet++;
+  }
+
+  _line(s, at) {
+    let m;
+    if ((m = /^FrameCount=(\d+)/.exec(s))) {
+      this._endFrame();
+      const n = Number(m[1]), before = this.frame;
+      this.frame = n;
+      if (before !== null && n <= before) {
+        for (const t of this.tracks.values()) this._endLife(t, at, "The radar restarted");
+        this.tracks.clear();
+        this._log("note", "The radar restarted", at);
+        this._event("The radar restarted", at);
+      } else if (before !== null && n > before + 1) {
+        const k = n - before - 1;
+        this.missing += k;
+        this._log("note", `${k} radar ${k === 1 ? "frame" : "frames"} didn't arrive`, at);
+      }
+      this._cur = { at, moving: 0, still: 0, why: [] };
+      this._log("detail", s, at);
+      return;
+    }
+    if (!this._cur) return; // joined in the middle of a frame
+    if ((m = /^dynamic point num=\s*(\d+)\s+static point num=\s*(\d+)/.exec(s))) {
+      this._cur.moving = Number(m[1]);
+      this._cur.still = Number(m[2]);
+      this.history.push({ at, moving: this._cur.moving, still: this._cur.still, kept: null });
+      while (at - this.history[0].at > RADAR_HISTORY_MS) this.history.shift();
+      this._log("points", s, at);
+    } else if ((m = /background point dnum=\s*(\d+),\s*dnum=\s*(\d+),\s*snum=\s*(\d+),\s*snum=\s*(\d+)/.exec(s))) {
+      // Moving points before and after the background filter, then the still ones.
+      const p = this.history[this.history.length - 1];
+      if (p?.at === at || p?.kept === null) Object.assign(p, { kept: Number(m[2]) + Number(m[4]), of: Number(m[1]) + Number(m[3]) });
+      this._log("points", s, at);
+    } else if ((m = /^Dynamic:\s*(\d+)\s+Static:\s*(\d+)\s+snr:\s*([\d.]+).*?\bx:\s*(-?[\d.]+)\s+y:\s*(-?[\d.]+)/.exec(s))) {
+      this._start = { moving: Number(m[1]), still: Number(m[2]), snr: Number(m[3]), x: Number(m[4]), y: Number(m[5]) };
+      this._log("event", s, at);
+    } else if ((m = /^TID:\s*(\d+)\s+UID:\s*(\d+)(.*)$/.exec(s))) {
+      const t = this._track(Number(m[1]));
+      const pos = /x:\s*(-?[\d.]+)\s+y:\s*(-?[\d.]+)\s+snr=\s*([\d.]+),\s*zone=\s*(-?\d+)/.exec(m[3]);
+      const pts = /Dynamic:\s*(\d+)\s+Static:\s*(\d+)/.exec(m[3]);
+      if (pos) {
+        [t.x, t.y, t.snr, t.zone] = pos.slice(1).map(Number);
+        if (!t.confirmed) {
+          t.confirmed = true;
+          t.life.confirmed = at;
+          // Accepted before the text began: it is older than we know.
+          if (t.life.x === null) t.life.early = true;
+          else this._mark("start", t, "");
+        }
+        this._sample(t, at);
+        t.trail.push({ x: t.x, y: t.y, at });
+        while (t.trail.length > 100) t.trail.shift();
+      } else if (pts) {
+        [t.moving, t.still] = pts.slice(1).map(Number);
+        if (t.moving + t.still > 0) {
+          t.echo = this.frame;
+          t.life.hits++;
+        } else {
+          const q = t.life.quiet[t.life.quiet.length - 1];
+          if (q && at - q[1] < RADAR_FRAME_MS * 3) q[1] = at;
+          else t.life.quiet.push([at, at]);
+        }
+      } else if (this._start) {
+        Object.assign(t, this._start);
+        Object.assign(t.life, { x: t.x, y: t.y, snr: t.snr, moving: t.moving, still: t.still });
+        this._event("A new track started", at);
+      }
+      this._start = null;
+      this._log(pos || pts ? "track" : "event", s, at);
+    } else if (/^(Deleted|A track joined|A target is hidden|No free track|Somebody is|Factory test)/.test(s)) {
+      if (/^Deleted/.test(s)) this._cur.why.push(s);
+      this._event(s, at);
+      this._log("event", s, at);
+    } else this._log("detail", s, at);
+    if (/^usetime=/.test(s)) this._endFrame();
+  }
+
+  // Tracks the radar printed until the frame before this one have ended. The
+  // reason is in their last frame.
+  _endFrame() {
+    const cur = this._cur;
+    if (!cur || cur.done) return;
+    cur.done = true;
+    for (const [tid, t] of this.tracks) {
+      if (t.seen === this.frame) continue;
+      this.tracks.delete(tid);
+      const why = [...new Set(this._last?.why.length ? this._last.why : cur.why)].join("; ");
+      this._endLife(t, cur.at, why);
+      if (t.x !== null) this.ended.push({ tid, x: t.x, y: t.y, at: cur.at, confirmed: t.confirmed, why });
+    }
+    this.ended = this.ended.filter((e) => cur.at - e.at < RADAR_ENDED_MS);
+    const p = this.history[this.history.length - 1];
+    if (p) {
+      p.people = [...this.tracks.values()].filter((t) => t.confirmed).length;
+      p.trial = this.tracks.size - p.people;
+    }
+    this._last = cur;
+  }
+
+  // A copy that stays as it is, for a paused card.
+  hold() {
+    const lives = new Map(this.lives.map((l) => [l, { ...l, quiet: l.quiet.map((q) => [...q]), samples: l.samples.slice() }]));
+    return Object.assign(new RadarModel(), this, {
+      lives: [...lives.values()], heard: this.heard.map((x) => [...x]), coverMarks: this.coverMarks.slice(),
+      cover: new Map([...this.cover].map(([k, c]) => [k, { ...c }])),
+      lines: this.lines.slice(), events: this.events.map((e) => ({ ...e })), history: this.history.slice(), ended: this.ended.slice(),
+      tracks: new Map([...this.tracks].map(([k, t]) => [k, { ...t, life: lives.get(t.life), trail: t.trail.slice() }])),
+    });
+  }
+
+  // For how long a track has had no points, in seconds.
+  quiet(t) {
+    return ((this.frame - t.echo) * RADAR_FRAME_MS) / 1000;
+  }
+
+  // Metres a second, from where a track was about a second ago.
+  speed(life) {
+    const a = life.samples, b = a[a.length - 1];
+    if (!b) return null;
+    const p = a.find((q) => b.at - q.at <= 1100);
+    return p === b || b.at - p.at < 400 ? null : Math.hypot(b.x - p.x, b.y - p.y) / ((b.at - p.at) / 1000);
+  }
+}
+
+const pad = (n, w = 2) => String(n).padStart(w, "0");
+const clock = (at, ms) => {
+  const d = new Date(at);
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}${ms ? `.${pad(d.getMilliseconds(), 3)}` : ""}`;
+};
+// "1.0 m left, 1.5 m ahead" as you look at the map (x runs to the map's left).
+const sidePlace = (x, y) => `${Math.abs(x) < 0.05 ? "" : `${Math.abs(x).toFixed(1)} m ${x > 0 ? "left" : "right"}, `}${y.toFixed(1)} m ahead`;
+
+// An entity that exists but says nothing about the room right now.
+const unsure = (ent) => !!ent && ["unknown", "unavailable"].includes(ent.state);
+
+// The radar viewer: the same map as the main card with what the radar's
+// tracker makes of it, and the text itself. Only while the card is on screen.
+class AqaraFP2RadarCard extends AqaraFP2Card {
+  static getConfigElement() {
+    return document.createElement("aqara-fp2-radar-card-editor");
+  }
+
+  constructor() {
+    super();
+    this._model = new RadarModel();
+    this._tab = null;
+    this._kinds = new Set(["event", "track"]);
+    this._find = "";
+    this._held = null; // while paused: the model as it was
+    this._blocked = false; // the Radar Debug Data entity is enabled
+    this._liveAt = 0; // when the subscription or the last text came
+    this._past = new Map(); // entity: what it was and since when, for the timeline
+    this._range = 5; // minutes on the timeline
+    this._pick = null; // the followed track's life
+    this._slowAt = 0;
+    this._trackEls = new Map();
+  }
+
+  setConfig(config) {
+    super.setConfig(config);
+    this._tab ??= RADAR_TABS.some(([k]) => k === config.view) ? config.view : "map";
+  }
+
+  getCardSize() {
+    return 12;
+  }
+
+  // Text that stops coming changes nothing in Home Assistant, so look by the clock too.
+  connectedCallback() {
+    super.connectedCallback();
+    this._tick ??= setInterval(() => {
+      if (!this._built) return;
+      this._renderPanels();
+      if (this._held) return;
+      this._renderTargets();
+      if (this._tab === "time" || this._tab === "steps") this._renderRadar();
+    }, 1000);
+  }
+
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    clearInterval(this._tick);
+    this._tick = null;
+  }
+
+  // What the card shows: the newest, or what was there when it was paused.
+  get _shown() {
+    return this._held || this._model;
+  }
+
+  // ---------- the text ----------
+
+  get _liveCommand() {
+    return "aqara_fp2/subscribe_radar_text";
+  }
+
+  _syncLive() {
+    if (!this._hass) return;
+    const r = this._resolve();
+    const wants = this.isConnected && !document.hidden && !this._pageGone;
+    const lookup = r.deviceId ? this._actionLookups.get(r.deviceId) : null;
+    const device = lookup?.radarText && this._hass.connection ? r.deviceId : null;
+    if (this._liveSub && (!wants || (!lookup?.pending && this._liveSub.device !== device))) this._unsubscribeLive();
+    if (!wants || !device || this._liveSub || Date.now() < (this._liveRetryAt || 0)) return;
+    this._model.resume();
+    this._liveAt = Date.now();
+    this._subscribeLive(device);
+  }
+
+  _onLive(ev) {
+    this._blocked = ev?.text === null;
+    if (!ev?.text) return;
+    const now = Date.now();
+    this._liveAt = now;
+    this._model.add(ev.text, now);
+    if (!this._held) this._renderRadar();
+  }
+
+  // What keeps the text from coming, or how it is going: [kind, text, button].
+  _status() {
+    const r = this._resolve();
+    const lookup = r.deviceId ? this._actionLookups.get(r.deviceId) : null;
+    if (!r.deviceId) return ["warn", "Pick the FP2's device in this card's settings."];
+    if (!lookup || lookup.pending) return ["wait", "Connecting"];
+    if (!lookup.answered || lookup.radarText === undefined)
+      return ["warn", "The radar viewer needs the Aqara FP2 integration, in the same version as this card. Update it, then restart Home Assistant."];
+    if (!lookup.radarText)
+      return ["warn", "This sensor can't send the radar's debug text yet. Add radar_debug_switch and radar_debug_sensor to its ESPHome configuration, and install it.", "docs"];
+    const sw = this._state(r.roles.radar_debug)?.state;
+    if (sw === "unavailable") return ["warn", "The sensor is offline."];
+    if (this._blocked) return ["warn", "Disable the entity Radar Debug Data on the sensor's device page. While it is enabled, Home Assistant keeps the text to itself."];
+    const since = Date.now() - this._liveAt;
+    const mode = this._mode();
+    if (mode && mode !== "Zone Detection" && since > 4000) return ["warn", `The viewer needs the operating mode Zone Detection. This sensor runs ${mode}.`];
+    if (sw === "off" && since > 4000) return ["warn", "The switch Radar Debug Text is off. It needs radar firmware build 100.", "start"];
+    if (since > 4000) return ["warn", "No text from the radar."];
+    return this._model.frame === null ? ["wait", "Waiting for the radar"] : ["live", "Live"];
+  }
+
+  // ---------- rendering ----------
+
+  _startCalibration() {}
+  _renderCalib() {}
+
+  _update(force) {
+    super._update(force);
+    this._noteStates();
+    // Ask again now and then: the sensor may have got its new firmware.
+    const r = this._resolve(), lookup = r.deviceId ? this._actionLookups.get(r.deviceId) : null;
+    if (lookup && !lookup.pending && !lookup.radarText && this._forgetLookup(r.deviceId, 60000)) this._lookupActions(this._resolve());
+  }
+
+  _build() {
+    this._built = true;
+    const root = this.shadowRoot, els = {};
+    root.replaceChildren();
+    els.title = h("div", { class: "title" });
+    els.state = h("div", { class: "rv-state", role: "status" });
+    els.zoom = h("button", { class: "icon-btn zoom", hidden: true, title: "Zoom to the room", onclick: () => this._setZoom(!this._zoomed()) }, icon("mdi:fit-to-page-outline"));
+    els.pause = h("button", { class: "icon-btn", onclick: () => this._setPaused(!this._held) });
+    els.tabs = h("div", { class: "segs rv-tabs", role: "tablist", "aria-label": "View" }, ...RADAR_TABS.map(([key, name, text]) =>
+      h("button", { class: "seg", role: "tab", dataset: { tab: key }, onclick: () => this._setTab(key) }, icon(name), text)));
+    els.chips = h("div", { class: "chips" });
+    els.banner = h("div", { class: "banner", hidden: true });
+
+    els.svg = sv("svg", { class: "map", role: "img", "aria-label": "Radar map" });
+    els.labels = h("div", { class: "labels" });
+    els.overlay = h("div", { class: "overlay" }, els.labels);
+    els.wrap = h("div", { class: "map-wrap" }, els.svg, els.overlay);
+    els.legend = h("div", { class: "legend" });
+    els.chart = h("div", { class: "rv-chart" });
+    els.tracks = h("div", { class: "rv-tracks" });
+    els.events = h("div", { class: "rv-events" });
+    els.follow = h("section", { class: "rv-follow", hidden: true });
+    els.coverScale = h("div", { class: "heat-scale" });
+    els.coverText = h("div", { class: "rv-cover" });
+    els.coverSide = h("div", { class: "rv-side" }, h("section", {}, h("h3", { text: "Where the radar sees well" }), els.coverText),
+      h("button", { class: "btn", onclick: () => this._clearCover() }, icon("mdi:restart"), "Start again"));
+    els.coverNote = h("div", { class: "rv-cell", role: "status" });
+    els.mapView = h("div", { class: "rv-map", role: "tabpanel" },
+      h("div", {}, els.wrap, h("div", { class: "rv-coverkey" }, els.coverScale, els.coverNote), els.legend),
+      els.coverSide,
+      els.mapSide = h("div", { class: "rv-side" }, els.follow,
+        h("section", {}, h("h3", { text: "Tracks" }), els.tracks),
+        h("section", {}, h("h3", { text: "Points the radar sees" }), els.chart),
+        h("section", {}, h("h3", { text: "What happened" }), els.events)));
+
+    els.ranges = h("div", { class: "segs small", role: "group", "aria-label": "Time shown" }, ...RADAR_RANGES.map(([min, text]) =>
+      h("button", { class: "seg", dataset: { range: String(min) }, onclick: () => this._setRange(min) }, text)));
+    els.lanes = h("div", { class: "rv-lanes" });
+    els.laneTip = h("div", { class: "rv-charttip rv-lanetip", hidden: true });
+    els.laneCross = h("div", { class: "rv-lanecross", hidden: true });
+    els.laneAxis = h("div", { class: "rv-laneaxis" });
+    els.laneBox = h("div", { class: "rv-lanebox" }, els.lanes, els.laneCross, els.laneTip, els.laneAxis);
+    els.timeEvents = h("div", { class: "rv-events" });
+    els.timeView = h("div", { class: "rv-time", role: "tabpanel" }, els.ranges, els.laneBox,
+      h("div", { class: "rv-key-row rv-lanekey" }, ...[["trial", "On trial"], ["ok", "Followed"], ["quiet", "No echoes"], ["gap", "No text from the radar"]].map(([k, text]) =>
+        h("span", {}, h("i", { class: k }), text))),
+      h("section", {}, h("h3", { text: "What happened" }), els.timeEvents));
+    els.steps = h("ol", { class: "rv-steps" });
+    els.stepsSay = h("p", { class: "rv-say", role: "status" });
+    els.stepsView = h("div", { class: "rv-stepsview", role: "tabpanel" }, els.stepsSay, els.steps);
+
+    els.kinds = h("div", { class: "segs rv-kinds", role: "group", "aria-label": "Lines to show" },
+      ...RADAR_KINDS.map(([k, name, tip]) => h("button", { class: "seg", dataset: { kind: k }, title: tip, onclick: () => this._toggleKind(k) }, name)));
+    els.find = h("input", { type: "search", class: "rv-find", placeholder: "Find", "aria-label": "Show only lines with this text", value: this._find,
+      oninput: (ev) => { this._find = ev.target.value.trim().toLowerCase(); this._renderLog(true); } });
+    const tool = (name, tip, run) => h("button", { class: "icon-btn", title: tip, onclick: run }, icon(name));
+    els.log = h("div", { class: "rv-log", role: "log", "aria-live": "off", tabindex: 0, onscroll: () => this._onLogScroll() });
+    els.jump = h("button", { class: "btn rv-jump", hidden: true, onclick: () => this._logToEnd() }, icon("mdi:arrow-down"), "Newest");
+    els.logView = h("div", { class: "rv-logview", role: "tabpanel" },
+      h("div", { class: "rv-tools" }, els.kinds, els.find,
+        h("div", { class: "actions" },
+          tool("mdi:content-copy", "Copy the lines shown here", () => this._copyLog()),
+          tool("mdi:download", "Save every line, whatever is shown here", () => this._saveLog()),
+          tool("mdi:delete-sweep-outline", "Clear", () => this._clearLog()))),
+      h("div", { class: "rv-logbox" }, els.log, els.jump));
+
+    root.append(h("style", { text: STYLES + RADAR_STYLES }),
+      h("ha-card", {},
+        h("div", { class: "header" }, h("div", { class: "titles" }, els.title, els.state), h("div", { class: "actions" }, els.zoom, els.pause)),
+        h("div", { class: "rv-top" }, els.tabs, els.chips), els.banner, els.mapView, els.timeView, els.stepsView, els.logView));
+    this._els = els;
+    this._bindTips(root);
+    els.chips.addEventListener("click", (ev) => this._moreInfo(ev.target.closest("[data-entity]")?.dataset.entity));
+    els.legend.addEventListener("click", (ev) => {
+      const b = ev.target.closest("[data-layer]");
+      if (!b) return;
+      this._layers[b.dataset.layer] = !this._layers[b.dataset.layer];
+      this._renderStatic(true);
+      this._renderTargets();
+    });
+    els.banner.addEventListener("click", (ev) => {
+      if (ev.target.closest("button")) this._hass.callService("switch", "turn_on", { entity_id: this._resolve().roles.radar_debug });
+    });
+    this._bindChart();
+    this._bindLanes();
+    this._bindPick();
+    this._bindCover();
+    this._stepEls = null;
+    this._followSig = null;
+    this._staticSig = this._panelSig = this._chipSig = null;
+    this._trackEls.clear();
+    this._chartParts = null;
+    this._applyTab();
+  }
+
+  _setTab(tab) {
+    this._tab = tab;
+    this._applyTab();
+    this._renderRadar();
+  }
+
+  _applyTab() {
+    const els = this._els, tab = this._tab, cover = tab === "cover";
+    els.mapView.hidden = tab !== "map" && !cover;
+    els.mapView.classList.toggle("cover", cover);
+    els.mapSide.hidden = cover;
+    els.coverSide.hidden = !cover;
+    els.coverScale.parentElement.hidden = !cover;
+    els.timeView.hidden = tab !== "time";
+    els.stepsView.hidden = tab !== "steps";
+    els.logView.hidden = tab !== "log";
+    for (const b of els.tabs.children) {
+      b.classList.toggle("active", b.dataset.tab === tab);
+      b.setAttribute("aria-selected", String(b.dataset.tab === tab));
+    }
+    for (const b of els.ranges.children) {
+      b.classList.toggle("active", Number(b.dataset.range) === this._range);
+      b.setAttribute("aria-pressed", String(Number(b.dataset.range) === this._range));
+    }
+    this._slowAt = 0;
+    this._drawCover();
+    for (const b of els.kinds.children) {
+      b.classList.toggle("active", this._kinds.has(b.dataset.kind));
+      b.setAttribute("aria-pressed", String(this._kinds.has(b.dataset.kind)));
+    }
+    this._logShown = null;
+    this._follow = true;
+  }
+
+  _setPaused(paused) {
+    this._held = paused ? this._model.hold() : null;
+    this._panelSig = null;
+    this._renderPanels();
+    this._renderRadar();
+  }
+
+  _renderPanels() {
+    if (!this._els) return;
+    this._syncLive();
+    const r = this._resolve(), els = this._els;
+    this.toggleAttribute("dark", this._dark());
+    els.title.textContent = this._config.title || `${r.device?.name_by_user || r.device?.name || "Aqara FP2"} radar`;
+    const hasRoom = !!this._mapConfig && countCells(this._toCells(this._layerHex(this._mapConfig, "edge_grid"))) > 0;
+    els.zoom.hidden = !hasRoom || !this._onMap;
+    els.zoom.classList.toggle("on", hasRoom && this._zoomed());
+    els.zoom.setAttribute("aria-pressed", String(hasRoom && this._zoomed()));
+
+    const [kind, text, button] = this._status();
+    const m = this._model, rate = m.rate(Date.now());
+    const state = kind === "warn" ? "No data" : this._held ? `Paused at ${clock(this._held.at)}` : kind === "live" ? `Live, ${rate.toFixed(1)} radar frames a second` : text;
+    const sig = JSON.stringify([kind, text, button, state, !!this._held]);
+    if (sig !== this._panelSig) {
+      this._panelSig = sig;
+      els.state.className = `rv-state ${this._held && kind !== "warn" ? "paused" : kind}`;
+      els.state.replaceChildren(h("span", { class: "rv-dot" }), state);
+      els.banner.hidden = kind !== "warn";
+      els.banner.replaceChildren(h("span", { text }, button === "docs" ? h("a", { href: RADAR_DOCS, target: "_blank", rel: "noreferrer", text: "How to" }) : null,
+        button === "start" ? h("button", { class: "btn small", text: "Turn it on" }) : null));
+      els.pause.replaceChildren(icon(this._held ? "mdi:play" : "mdi:pause"));
+      els.pause.classList.toggle("on", !!this._held);
+      setTip(els.pause, this._held ? "Go on. Lines that came meanwhile are in the log." : "Hold the picture. The log keeps collecting.");
+      els.pause.setAttribute("aria-label", this._held ? "Go on" : "Pause");
+    }
+    this._renderSensorChips(r);
+  }
+
+  // What the sensor reports to Home Assistant, to compare with the radar's text.
+  _renderSensorChips(r) {
+    const st = (role) => this._state(r.roles[role]);
+    const presence = st("presence"), people = st("people"), radar = st("radar_state"), mode = st("mode");
+    const sig = JSON.stringify([presence, people, radar, mode].map((s) => s?.state));
+    if (sig === this._chipSig) return;
+    this._chipSig = sig;
+    const on = presence?.state === "on", n = parseFloat(people?.state);
+    this._els.chips.replaceChildren(...[
+      presence && this._chip(presence, on ? "mdi:home-account" : "mdi:home-outline", unsure(presence) ? "Unknown" : on ? "Occupied" : "Clear", on ? "good" : ""),
+      people && !isNaN(n) && this._chip(people, "mdi:account-group", `${n} ${n === 1 ? "person" : "people"}`),
+      radar && this._chip(radar, "mdi:radar", `Radar: ${radar.state}`),
+      mode && this._chip(mode, "mdi:tune-variant", mode.state),
+    ].filter(Boolean));
+  }
+
+  _renderRadar() {
+    if (!this._built || !this._els) return;
+    if (this._tab === "log") return this._renderLog();
+    if (this._onMap) this._renderTargets();
+    if (this._tab === "map") {
+      this._renderTable();
+      this._renderChart();
+      this._renderEvents(this._els.events, 6);
+    }
+    // The rest is drawn twice a second: nobody reads faster.
+    const now = Date.now();
+    if (now - this._slowAt < 480) return;
+    this._slowAt = now;
+    if (this._tab === "map") this._renderFollow();
+    else if (this._tab === "time") this._renderTimeline();
+    else if (this._tab === "steps") this._renderSteps();
+    else this._renderCover();
+  }
+
+  get _onMap() {
+    return this._tab === "map" || this._tab === "cover";
+  }
+
+  // Called by the main card's code after it has drawn the map, and for every frame.
+  _renderTargets() {
+    if (!this._els || !this._vb || !this._onMap) return;
+    const m = this._shown, cover = this._tab === "cover", now = this._held ? this._held.at : Date.now(), seen = new Set(), off = this._off;
+    const place = (key, x, y, cls, tip, make) => {
+      seen.add(key);
+      let el = this._trackEls.get(key);
+      if (!el) {
+        el = make();
+        this._els.overlay.append(el);
+        this._trackEls.set(key, el);
+      }
+      const [px, py] = this._toPct((4 - x) * 2 - off, y * 2);
+      el.style.left = `${px}%`;
+      el.style.top = `${py}%`;
+      el.className = `rv-track ${cls}`;
+      if (el.dataset.tip !== tip) setTip(el, tip);
+      return el;
+    };
+    this._trails.clear();
+    if (this._layers.targets) {
+      for (const t of m.tracks.values()) {
+        if (t.x === null) continue;
+        const quiet = m.quiet(t), held = quiet >= 0.3;
+        const el = place(`t${t.tid}`, t.x, t.y, `${t.confirmed ? "confirmed" : "trial"}${held ? " held" : ""}`,
+          `Track ${t.tid}${t.confirmed ? "" : ", on trial"}: ${sidePlace(t.x, t.y)}. ${held ? `No points for ${quiet.toFixed(1)} s` : `${t.moving} moving and ${t.still} still points`}.`,
+          () => h("div", { tabindex: 0, role: "img" }, h("span", { text: String(t.tid) })));
+        el.style.setProperty("--tc", TARGET_COLORS[t.tid % TARGET_COLORS.length]);
+        el.dataset.tid = String(t.tid);
+        el.classList.toggle("picked", !cover && this._pick === t.life.key);
+        if (t.confirmed && !cover) this._trails.set(String(t.tid), t.trail.map((p) => ({ col: (4 - p.x) * 2, y: p.y * 2 })));
+      }
+      if (cover)
+        for (const c of m.coverMarks) {
+          const found = c.kind === "start";
+          place(`c${c.id}`, c.x, c.y, found ? "found" : "lost", found ? `Track ${c.tid} was accepted here` : `The radar lost track ${c.tid} here. ${c.why || "It gave no reason"}.`,
+            () => h("div", { tabindex: 0, role: "img" }, icon(found ? "mdi:plus-circle-outline" : "mdi:close-thick")));
+        }
+      for (const e of cover ? [] : m.ended) {
+        const age = now - e.at;
+        if (age > RADAR_ENDED_MS) continue;
+        const el = place(`e${e.tid}-${e.at}`, e.x, e.y, "ended", `Track ${e.tid} ended here. ${e.why || "The radar gave no reason"}.`,
+          () => h("div", { tabindex: 0, role: "img" }, icon("mdi:close-thick")));
+        el.style.opacity = String(Math.max(0.15, 1 - age / RADAR_ENDED_MS));
+      }
+    }
+    for (const [key, el] of this._trackEls)
+      if (!seen.has(key)) {
+        el.remove();
+        this._trackEls.delete(key);
+      }
+    this._renderTrails();
+  }
+
+  // Rows stay the same elements from frame to frame, so that one can be tapped.
+  _renderTable() {
+    const m = this._shown, box = this._els.tracks, tracks = [...m.tracks.values()];
+    const zone = (id) => (this._mapConfig?.zones || []).find((z) => z.id === id)?.label || (id ? `Zone ${id}` : "None");
+    if (!tracks.length) {
+      box.replaceChildren(h("p", { class: "rv-none", text: m.frame === null ? "Nothing yet." : "The radar is following nobody." }));
+      return;
+    }
+    let body = box.querySelector("tbody");
+    if (!body) {
+      box.replaceChildren(h("table", {}, h("thead", {}, h("tr", {}, ...["Track", "Where", "Points", "Signal", "Zone", "For"].map((c) => h("th", { scope: "col", text: c })))), (body = h("tbody", {}))));
+      this._rowEls = new Map();
+    }
+    for (const [key, el] of this._rowEls)
+      if (!tracks.some((t) => t.life.key === key)) {
+        el.remove();
+        this._rowEls.delete(key);
+      }
+    for (const t of tracks) {
+      let row = this._rowEls.get(t.life.key);
+      if (!row) {
+        row = h("tr", { dataset: { tid: String(t.tid) }, tabindex: 0, "aria-label": `Follow track ${t.tid}` },
+          h("td", {}, h("span", { class: "rv-key", style: { "--tc": TARGET_COLORS[t.tid % TARGET_COLORS.length] } }), String(t.tid), h("small", {})), ...Array.from({ length: 5 }, () => h("td", {})));
+        this._rowEls.set(t.life.key, row);
+        body.append(row);
+      }
+      const quiet = m.quiet(t), held = quiet >= 0.3, [first, ...rest] = row.children;
+      row.classList.toggle("picked", this._pick === t.life.key);
+      first.firstChild.classList.toggle("trial", !t.confirmed);
+      first.lastChild.textContent = t.confirmed ? "" : " on trial";
+      const text = [t.x === null ? "Unknown" : sidePlace(t.x, t.y), held ? `None for ${quiet.toFixed(1)} s` : `${t.moving} + ${t.still}`, t.snr === null ? "" : Math.round(t.snr).toLocaleString(),
+        t.confirmed ? zone(t.zone) : "", `${t.life.early ? "Over " : ""}${fmtDuration(Math.max(0, Math.round((m.at - t.born) / 1000)))}`];
+      rest.forEach((td, k) => td.textContent !== text[k] && (td.textContent = text[k]));
+      setTip(rest[1], held ? "" : `${t.moving} moving and ${t.still} still`);
+    }
+  }
+
+  _renderEvents(box, most) {
+    const events = this._shown.events.slice(0, most);
+    if (!events.length) {
+      box.replaceChildren(h("p", { class: "rv-none", text: "Nothing yet." }));
+      return;
+    }
+    box.replaceChildren(h("ul", {}, ...events.map((e) => {
+      const why = RADAR_REASONS.find(([re]) => re.test(e.text))?.[1];
+      return h("li", {}, h("time", { text: clock(e.last) }),
+        h("span", {}, e.text, e.n > 1 ? h("b", { text: ` ×${e.n}` }) : null, why ? h("small", { text: why }) : null));
+    })));
+  }
+
+  // ---------- the points chart: the last minute ----------
+
+  _renderChart() {
+    const data = this._shown.history;
+    if (!data.length) {
+      this._els.chart.replaceChildren(h("p", { class: "rv-none", text: "Nothing yet." }));
+      this._chartParts = null;
+      return;
+    }
+    const end = data[data.length - 1].at;
+    const peak = Math.max(...data.map((p) => Math.max(p.moving, p.still)));
+    const top = [10, 20, 30, 50, 100, 200].find((v) => v >= peak) || Math.ceil(peak / 100) * 100;
+    if (!this._chartParts) {
+      const line = (cls) => sv("path", { class: cls });
+      const parts = { moving: line("moving"), still: line("still"), cross: sv("line", { class: "cross", y1: 0, y2: 100, visibility: "hidden" }),
+        svg: null, max: h("span", { class: "rv-max" }), tip: h("div", { class: "rv-charttip", hidden: true }), legend: h("div", { class: "rv-key-row" }) };
+      parts.svg = sv("svg", { viewBox: "0 0 600 100", preserveAspectRatio: "none", role: "img", "aria-label": "Points in each radar frame over the last minute" },
+        sv("line", { class: "grid", x1: 0, x2: 600, y1: 0.5, y2: 0.5 }), sv("line", { class: "grid", x1: 0, x2: 600, y1: 50, y2: 50 }), sv("line", { class: "base", x1: 0, x2: 600, y1: 99.5, y2: 99.5 }),
+        parts.still, parts.moving, parts.cross);
+      this._els.chart.replaceChildren(parts.legend, h("div", { class: "rv-plot" }, parts.svg, parts.max, parts.tip),
+        h("div", { class: "rv-axis" }, h("span", { text: "1 minute ago" }), h("span", { text: "now" })));
+      this._chartParts = parts;
+    }
+    const parts = this._chartParts, x = (at) => 600 - ((end - at) / RADAR_HISTORY_MS) * 600, y = (v) => 99 - (v / top) * 98;
+    for (const k of ["moving", "still"]) {
+      let d = "", last = -Infinity;
+      for (const p of data) {
+        d += `${p.at - last > 1000 ? "M" : "L"}${x(p.at).toFixed(1)} ${y(p[k]).toFixed(1)}`;
+        last = p.at;
+      }
+      parts[k].setAttribute("d", d);
+    }
+    parts.max.textContent = String(top);
+    parts.scale = { end, x };
+    const cur = data[data.length - 1];
+    parts.legend.replaceChildren(
+      h("span", {}, h("i", { class: "moving" }), "Moving ", h("b", { text: String(cur.moving) })),
+      h("span", {}, h("i", { class: "still" }), "Still ", h("b", { text: String(cur.still) })));
+    this._renderChartTip();
+  }
+
+  _bindChart() {
+    const el = this._els.chart;
+    el.addEventListener("pointermove", (ev) => {
+      const box = this._chartParts?.svg.getBoundingClientRect();
+      if (!box?.width) return;
+      const f = (ev.clientX - box.left) / box.width;
+      this._chartAt = f >= 0 && f <= 1 ? f : null;
+      this._renderChartTip();
+    });
+    el.addEventListener("pointerleave", () => {
+      this._chartAt = null;
+      this._renderChartTip();
+    });
+  }
+
+  _renderChartTip() {
+    const parts = this._chartParts;
+    if (!parts) return;
+    const data = this._shown.history, f = this._chartAt;
+    const show = f !== null && f !== undefined && data.length;
+    parts.tip.hidden = !show;
+    parts.cross.setAttribute("visibility", show ? "visible" : "hidden");
+    if (!show) return;
+    const at = parts.scale.end - (1 - f) * RADAR_HISTORY_MS;
+    const p = data.reduce((a, b) => (Math.abs(b.at - at) < Math.abs(a.at - at) ? b : a));
+    const px = parts.scale.x(p.at);
+    parts.cross.setAttribute("x1", px);
+    parts.cross.setAttribute("x2", px);
+    parts.tip.replaceChildren(h("b", { text: clock(p.at) }), `${p.moving} moving`, h("br"), `${p.still} still`);
+    parts.tip.style.left = `${Math.min(88, Math.max(12, px / 6))}%`;
+  }
+
+  // ---------- one track ----------
+
+  _bindPick() {
+    const pick = (ev) => {
+      const el = ev.target.closest("[data-tid]");
+      if (!el || this._tab !== "map") return;
+      const t = this._shown.tracks.get(Number(el.dataset.tid));
+      if (!t) return;
+      this._pick = this._pick === t.life.key ? null : t.life.key;
+      this._slowAt = 0;
+      this._followSig = null;
+      this._renderRadar();
+    };
+    for (const el of [this._els.overlay, this._els.tracks]) {
+      el.addEventListener("click", pick);
+      el.addEventListener("keydown", (ev) => ["Enter", " "].includes(ev.key) && (ev.preventDefault(), pick(ev)));
+    }
+  }
+
+  _inEntrance(t) {
+    const col = Math.floor((4 - t.x) * 2 - this._off), row = Math.floor(t.y * 2);
+    return !!this._layerCells("exit")?.[row]?.[col];
+  }
+
+  // What keeps a track or is about to end it: [sentence, done, of].
+  _trackNote(t) {
+    const m = this._shown, secs = (frames) => `${((frames * RADAR_FRAME_MS) / 1000).toFixed(0)} s`;
+    if (!t.confirmed) {
+      const need = t.life.frames >= 8 ? 7 : 3;
+      return [`On trial. To be accepted it needs echoes in ${need} frames (it has ${t.life.hits}) and has to move at least 0.5 m, within ${RADAR_TRIAL} frames (${secs(RADAR_TRIAL)}). The radar doesn't say how far it has moved.`, t.life.frames, RADAR_TRIAL];
+    }
+    const quiet = m.frame - t.echo;
+    if (quiet < 2) return ["Followed: the radar gets echoes from it.", 0, 0];
+    const people = [...m.tracks.values()].filter((o) => o.confirmed).length;
+    const door = this._inEntrance(t), limit = door ? RADAR_LIMITS.entrance : people > 1 ? RADAR_LIMITS.others : RADAR_LIMITS.alone;
+    const where = door ? "In an entrance" : people > 1 ? "With somebody else in the room" : "Alone in the room";
+    return [`No echoes for ${((quiet * RADAR_FRAME_MS) / 1000).toFixed(1)} s. ${where}, the radar usually drops a person after about ${secs(limit)}.${quiet > limit + 3 ? " It is keeping this one longer." : !door && t.zone ? " It can wait longer in a zone." : ""}`, quiet, limit];
+  }
+
+  _renderFollow() {
+    const box = this._els.follow, m = this._shown;
+    const life = this._pick && m.lives.find((l) => l.key === this._pick);
+    box.hidden = !life;
+    if (!life) return;
+    const t = m.tracks.get(life.tid)?.life === life ? m.tracks.get(life.tid) : null;
+    if (this._followSig !== life.key) {
+      this._followSig = life.key;
+      const chart = (key, name, fmt) => {
+        const line = sv("path", {}), cross = sv("line", { class: "cross", y1: 0, y2: 40, visibility: "hidden" }), val = h("b", {});
+        const svg = sv("svg", { viewBox: "0 0 600 40", preserveAspectRatio: "none", role: "img", "aria-label": `${name} over the last minute` }, sv("line", { class: "base", x1: 0, x2: 600, y1: 39.5, y2: 39.5 }), line, cross);
+        return { key, fmt, line, cross, val, svg, top: h("small", {}), name };
+      };
+      const num = (v) => Math.round(v).toLocaleString();
+      this._followParts = {
+        say: h("p", {}), bar: h("span", {}), at: h("span", { class: "rv-followat" }),
+        charts: [chart("points", "Echoes in a frame", num), chart("snr", "Signal", num), chart("dist", "Distance from the sensor", (v) => `${v.toFixed(1)} m`), chart("speed", "Speed", (v) => `${v.toFixed(1)} m/s`)],
+      };
+      const p = this._followParts;
+      p.meter = h("div", { class: "rv-meter" }, p.bar);
+      const grid = h("div", { class: "rv-minis" }, ...p.charts.map((c) => h("div", {}, h("div", { class: "rv-mini-head" }, h("span", {}, c.name, c.top), c.val), h("div", { class: "rv-plot mini" }, c.svg))));
+      const aim = (ev) => {
+        const r = p.charts[0].svg.getBoundingClientRect(), own = ev.target.closest(".rv-plot")?.querySelector("svg").getBoundingClientRect() || r;
+        const f = (ev.clientX - own.left) / own.width;
+        this._followAt = f >= 0 && f <= 1 ? f : null;
+        this._drawFollow();
+      };
+      grid.addEventListener("pointermove", aim);
+      grid.addEventListener("pointerdown", aim);
+      grid.addEventListener("pointerleave", () => { this._followAt = null; this._drawFollow(); });
+      box.style.setProperty("--tc", TARGET_COLORS[life.tid % TARGET_COLORS.length]);
+      box.replaceChildren(h("h3", {}, h("span", { class: "rv-key" }), `Track ${life.tid}`, h("button", { class: "icon-btn", title: "Stop following", onclick: () => { this._pick = null; this._renderFollow(); this._renderTargets(); this._renderTable(); } }, icon("mdi:close"))),
+        p.say, p.meter, grid, p.at);
+    }
+    const p = this._followParts;
+    const [say, done, of] = t ? this._trackNote(t) : [`${life.confirmed ? "Ended" : "Not accepted"} at ${clock(life.end)}. ${life.why || "The radar gave no reason"}.`, 0, 0];
+    p.say.textContent = say;
+    p.meter.hidden = !of;
+    p.meter.classList.toggle("warn", !!t?.confirmed);
+    p.bar.style.width = `${Math.min(100, (done / (of || 1)) * 100)}%`;
+    const sensorX = 4 - (this._sensorPlace.x + this._off) / 2, a = life.samples;
+    let j = 0;
+    this._followData = a.map((q, i) => {
+      while (q.at - a[j].at > 1100) j++;
+      const b = a[j], dt = (q.at - b.at) / 1000;
+      return { at: q.at, points: q.points, snr: q.points ? q.snr : null, dist: Math.hypot(q.x - sensorX, q.y), speed: i === j || dt < 0.4 ? null : Math.hypot(q.x - b.x, q.y - b.y) / dt };
+    });
+    this._drawFollow();
+  }
+
+  _drawFollow() {
+    const p = this._followParts, data = this._followData || [];
+    if (!p) return;
+    const end = data.length ? data[data.length - 1].at : 0, x = (at) => 600 - ((end - at) / RADAR_HISTORY_MS) * 600;
+    const f = this._followAt, at = f === null || f === undefined ? null : end - (1 - f) * RADAR_HISTORY_MS;
+    const aimed = at === null || !data.length ? null : data.reduce((b, q) => (Math.abs(q.at - at) < Math.abs(b.at - at) ? q : b));
+    for (const c of p.charts) {
+      const vals = data.filter((q) => q[c.key] !== null && end - q.at <= RADAR_HISTORY_MS);
+      const log = c.key === "snr", y0 = (v) => (log ? Math.log10(Math.max(10, v)) - 1 : v);
+      const most = Math.max(...vals.map((q) => q[c.key]), c.key === "speed" ? 1 : c.key === "dist" ? 2 : log ? 1000 : 5);
+      let d = "", last = -Infinity;
+      for (const q of vals) {
+        d += `${q.at - last > 1000 ? "M" : "L"}${x(q.at).toFixed(1)} ${(39 - (y0(q[c.key]) / y0(most)) * 38).toFixed(1)}`;
+        last = q.at;
+      }
+      c.line.setAttribute("d", d);
+      c.top.textContent = vals.length ? `, up to ${c.fmt(Math.max(...vals.map((q) => q[c.key])))}` : "";
+      const q = aimed || data[data.length - 1];
+      c.val.textContent = !q ? "–" : q[c.key] === null ? (log ? "no echo" : "–") : c.fmt(q[c.key]);
+      c.cross.setAttribute("visibility", aimed ? "visible" : "hidden");
+      if (aimed) for (const k of ["x1", "x2"]) c.cross.setAttribute(k, x(aimed.at));
+    }
+    p.at.textContent = !data.length ? "Charts start once the radar accepts it." : aimed ? `At ${clock(aimed.at)}` : "The last minute";
+  }
+
+  // ---------- the timeline ----------
+
+  // What the sensor told Home Assistant, as far as this card has seen it.
+  _noteStates() {
+    const r = this._resolve(), now = Date.now();
+    for (const id of [r.roles.presence, r.roles.people, ...r.zones.map((z) => z.presence)]) {
+      const st = id && this._state(id);
+      if (!st) continue;
+      let list = this._past.get(id);
+      if (!list) this._past.set(id, (list = []));
+      if (list[list.length - 1]?.state === st.state) continue;
+      // Home Assistant's clock and this one may differ a little.
+      const at = Date.parse(st.last_changed);
+      list.push({ at: !(Math.abs(at - now) > 3000) ? now : Math.min(at, now), state: st.state });
+      while (list.length > 1 && now - list[1].at > RADAR_KEEP_MS) list.shift();
+    }
+  }
+
+  _setRange(min) {
+    this._range = min;
+    this._applyTab();
+    this._renderRadar();
+  }
+
+  _renderTimeline() {
+    const m = this._shown, end = this._held ? this._held.at : Date.now(), from = end - this._range * 60000, els = this._els;
+    const pct = (at) => Math.min(100, Math.max(0, ((at - from) / (end - from)) * 100));
+    const bar = (a, b, cls, text) => (b < from || a > end ? null : h("span", { class: cls, style: { left: `${pct(a).toFixed(2)}%`, width: `${(pct(b) - pct(a)).toFixed(2)}%` } }, text ? h("span", { text }) : null));
+    const secs = (ms) => `${(ms / 1000).toFixed(ms < 9950 ? 1 : 0)} s`;
+    const why = (l) => l.why || "The radar gave no reason";
+    const lanes = [];
+    const lane = (name, bars, info, cls = "", color) => lanes.push({ info, el: h("div", { class: `rv-lane ${cls}`, style: color ? { "--tc": color } : undefined }, h("span", { class: "rv-lanename", text: name }), h("div", { class: "rv-lanebars" }, ...bars)) });
+    const seen = m.lives.filter((l) => (l.end || end) >= from);
+    const kept = seen.filter((l) => l.confirmed).reverse();
+    for (const l of kept.slice(0, 12)) {
+      const stop = l.end || end, holes = l.quiet.filter((q) => q[1] - q[0] >= 900);
+      lane(`Track ${l.tid}`, [
+        l.early ? null : bar(l.born, l.confirmed, "trial"),
+        bar(l.confirmed, stop, "ok"),
+        ...holes.map((q) => bar(q[0], q[1], "quiet")),
+        l.end && l.end >= from ? h("span", { class: "over", style: { left: `${pct(l.end).toFixed(2)}%` } }, icon("mdi:close-thick")) : null,
+      ], (at) => {
+        if (at < l.born) return l.early ? "Not known: the text began later" : "Not there yet";
+        if (at < l.confirmed) return `On trial for ${secs(l.confirmed - l.born)}, then accepted`;
+        if (l.end && at >= l.end - (end - from) * 0.01) return `Ended at ${clock(l.end)}. ${why(l)}`;
+        const q = holes.find((g) => at >= g[0] && at <= g[1]);
+        return q ? `No echoes for ${secs(q[1] - q[0])}` : "Followed";
+      }, "", TARGET_COLORS[l.tid % TARGET_COLORS.length]);
+    }
+    const tries = seen.filter((l) => !l.confirmed);
+    lane("Not accepted", tries.map((l) => bar(l.born, l.end || end, "trial")), (at) => {
+      const l = tries.find((q) => at >= q.born && at <= (q.end || end));
+      return !l ? "No new track" : l.end ? `Track ${l.tid} was tried for ${secs(l.end - l.born)}. ${why(l)}` : `Track ${l.tid} is on trial`;
+    });
+    const r = this._resolve();
+    const states = (name, id, show, cls) => {
+      const list = (this._past.get(id) || []).map((p, i, a) => ({ ...p, to: a[i + 1]?.at ?? end })).filter((p) => p.to >= from && p.at <= end);
+      if (!list.length) return;
+      lane(name, list.map((p) => bar(p.at, p.to, `${["unknown", "unavailable"].includes(p.state) ? "unsure" : p.state === "off" || p.state === "0" ? "off" : cls}`, show?.(p.state))),
+        (at) => {
+          const p = list.find((q) => at >= q.at && at <= q.to);
+          if (!p) return "Before this card was open";
+          const text = ["unknown", "unavailable"].includes(p.state) ? "Unknown" : show ? `${show(p.state) || "0"} people` : p.state === "on" ? "Occupied" : "Clear";
+          return `${text} since ${clock(p.at)}`;
+        }, "state");
+    };
+    lanes.push({ info: null, el: h("div", { class: "rv-lanehead", text: "What the sensor reports" }) });
+    states("Room", r.roles.presence, null, "on");
+    states("People", r.roles.people, (v) => (parseFloat(v) > 0 ? String(parseFloat(v)) : ""), "on");
+    this._zoneModels().forEach((z) => !z.unused && z.entities.presence && states(z.label, z.entities.presence, null, "on"));
+    els.lanes.replaceChildren(...lanes.map((l) => l.el));
+    this._lanes = lanes;
+    this._laneSpan = { from, end };
+    // Where there was no text, nothing is known about the tracks.
+    const gaps = [];
+    let last = from;
+    for (const [a, b] of m.heard) {
+      if (a - last > 2000) gaps.push([last, a]);
+      last = Math.max(last, b);
+    }
+    if (end - last > 2000) gaps.push([last, end]);
+    lanes.forEach((l) => l.el.classList.contains("state") || l.el.querySelector(".rv-lanebars")?.append(...gaps.map(([a, b]) => bar(a, b, "gap")).filter(Boolean)));
+    const step = this._range === 1 ? 15000 : this._range === 5 ? 60000 : 180000, ticks = [];
+    for (let at = Math.ceil(from / step) * step; at <= end; at += step) ticks.push(h("span", { style: { left: `${pct(at).toFixed(2)}%` }, text: this._range === 1 ? clock(at) : clock(at).slice(0, 5) }));
+    els.laneAxis.replaceChildren(h("div", {}, ...ticks));
+    if (kept.length > 12) els.laneAxis.append(h("small", { text: `${kept.length - 12} older tracks aren't shown` }));
+    this._renderEvents(els.timeEvents, 15);
+    this._renderLaneTip();
+  }
+
+  _bindLanes() {
+    const box = this._els.laneBox;
+    const aim = (ev) => {
+      const el = ev.target.closest(".rv-lane"), bars = (el || this._els.lanes).querySelector(".rv-lanebars")?.getBoundingClientRect();
+      const row = el ? [...this._els.lanes.children].indexOf(el) : -1, f = bars ? (ev.clientX - bars.left) / bars.width : -1;
+      this._laneAt = row >= 0 && f >= 0 && f <= 1 ? { row, f } : null;
+      this._renderLaneTip();
+    };
+    box.addEventListener("pointermove", aim);
+    box.addEventListener("pointerdown", aim);
+    box.addEventListener("pointerleave", () => { this._laneAt = null; this._renderLaneTip(); });
+  }
+
+  _renderLaneTip() {
+    const { laneTip: tip, laneCross: cross, laneBox: box, lanes } = this._els, aim = this._laneAt, lane = aim && this._lanes?.[aim.row];
+    const show = !!lane?.info;
+    tip.hidden = cross.hidden = !show;
+    if (!show) return;
+    const bars = lane.el.querySelector(".rv-lanebars").getBoundingClientRect(), outer = box.getBoundingClientRect();
+    const { from, end } = this._laneSpan, at = from + aim.f * (end - from), x = bars.left - outer.left + aim.f * bars.width;
+    tip.replaceChildren(h("b", { text: clock(at) }), lane.info(at));
+    cross.style.left = `${x}px`;
+    cross.style.height = `${lanes.offsetHeight}px`;
+    tip.style.top = `${bars.bottom - outer.top + 6}px`;
+    tip.style.left = "0px";
+    tip.style.left = `${Math.max(0, Math.min(outer.width - tip.offsetWidth, x - tip.offsetWidth / 2))}px`;
+  }
+
+  // ---------- how the radar decides ----------
+
+  // In one sentence: what it comes to, and what to do about it.
+  _sayWhy() {
+    const m = this._shown, r = this._resolve(), now = this._held ? this._held.at : Date.now();
+    if (m.frame === null) return "Waiting for the radar.";
+    const on = this._state(r.roles.presence)?.state === "on";
+    const people = [...m.tracks.values()].filter((t) => t.confirmed), tries = m.lives.filter((l) => !l.confirmed && l.end && now - l.end < 60000);
+    if (people.length) {
+      const held = people.filter((t) => m.quiet(t) >= 1);
+      const first = `The radar follows ${people.length === 1 ? "one person" : `${people.length} people`}${on ? "" : ", but the room doesn't read occupied yet"}.`;
+      return held.length ? `${first} Track ${held[0].tid}: ${this._trackNote(held[0])[0].replace(/^No/, "no")}` : first;
+    }
+    const stay = on ? " The room still reads occupied: the sensor waits for the radar to report it empty." : "";
+    const moved = tries.filter((l) => /moved too few times/.test(l.why)).length;
+    if (moved >= 3) return `Something in the room sends echoes but doesn't move enough to count as a person: ${moved} tries in the last minute. If that is you, get up and move about half a metre.${stay}`;
+    const recent = m.history.slice(-30);
+    if (recent.length && recent.reduce((a, p) => a + (p.kept ?? p.moving + p.still), 0) / recent.length < 2) return `Almost no echoes are left after the background filter, so there is nobody to follow.${stay}`;
+    return `The radar follows nobody.${stay}`;
+  }
+
+  _renderSteps() {
+    const m = this._shown, now = this._held ? this._held.at : Date.now(), els = this._els, r = this._resolve();
+    if (!this._stepEls) {
+      const step = (key, name, text, spark = true) => {
+        const e = { key, val: h("b", {}), more: h("span", { class: "rv-stepmore" }), path: spark ? sv("path", {}) : null, top: h("small", {}) };
+        e.el = h("li", {}, h("div", { class: "rv-stephead" }, h("span", { text: name }), e.val, e.top), h("div", { class: "rv-stepbody" }, h("p", { text }), e.more),
+          spark ? h("div", { class: "rv-plot mini" }, sv("svg", { viewBox: "0 0 600 40", preserveAspectRatio: "none", role: "img", "aria-label": `${name} over the last minute` }, sv("line", { class: "base", x1: 0, x2: 600, y1: 39.5, y2: 39.5 }), e.path)) : null);
+        return e;
+      };
+      this._stepEls = [
+        step("all", "Echoes", "Points the radar picks out of a frame, moving and still."),
+        step("kept", "After the background filter", "Still points that match the empty room it learned are thrown away."),
+        step("trial", "Tracks on trial", `A new spot has ${RADAR_TRIAL} frames (about 2 s) to prove itself: echoes again and again, and a move of 0.5 m.`),
+        step("people", "People", "Tracks it accepted. They stay while there are echoes, and for a while without."),
+        step("zones", "Zones", "Which zone each person is in.", false),
+        step("presence", "Room", "What the sensor tells Home Assistant.", false),
+      ];
+      els.steps.replaceChildren(...this._stepEls.map((e) => e.el));
+    }
+    els.stepsSay.textContent = this._sayWhy();
+    const data = m.history, tail = data.slice(-7), end = data.length ? data[data.length - 1].at : 0;
+    const val = { all: (p) => p.moving + p.still, kept: (p) => p.kept, trial: (p) => p.trial ?? null, people: (p) => p.people ?? null };
+    const mean = (f) => {
+      const a = tail.map(f).filter((v) => v !== null && v !== undefined);
+      return a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
+    };
+    const tracks = [...m.tracks.values()], people = tracks.filter((t) => t.confirmed), trial = tracks.filter((t) => !t.confirmed);
+    const zones = this._zoneModels().filter((z) => !z.unused), presence = this._state(r.roles.presence);
+    const since = (this._past.get(r.roles.presence) || []).slice(-1)[0];
+    const round = (v) => (v === null ? "–" : String(Math.round(v)));
+    const text = {
+      all: [round(mean(val.all)), tail.length ? `${round(mean((p) => p.moving))} moving, ${round(mean((p) => p.still))} still` : ""],
+      kept: [round(mean(val.kept)), mean(val.kept) === null ? "" : `${Math.max(0, Math.round(mean(val.all)) - Math.round(mean(val.kept)))} thrown away`],
+      trial: [String(trial.length), trial.length ? trial.map((t) => `Track ${t.tid}: frame ${Math.min(t.life.frames, RADAR_TRIAL)} of ${RADAR_TRIAL}, echoes in ${t.life.hits}`).join(". ") : (() => {
+        const l = m.lives.filter((q) => !q.confirmed && q.end).slice(-1)[0];
+        return l ? `Last: track ${l.tid} at ${clock(l.end)}, not accepted` : "";
+      })()],
+      people: [String(people.length), people.map((t) => `Track ${t.tid}: ${m.quiet(t) >= 0.3 ? `no echoes for ${m.quiet(t).toFixed(1)} s` : "echoes"}`).join(". ")],
+      zones: [String(new Set(people.filter((t) => t.zone).map((t) => t.zone)).size), people.map((t) => `Track ${t.tid}: ${zones.find((z) => z.id === t.zone)?.label || (t.zone ? `zone ${t.zone}` : "in no zone")}`).join(". ")],
+      presence: [!presence || unsure(presence) ? "Unknown" : presence.state === "on" ? "Occupied" : "Clear", since ? `Since ${clock(since.at)}` : ""],
+    };
+    for (const e of this._stepEls) {
+      [e.val.textContent, e.more.textContent] = text[e.key];
+      if (!e.path) continue;
+      const top = Math.max(e.key === "trial" || e.key === "people" ? 2 : 10, ...data.map((p) => val[e.key](p) ?? 0));
+      let d = "", last = -Infinity;
+      for (const p of data) {
+        const v = val[e.key](p);
+        if (v === null || v === undefined) continue;
+        d += `${p.at - last > 1000 ? "M" : "L"}${(600 - ((end - p.at) / RADAR_HISTORY_MS) * 600).toFixed(1)} ${(39 - (v / top) * 38).toFixed(1)}`;
+        last = p.at;
+      }
+      e.path.setAttribute("d", d);
+      e.top.textContent = data.length ? `up to ${Math.max(0, ...data.map((p) => val[e.key](p) ?? 0))} in the last minute` : "";
+    }
+  }
+
+  // ---------- coverage ----------
+
+  _clearCover() {
+    this._model.clearCover();
+    if (this._held) this._held = this._model.hold();
+    this._slowAt = 0;
+    this._renderRadar();
+  }
+
+  _renderStatic(force) {
+    super._renderStatic(force);
+    this._drawCover();
+  }
+
+  _coverStep(c) {
+    return COVER_STEPS.filter((v) => c.sum / c.n >= Math.log10(v)).length;
+  }
+
+  // The cells, under the zones' outlines. Drawn again whenever the map is.
+  _drawCover() {
+    const svg = this._els?.svg, on = this._tab === "cover";
+    if (!svg) return;
+    svg.querySelector(".cover-cells")?.remove();
+    if (!on || !this._vb) return;
+    const ramp = HEAT_RAMP[this._dark() ? "dark" : "light"], size = COVER_M * 2, g = sv("g", { class: "cover-cells" });
+    for (const [key, c] of this._shown.cover) {
+      const [i, j] = key.split(",").map(Number), x = (4 - (i + 1) * COVER_M) * 2 - this._off, y = j * size;
+      g.append(sv("rect", { x, y, width: size, height: size, style: c.n ? { fill: ramp[this._coverStep(c)] } : undefined, class: c.n ? "" : "none" }));
+      if (c.quiet >= c.n) g.append(sv("path", { d: `M${x} ${y + size}l${size} ${-size}` }));
+    }
+    svg.insertBefore(g, svg.querySelector(".zone, .trails"));
+  }
+
+  _renderCover() {
+    this._drawCover();
+    const m = this._shown, els = this._els, ramp = HEAT_RAMP[this._dark() ? "dark" : "light"], cells = [...m.cover.values()];
+    els.coverScale.replaceChildren(h("span", { class: "heat-scale-title", text: "Signal" }), h("span", { class: "heat-scale-end", text: "Weak" }),
+      h("span", { class: "heat-ramp" }, ...ramp.map((c) => h("span", { style: { background: c } }))), h("span", { class: "heat-scale-end", text: "Strong" }),
+      h("span", { class: "rv-slash" }), h("span", { class: "heat-scale-end", text: "Often no echoes" }));
+    const found = m.coverMarks.filter((c) => c.kind === "start").length, lost = m.coverMarks.length - found;
+    const area = cells.length * COVER_M * COVER_M, bad = cells.filter((c) => c.quiet >= c.n).length;
+    const sig = JSON.stringify([cells.length, bad, found, lost]);
+    if (sig === this._coverSig && els.coverText.childElementCount) return this._renderCell();
+    this._coverSig = sig;
+    els.coverText.replaceChildren(
+      h("p", { text: "Walk slowly around the room with this view open. Every place the radar follows you to is coloured by how strong its signal is there." }),
+      h("dl", {}, ...[["Covered so far", `${area.toFixed(1)} m²`], ["Often without echoes", cells.length ? `${Math.round((bad / cells.length) * 100)}% of it` : "–"], ["People found", String(found)], ["People lost", String(lost)]]
+        .flatMap(([k, v]) => [h("dt", { text: k }), h("dd", { text: v })])),
+      h("p", { class: "rv-none", text: "Weak spots are normal far away, to the sides and behind furniture. Where people are lost in the middle of the room, try another place or angle for the sensor. Where they are lost at a door, mark it as an entrance." }));
+    this._renderCell();
+  }
+
+  _bindCover() {
+    const wrap = this._els.wrap;
+    const aim = (ev) => {
+      if (this._tab !== "cover" || !this._vb) return;
+      const b = this._els.svg.getBoundingClientRect();
+      const col = this._vb.x + ((ev.clientX - b.left) / b.width) * this._vb.w, row = this._vb.y + ((ev.clientY - b.top) / b.height) * this._vb.h;
+      this._coverAt = [Math.floor((4 - (col + this._off) / 2) / COVER_M), Math.floor(row / 2 / COVER_M)];
+      this._renderCell();
+    };
+    wrap.addEventListener("pointermove", aim);
+    wrap.addEventListener("pointerdown", aim);
+    wrap.addEventListener("pointerleave", () => { this._coverAt = null; this._renderCell(); });
+  }
+
+  _renderCell() {
+    const at = this._coverAt, c = at && this._shown.cover.get(at.join(","));
+    this._els.coverNote.textContent = !c ? "Point at a coloured cell to read it." :
+      `${sidePlace((at[0] + 0.5) * COVER_M, (at[1] + 0.5) * COVER_M)}: ${c.n ? `signal ${Math.round(10 ** (c.sum / c.n)).toLocaleString()}, ` : ""}${c.quiet ? `no echoes in ${Math.round((c.quiet / (c.n + c.quiet)) * 100)}% of ${c.n + c.quiet} frames` : `echoes in all ${c.n} frames`}`;
+  }
+
+  // ---------- the log ----------
+
+  _toggleKind(k) {
+    this._kinds[this._kinds.has(k) ? "delete" : "add"](k);
+    this._applyTab();
+    this._renderLog(true);
+  }
+
+  _matches(l) {
+    return (l.kind === "note" || this._kinds.has(l.kind)) && (!this._find || l.text.toLowerCase().includes(this._find));
+  }
+
+  // Adds what came since the last time; everything again when the choice of
+  // lines has changed.
+  _renderLog(again) {
+    const box = this._els?.log;
+    if (!box || this._tab !== "log") return;
+    const lines = this._shown.lines;
+    if (again || this._logShown === null) {
+      box.replaceChildren();
+      this._logShown = -1;
+    }
+    const fresh = [];
+    for (let i = lines.length - 1; i >= 0 && lines[i].id > this._logShown && fresh.length < RADAR_ROWS; i--) if (this._matches(lines[i])) fresh.unshift(lines[i]);
+    if (lines.length) this._logShown = lines[lines.length - 1].id;
+    if (fresh.length) {
+      box.querySelector(".rv-none")?.remove();
+      box.append(...fresh.map((l) => h("div", { class: `rv-row k-${l.kind}` },
+        h("time", { text: clock(l.at, true) }), h("span", { class: "rv-frame", text: l.frame === null ? "" : String(l.frame) }), h("span", { class: "rv-text", text: l.text }))));
+      // While reading further up, rows stay where they are.
+      if (this._follow) while (box.children.length > RADAR_ROWS) box.firstChild.remove();
+      else while (box.children.length > RADAR_ROWS * 4) box.firstChild.remove();
+    } else if (!box.children.length) {
+      box.append(h("p", { class: "rv-none", text: lines.length ? "None of the lines so far match." : "Nothing yet." }));
+    }
+    if (this._follow) box.scrollTop = box.scrollHeight;
+    this._els.jump.hidden = this._follow;
+  }
+
+  _onLogScroll() {
+    const box = this._els.log;
+    this._follow = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
+    this._els.jump.hidden = this._follow;
+  }
+
+  _logToEnd() {
+    this._follow = true;
+    this._renderLog(true);
+  }
+
+  _logText(lines) {
+    return lines.map((l) => `${clock(l.at, true)}\t${l.frame ?? ""}\t${l.text}`).join("\n") + "\n";
+  }
+
+  async _copyLog() {
+    const lines = this._shown.lines.filter((l) => this._matches(l));
+    const text = this._logText(lines);
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch (_) {
+      // The Clipboard API needs HTTPS, which Home Assistant often isn't on.
+      const area = h("textarea", { style: { position: "fixed", opacity: "0" } });
+      area.value = text;
+      document.body.append(area);
+      area.select();
+      const ok = document.execCommand("copy");
+      area.remove();
+      if (!ok) return this._toast("Couldn't copy. Use the download button.");
+    }
+    this._toast(`Copied ${lines.length.toLocaleString()} ${lines.length === 1 ? "line" : "lines"}`);
+  }
+
+  _saveLog() {
+    const url = URL.createObjectURL(new Blob([this._logText(this._model.lines)], { type: "text/plain" }));
+    const d = new Date();
+    h("a", { href: url, download: `fp2-radar-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${clock(d).replace(/:/g, "")}.txt` }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
+
+  _clearLog() {
+    this._model.lines = [];
+    this._model.events = [];
+    if (this._held) this._held = this._model.hold();
+    this._renderLog(true);
+  }
+}
+
+const RADAR_DOCS = "https://github.com/JameZUK/esphome_fp2_ng/blob/main/docs/dashboard.md#radar-viewer";
+const RADAR_STYLES = `
+  ha-card { --rv-moving: #2a78d6; --rv-still: #c4641a; }
+  :host([dark]) ha-card { --rv-moving: #4a8cf0; --rv-still: #d07a2e; }
+  .rv-state { display: flex; align-items: center; gap: 6px; font-size: 0.85rem; color: var(--fp2-text2); }
+  .rv-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--fp2-text2); flex: none; }
+  .rv-state.live .rv-dot { background: var(--success-color, #43a047); }
+  .rv-state.warn .rv-dot { background: var(--warning-color, #ffa000); }
+  .rv-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 0 4px 10px; }
+  .rv-top .chips { padding: 0; }
+  .rv-tabs .seg { display: inline-flex; align-items: center; gap: 6px; --mdc-icon-size: 18px; }
+  .banner .btn, .banner a { margin-left: 8px; } .banner a { color: var(--primary-color); }
+  .rv-map { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); }
+  @container (min-width: 760px) { .rv-map { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); } }
+  .rv-side { display: flex; flex-direction: column; gap: 16px; padding: 0 4px 6px; min-width: 0; }
+  .rv-side h3 { margin: 0 0 6px; font-size: 0.9rem; font-weight: 500; color: var(--primary-text-color); }
+  .rv-none { margin: 0; font-size: 0.85rem; color: var(--fp2-text2); }
+  .rv-track { position: absolute; display: grid; place-items: center; width: var(--fp2-dot); height: var(--fp2-dot); transform: translate(-50%,-50%); border-radius: 50%;
+    pointer-events: auto; box-sizing: border-box; font-size: calc(var(--fp2-dot) * 0.5); font-weight: 700; transition: left .15s linear, top .15s linear; }
+  .rv-track:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+  .rv-track.confirmed { background: var(--tc); color: #111; box-shadow: 0 2px 6px rgba(0,0,0,.35); z-index: 2; }
+  .rv-track.trial { border: 2px dashed var(--primary-text-color); color: var(--primary-text-color); background: color-mix(in srgb, var(--card-background-color, #fff) 75%, transparent); z-index: 1; }
+  .rv-track.confirmed.held { background: color-mix(in srgb, var(--tc) 35%, var(--card-background-color, #fff)); color: var(--primary-text-color); border: 2px solid var(--tc); }
+  .rv-track.ended { color: var(--error-color, #db4437); --mdc-icon-size: calc(var(--fp2-dot) * 0.8); }
+  @media (prefers-reduced-motion: reduce) { .rv-track { transition: none; } }
+  .rv-tracks { overflow-x: auto; }
+  .rv-tracks table { width: 100%; border-collapse: collapse; font-size: 0.82rem; font-variant-numeric: tabular-nums; }
+  .rv-tracks th { text-align: left; font-weight: 400; color: var(--fp2-text2); padding: 0 8px 4px 0; }
+  .rv-tracks td { padding: 4px 8px 4px 0; border-top: 1px solid var(--divider-color); white-space: nowrap; }
+  .rv-tracks td:nth-child(2) { white-space: normal; }
+  @container (max-width: 480px) { .rv-tracks :is(th, td):nth-child(4) { display: none; } .rv-row .rv-text { white-space: normal; } }
+  .rv-tracks small { color: var(--fp2-text2); }
+  .rv-key { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--tc); margin-right: 6px; }
+  .rv-key.trial { background: none; border: 1.5px dashed var(--primary-text-color); box-sizing: border-box; }
+  .rv-key-row { display: flex; gap: 16px; font-size: 0.82rem; color: var(--primary-text-color); padding-bottom: 4px; font-variant-numeric: tabular-nums; }
+  .rv-key-row i { display: inline-block; width: 14px; height: 2px; border-radius: 1px; vertical-align: middle; margin-right: 6px; }
+  .rv-key-row i.moving { background: var(--rv-moving); } .rv-key-row i.still { background: var(--rv-still); }
+  .rv-plot { position: relative; height: 110px; padding-left: 26px; }
+  .rv-plot svg { display: block; width: 100%; height: 100%; overflow: visible; }
+  .rv-plot path { fill: none; stroke-width: 2; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+  .rv-plot path.moving { stroke: var(--rv-moving); } .rv-plot path.still { stroke: var(--rv-still); }
+  .rv-plot line { vector-effect: non-scaling-stroke; stroke: var(--fp2-line); } .rv-plot .base { stroke: var(--divider-color); }
+  .rv-plot .cross { stroke: var(--fp2-text2); }
+  .rv-max { position: absolute; left: 0; top: -6px; width: 20px; text-align: right; font-size: 0.72rem; color: var(--fp2-text2); }
+  .rv-axis { display: flex; justify-content: space-between; padding: 2px 0 0 26px; font-size: 0.72rem; color: var(--fp2-text2); }
+  .rv-charttip { position: absolute; bottom: 100%; transform: translateX(-50%); pointer-events: none; white-space: nowrap; font-size: 0.78rem; padding: 5px 8px; border-radius: 8px;
+    background: var(--card-background-color, #222); color: var(--primary-text-color); border: 1px solid var(--divider-color); box-shadow: 0 4px 12px rgba(0,0,0,.25); }
+  .rv-charttip b { display: block; }
+  .rv-events ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 0.85rem; color: var(--primary-text-color); }
+  .rv-events li { display: grid; grid-template-columns: auto 1fr; gap: 10px; }
+  .rv-events time { color: var(--fp2-text2); font-variant-numeric: tabular-nums; }
+  .rv-events small { display: block; color: var(--fp2-text2); font-size: 0.78rem; line-height: 1.35; margin-top: 1px; }
+  @container (max-width: 560px) { .rv-tabs .seg ha-icon { display: none; } .rv-tabs .seg { padding: 6px 9px; } }
+  .rv-side h3 .icon-btn { margin-left: auto; } .rv-follow h3 { display: flex; align-items: center; }
+  .rv-track.picked { outline: 2px solid var(--primary-text-color); outline-offset: 2px; } .rv-track[data-tid], .rv-tracks tbody tr { cursor: pointer; }
+  .rv-tracks tr.picked td { background: rgba(var(--rgb-primary-color, 3,169,244), 0.12); }
+  .rv-track.found { color: var(--success-color, #43a047); --mdc-icon-size: calc(var(--fp2-dot) * 0.7); } .rv-track.lost { color: var(--error-color, #db4437); --mdc-icon-size: calc(var(--fp2-dot) * 0.7); }
+  .rv-follow { border: 1px solid var(--divider-color); border-left: 3px solid var(--tc); border-radius: 10px; padding: 8px 12px 10px; }
+  .rv-follow p, .rv-cover p { margin: 0 0 8px; font-size: 0.85rem; line-height: 1.4; color: var(--primary-text-color); }
+  .rv-meter { height: 6px; border-radius: 3px; background: var(--fp2-line); overflow: hidden; margin-bottom: 10px; }
+  .rv-meter span { display: block; height: 100%; border-radius: 3px; background: var(--primary-color); } .rv-meter.warn span { background: var(--warning-color, #ffa000); }
+  .rv-minis { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px 16px; }
+  .rv-mini-head { display: flex; justify-content: space-between; gap: 8px; font-size: 0.78rem; color: var(--fp2-text2); margin-bottom: 4px; } .rv-mini-head b { color: var(--primary-text-color); font-variant-numeric: tabular-nums; }
+  .rv-plot.mini { height: 40px; padding-left: 0; } .rv-plot.mini path { stroke: var(--rv-moving); }
+  .rv-followat { display: block; margin-top: 6px; font-size: 0.75rem; color: var(--fp2-text2); }
+  .rv-time, .rv-stepsview { display: flex; flex-direction: column; gap: 12px; padding: 0 4px 6px; }
+  .rv-time h3 { margin: 4px 0 6px; font-size: 0.9rem; font-weight: 500; color: var(--primary-text-color); }
+  .rv-lanebox { position: relative; --rv-name: 120px; } @container (max-width: 480px) { .rv-lanebox { --rv-name: 84px; } }
+  .rv-lane { display: grid; grid-template-columns: var(--rv-name) minmax(0, 1fr); align-items: center; height: 26px; }
+  .rv-lanename { font-size: 0.8rem; color: var(--primary-text-color); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-right: 8px; }
+  .rv-lanehead { font-size: 0.75rem; color: var(--fp2-text2); padding: 8px 0 2px; }
+  .rv-lanebars { position: relative; height: 18px; background: linear-gradient(var(--fp2-line), var(--fp2-line)) 0 50% / 100% 1px no-repeat; }
+  .rv-lanebars > span { position: absolute; top: 0; height: 18px; min-width: 2px; box-sizing: border-box; border-radius: 3px; overflow: hidden; }
+  .rv-lanebars .ok { background: var(--tc); } .rv-lanebars .quiet { background: color-mix(in srgb, var(--tc) 30%, var(--card-background-color, #fff)); border-block: 1.5px solid var(--tc); border-radius: 0; }
+  .rv-lanebars .trial { border: 1.5px dashed var(--fp2-text2); }
+  .rv-lanebars .gap { border-radius: 0; background: repeating-linear-gradient(135deg, transparent 0 4px, var(--fp2-line) 4px 6px); }
+  .rv-lanebars .over { width: auto; min-width: 0; overflow: visible; transform: translateX(-50%); color: var(--error-color, #db4437); --mdc-icon-size: 18px; display: grid; place-items: center; background: none; }
+  .rv-lanebars .on { background: color-mix(in srgb, var(--success-color, #43a047) 55%, var(--card-background-color, #fff)); font-size: 0.72rem; color: var(--primary-text-color); } .rv-lanebars .on > span { padding-left: 6px; line-height: 18px; }
+  .rv-lanebars .off { background: none; } .rv-lanebars .unsure { background: repeating-linear-gradient(90deg, var(--fp2-text2) 0 4px, transparent 4px 8px) 0 50% / 100% 2px no-repeat; }
+  .rv-laneaxis { padding-left: var(--rv-name); font-size: 0.72rem; color: var(--fp2-text2); font-variant-numeric: tabular-nums; } .rv-laneaxis > div { position: relative; height: 18px; }
+  .rv-laneaxis > div span { position: absolute; top: 3px; transform: translateX(-50%); white-space: nowrap; } .rv-laneaxis > div span:last-child:not(:first-child) { transform: translateX(min(-50%, 0px)); }
+  .rv-lanecross { position: absolute; top: 0; width: 1px; background: var(--fp2-text2); pointer-events: none; } .rv-lanetip { bottom: auto; transform: none; z-index: 3; white-space: normal; max-width: min(280px, 90%); }
+  .rv-lanekey { flex-wrap: wrap; gap: 6px 16px; } .rv-key-row.rv-lanekey i { width: 16px; height: 10px; border-radius: 2px; box-sizing: border-box; }
+  .rv-lanekey i.trial { border: 1.5px dashed var(--fp2-text2); } .rv-lanekey i.ok { background: var(--fp2-text2); } .rv-lanekey i.quiet { border-block: 1.5px solid var(--fp2-text2); }
+  .rv-lanekey i.gap { background: repeating-linear-gradient(135deg, transparent 0 3px, var(--fp2-text2) 3px 4px); }
+  .rv-say { margin: 0; padding: 10px 14px; border-radius: 10px; background: rgba(var(--rgb-primary-color, 3,169,244), 0.12); color: var(--primary-text-color); font-size: 0.92rem; line-height: 1.45; }
+  .rv-steps { list-style: none; counter-reset: s; margin: 0; padding: 0; display: flex; flex-direction: column; }
+  .rv-steps li { counter-increment: s; position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px 20px; padding: 0 0 18px 44px; }
+  .rv-steps li::before { content: counter(s); position: absolute; left: 0; top: 0; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-size: 0.8rem; font-weight: 600; background: var(--card-background-color, #fff); border: 1.5px solid var(--primary-color); color: var(--primary-text-color); z-index: 1; }
+  .rv-steps li:not(:last-child)::after { content: ""; position: absolute; left: 13px; top: 28px; bottom: 0; width: 1.5px; background: var(--divider-color); }
+  @container (min-width: 640px) { .rv-steps li { grid-template-columns: minmax(0, 1fr) 240px; } .rv-stephead, .rv-stepbody { grid-column: 1; } .rv-steps .rv-plot { grid-column: 2; grid-row: 1 / span 2; align-self: start; } }
+  .rv-stephead { display: flex; align-items: baseline; gap: 10px; min-height: 26px; font-size: 0.92rem; color: var(--primary-text-color); } .rv-stephead b { font-size: 1.15rem; font-variant-numeric: tabular-nums; }
+  .rv-stephead small { color: var(--fp2-text2); font-size: 0.75rem; }
+  .rv-stepbody p { margin: 0; font-size: 0.82rem; line-height: 1.4; color: var(--fp2-text2); } .rv-stepmore { font-size: 0.82rem; color: var(--primary-text-color); font-variant-numeric: tabular-nums; }
+  .rv-coverkey { padding: 6px 4px 0; } .rv-coverkey .heat-scale { flex-wrap: wrap; } .rv-cell { font-size: 0.82rem; color: var(--fp2-text2); padding-top: 4px; min-height: 1.3em; }
+  .rv-slash { width: 12px; height: 12px; margin-left: 10px; background: linear-gradient(to top left, transparent 44%, var(--primary-text-color) 44% 56%, transparent 56%); border: 1px solid var(--divider-color); }
+  .cover-cells rect { stroke: none; fill-opacity: 0.9; } .cover-cells rect.none { fill: var(--fp2-line); } .cover-cells path { stroke: var(--primary-text-color); stroke-width: 0.035; stroke-opacity: 0.8; }
+  .rv-map.cover .zone-fill { fill-opacity: 0; } .rv-map.cover .zone-label { opacity: 0.85; }
+  .rv-cover dl { display: grid; grid-template-columns: auto auto; justify-content: start; gap: 4px 20px; margin: 0 0 10px; font-size: 0.85rem; } .rv-cover dt { color: var(--fp2-text2); } .rv-cover dd { margin: 0; color: var(--primary-text-color); font-variant-numeric: tabular-nums; }
+  .rv-side > .btn { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; --mdc-icon-size: 18px; }
+  .rv-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 4px 8px; }
+  .rv-tools .actions { margin-left: auto; }
+  .rv-find { flex: 1 1 110px; min-width: 90px; max-width: 240px; height: 34px; box-sizing: border-box; padding: 0 10px; font: inherit; font-size: 0.85rem; border-radius: 8px;
+    border: 1px solid var(--divider-color); background: transparent; color: var(--primary-text-color); }
+  .rv-logbox { position: relative; }
+  .rv-log { height: min(60vh, 520px); overflow: auto; overscroll-behavior: contain; border: 1px solid var(--divider-color); border-radius: 10px; padding: 6px 0;
+    font: 12px/1.5 ui-monospace, "Roboto Mono", Menlo, Consolas, monospace; color: var(--primary-text-color); }
+  .rv-log:focus-visible { outline: 2px solid var(--primary-color); }
+  .rv-log .rv-none { padding: 6px 12px; font-family: inherit; }
+  .rv-row { display: grid; grid-template-columns: 12ch 6ch minmax(0, 1fr); gap: 8px; padding: 0 12px; }
+  .rv-row time, .rv-row .rv-frame { color: var(--fp2-text2); }
+  .rv-row .rv-frame { text-align: right; }
+  .rv-row .rv-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .rv-row.k-event { background: rgba(var(--rgb-primary-color, 3,169,244), 0.12); }
+  .rv-row.k-event .rv-text { font-weight: 600; }
+  .rv-row.k-note { font-style: italic; color: var(--fp2-text2); }
+  .rv-row.k-detail .rv-text { color: var(--fp2-text2); }
+  .rv-jump { position: absolute; right: 16px; bottom: 12px; display: inline-flex; align-items: center; gap: 4px; --mdc-icon-size: 16px; }
+  .rv-jump[hidden] { display: none; }
+  @container (max-width: 480px) { .rv-row { grid-template-columns: 8ch minmax(0, 1fr); } .rv-row .rv-frame { display: none; } .rv-row time { overflow: hidden; white-space: nowrap; } }
+`;
+
+const MAP_AREA_FIELD = {
+  name: "display_mode",
+  selector: {
+    select: {
+      mode: "dropdown",
+      options: [
+        { value: "full", label: "Whole radar area" },
+        { value: "zoomed", label: "Room only (crop excluded cells)" },
+      ],
+    },
+  },
+};
+
 class AqaraFP2CardEditor extends HTMLElement {
   setConfig(config) {
     this._config = { ...config };
@@ -4490,6 +5893,7 @@ class AqaraFP2CardEditor extends HTMLElement {
           show_grid: "Grid lines",
           show_zone_labels: "Zone labels",
           display_mode: "Map area",
+          view: "First view",
         })[s.name] || s.name;
       this._form.addEventListener("value-changed", (ev) => {
         const config = { ...this._config, ...ev.detail.value };
@@ -4501,7 +5905,16 @@ class AqaraFP2CardEditor extends HTMLElement {
       this.append(this._form);
     }
     this._form.hass = this._hass;
-    this._form.schema = [
+    this._form.schema = this._schema();
+    this._form.data = { ...this._defaults(), ...this._config };
+  }
+
+  _defaults() {
+    return { show_trails: true, show_zone_list: true, show_zone_labels: true, show_grid: true, display_mode: "full" };
+  }
+
+  _schema() {
+    return [
       { name: "device", selector: { device: { filter: { integration: "esphome" } } } },
       { name: "title", selector: { text: {} } },
       {
@@ -4515,20 +5928,23 @@ class AqaraFP2CardEditor extends HTMLElement {
           { name: "show_grid", selector: { boolean: {} } },
         ],
       },
-      {
-        name: "display_mode",
-        selector: {
-          select: {
-            mode: "dropdown",
-            options: [
-              { value: "full", label: "Whole radar area" },
-              { value: "zoomed", label: "Room only (crop excluded cells)" },
-            ],
-          },
-        },
-      },
+      MAP_AREA_FIELD,
     ];
-    this._form.data = { show_trails: true, show_zone_list: true, show_zone_labels: true, show_grid: true, display_mode: "full", ...this._config };
+  }
+}
+
+class AqaraFP2RadarCardEditor extends AqaraFP2CardEditor {
+  _defaults() {
+    return { view: "map", display_mode: "full" };
+  }
+
+  _schema() {
+    return [
+      { name: "device", selector: { device: { filter: { integration: "esphome" } } } },
+      { name: "title", selector: { text: {} } },
+      { name: "view", selector: { select: { mode: "dropdown", options: RADAR_TABS.map(([value, , label]) => ({ value, label })) } } },
+      MAP_AREA_FIELD,
+    ];
   }
 }
 
@@ -4549,6 +5965,8 @@ if (loadedCard) {
 } else {
   customElements.define("aqara-fp2-card", AqaraFP2Card);
   customElements.define("aqara-fp2-card-editor", AqaraFP2CardEditor);
+  customElements.define("aqara-fp2-radar-card", AqaraFP2RadarCard);
+  customElements.define("aqara-fp2-radar-card-editor", AqaraFP2RadarCardEditor);
   window.customCards = window.customCards || [];
   window.customCards.push({
     type: "aqara-fp2-card",
@@ -4556,6 +5974,13 @@ if (loadedCard) {
     description: "Live radar map of an Aqara FP2 (esphome_fp2_ng) with zones, people and a map editor",
     preview: false,
     documentationURL: "https://github.com/JameZUK/esphome_fp2_ng/blob/main/docs/dashboard.md",
+  });
+  window.customCards.push({
+    type: "aqara-fp2-radar-card",
+    name: "Aqara FP2 radar viewer",
+    description: "What the FP2's radar is doing: its tracks, points and debug text, as a map and as a log",
+    preview: false,
+    documentationURL: RADAR_DOCS,
   });
   console.info(`%c AQARA-FP2-CARD %c ${CARD_VERSION} `, "background:#4f8ef7;color:#fff;border-radius:3px 0 0 3px", "background:#444;color:#fff;border-radius:0 3px 3px 0");
 }

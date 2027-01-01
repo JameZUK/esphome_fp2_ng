@@ -297,12 +297,14 @@ YAML and listens only while its switch is on.
     `posture`, `vitals`, `temp`, `debug`.
   - `rx` / `tx`: `hex`, the bytes as upper-case hex with no separators. An
     `rx` line holds what one main-loop pass read from the UART.
+  - `text`: `text`, one line of the radar's debug text (0x0901), translated
+    where the component knows it. Other bytes outside ASCII come as `\xNN`.
   - `accel`: `x`, `y`, `z`, raw da218B counts (about 1024 per g, factory
     calibration not applied).
   - replies: `ok` (`cmd` and details), `error` (`msg`), `status`, `help`.
 - **Client to device:** command lines. `SUB <channels>` and `UNSUB <channels>`
-  take a comma-separated list of `targets`, `events`, `raw`, `accel` or
-  `all`. `STATUS` and `HELP` always work; `TX <hex>`, `MODE RAW`,
+  take a comma-separated list of `targets`, `events`, `raw`, `accel`,
+  `text` or `all`. `STATUS` and `HELP` always work; `TX <hex>`, `MODE RAW`,
   `MODE NORMAL`, `RESET RADAR` and `REBOOT ESP` need `commands: true`.
 - **Backpressure.** The device never blocks its main loop: a client more than
   16 KB behind is dropped.

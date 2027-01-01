@@ -66,7 +66,13 @@ def ws_map_actions(hass: HomeAssistant, connection: websocket_api.ActiveConnecti
     prefix = map_action_prefix(hass, msg["device_id"])
     actions = [a for a in MAP_ACTIONS if prefix and hass.services.has_service(ESPHOME, f"{prefix}_{a}")]
     connection.send_result(
-        msg["id"], {"prefix": prefix, "actions": actions, "live_targets": live.available(hass, msg["device_id"])}
+        msg["id"],
+        {
+            "prefix": prefix,
+            "actions": actions,
+            "live_targets": live.available(hass, msg["device_id"]),
+            "radar_text": live.available(hass, msg["device_id"], live.RADAR_TEXT),
+        },
     )
 
 

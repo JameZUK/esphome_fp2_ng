@@ -1,0 +1,216 @@
+#pragma once
+
+// The radar's own debug text, and how to get it between the radar's frames.
+// No ESPHome headers here: tests/test_radar_text.py builds this file on its
+// own.
+
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+namespace esphome {
+namespace aqara_fp2 {
+
+/// Zone Detection of radar build 100 prints its text to its second UART, which
+/// the ESP32 can't read (0x0901 = 2, as at boot). 0x0901 = 1 prints it to the
+/// ESP32, but then the radar sends no reports at all: no heartbeat, presence or
+/// people. So the component points the second UART's handle at the ESP32's link
+/// and stays at 2. That is one byte in the radar's memory. Another one keeps
+/// the radar from saving its settings, which hold the pointer used to write
+/// both. Nothing is written to its flash, and a radar restart undoes it
+/// (docs/protocol.md, 0x0901).
+class RadarTextRoute {
+ public:
+  struct Command {
+    uint16_t attr;  // 0x0152: UINT16, 0x0203: UINT8
+    uint16_t value;
+  };
+  static constexpr uint8_t BUILD = 100;
+  static constexpr uint8_t STEPS = 10;
+  /// From the first command until this many are through, the radar would save
+  /// the changed pointer 30 frames (4.5 s) later: reset it if they get stuck.
+  static constexpr uint8_t SAVE_BLOCKED = 5;
+  static constexpr uint32_t SAVE_BLOCKED_WITHIN_MS = 3000;
+
+  /// 0x0152 stores [zone][value] without checking the zone: 0x97 to 0x9A are
+  /// the bytes of a pointer. 0x0203 stores its value 7 bytes behind it.
+  static Command step(uint8_t i) {
+    const uint32_t pointer = (i < SAVE_BLOCKED ? SAVE_BRANCH : TEXT_UART) - 7;
+    const uint8_t part = i % 5;
+    if (part == 4)
+      return {0x0203, i < SAVE_BLOCKED ? SAVE_NEVER : ESP_UART_LOW};
+    const uint8_t byte = 3 - part;
+    return {0x0152, static_cast<uint16_t>((0x97 + byte) << 8 | (pointer >> (8 * byte) & 0xFF))};
+  }
+
+ protected:
+  static constexpr uint32_t SAVE_BRANCH = 0x000083EF;  // delayed save: BNE over it...
+  static constexpr uint8_t SAVE_NEVER = 0xE0;          // ...to B
+  static constexpr uint32_t TEXT_UART = 0x0802D96C;    // handle of the UART for text, 0x0802A934
+  static constexpr uint8_t ESP_UART_LOW = 0x28;        // the ESP32's is 0x0802A928
+};
+
+class RadarText {
+ public:
+  enum class Kind : uint8_t {
+    EVENT,   // something happened: a track started or ended, and why
+    FRAME,   // first line of a radar frame (every 150 ms)
+    SAMPLE,  // per frame: the number of points, and each track
+    DETAIL,  // per frame, of little use in a log: times, angles, filters
+  };
+
+  /// Takes one byte that belongs to no frame. True: a line is complete, and
+  /// line() and kind() describe it until the next call.
+  bool feed(uint8_t byte) {
+    if (byte != '\n' && len_ < sizeof(raw_)) {
+      if (byte != '\r')
+        raw_[len_++] = byte;
+      if (len_ < sizeof(raw_))
+        return false;
+    }
+    const size_t len = len_;
+    len_ = 0;
+    // Nothing, or a byte or two of noise while the radar restarts.
+    if (len == 0 || (len < 4 && raw_[0] >= 0x80))
+      return false;
+    decode_(len);
+    return true;
+  }
+
+  void clear() { len_ = 0; }
+  const std::string &line() const { return line_; }
+  Kind kind() const { return kind_; }
+  /// The last line of a radar frame.
+  bool ends_frame() const { return kind_ == Kind::DETAIL && starts_with_("usetime="); }
+
+ protected:
+  struct Message {
+    const char *gbk;
+    const char *english;
+    Kind kind;
+  };
+
+  bool starts_with_(const char *prefix) const { return line_.compare(0, strlen(prefix), prefix) == 0; }
+
+  bool contains_(size_t len, const char *needle) const {
+    const size_t n = strlen(needle);
+    for (size_t i = 0; i + n <= len; i++) {
+      if (memcmp(raw_ + i, needle, n) == 0)
+        return true;
+    }
+    return false;
+  }
+
+  void decode_(size_t len) {
+    // Zone Detection, the same bytes in builds 99 and 100 (GBK).
+    static const Message MESSAGES[] = {
+        {"\xC0\xD7\xB4\xEF\xC8\xAB\xC9\xA8\xC3\xE8", "Radar full scan", Kind::DETAIL},
+        {"\xBA\xBD\xBC\xA3\xC6\xF0\xCA\xBC\xA3\xAC\xD4\xCB\xB6\xAF\xB4\xCE\xCA\xFD\xCC\xAB\xC9\xD9",
+         "Deleted a new track: it moved too few times", Kind::EVENT},
+        {"\xC9\xBE\xB3\xFD\xB1\xBB\xD5\xDA\xB5\xB2\xC4\xBF\xB1\xEA", "Deleted a target that is hidden by another one",
+         Kind::EVENT},
+        {"\xC9\xBE\xB3\xFD\xD7\xEE\xBA\xF3\xD2\xBB\xB8\xF6\xC4\xBF\xB1\xEA", "Deleted the last target", Kind::EVENT},
+        {"\xC9\xBE\xB3\xFD\xBF\xD5\xB0\xD7\xC7\xF8\xD3\xF2\xC4\xBF\xB1\xEA", "Deleted a target in an empty area",
+         Kind::EVENT},
+        {"\xC9\xBE\xB3\xFD\xB3\xF6\xC8\xEB\xBF\xDA\xC4\xBF\xB1\xEA", "Deleted a target at an entrance", Kind::EVENT},
+        {"\xC9\xBE\xB3\xFD\xD0\xC2\xBA\xBD\xBC\xA3", "Deleted a new track: an old one takes its place", Kind::EVENT},
+        {"\xC9\xBE\xB3\xFD\xB8\xC9\xC8\xC5\xD4\xB4\xC4\xDA\xB5\xC4\xBA\xBD\xBC\xA3",
+         "Deleted a track in an interference source", Kind::EVENT},
+        {"\xC9\xBE\xB3\xFD\xB8\xC9\xC8\xC5\xD4\xB4\xC4\xDA\xB5\xC4\xB3\xA4\xCA\xB1\xBC\xE4\xBA\xBD\xBC\xA3",
+         "Deleted a long-lived track in an interference source", Kind::EVENT},
+        {"\xC9\xBE\xB3\xFD\xBC\xD9\xC4\xBF\xB1\xEA", "Deleted a false target: still for a long time", Kind::EVENT},
+        {"\xBC\xD3\xC8\xEB\xD5\xBD\xB6\xD3", "A track joined a group", Kind::EVENT},
+        {"\xC0\xD7\xB4\xEF\xD3\xD0\xC4\xBF\xB1\xEA\xD5\xDA\xB5\xB2", "A target is hidden", Kind::EVENT},
+        {"\xC3\xBB\xD3\xD0\xBF\xD5\xCF\xD0\xB5\xC4\xB9\xEC\xBC\xA3", "No free track left", Kind::EVENT},
+        {"\xD3\xD0\xC8\xCB\xD4\xB6\xC0\xEB\xC0\xD7\xB4\xEF", "Somebody is moving away from the radar", Kind::EVENT},
+        {"\xD3\xD0\xC8\xCB\xBD\xD3\xBD\xFC\xC0\xD7\xB4\xEF", "Somebody is coming closer to the radar", Kind::EVENT},
+        {"\xBD\xF8\xC8\xEB\xB2\xFA\xB2\xE2\xB8\xFA\xD7\xD9\xC4\xA3\xCA\xBD", "Factory test tracking mode", Kind::EVENT},
+    };
+    for (const auto &m : MESSAGES) {
+      if (contains_(len, m.gbk)) {
+        line_ = m.english;
+        kind_ = m.kind;
+        return;
+      }
+    }
+
+    line_.clear();
+    for (size_t i = 0; i < len; i++) {
+      const uint8_t c = raw_[i];
+      if (c >= 0x20 && c < 0x7F) {
+        line_.push_back(static_cast<char>(c));
+      } else if (c == '\t') {
+        line_.push_back(' ');
+      } else {  // text without a translation: look it up as GBK
+        char hex[5];
+        snprintf(hex, sizeof(hex), "\\x%02X", c);
+        line_ += hex;
+      }
+    }
+
+    kind_ = Kind::EVENT;
+    if (starts_with_("FrameCount=")) {
+      kind_ = Kind::FRAME;
+    } else if (starts_with_("dynamic point num=") ||
+               // Each track has two lines per frame. A bare "TID: UID:" is
+               // part of what it prints when a track starts.
+               (starts_with_("TID:") &&
+                (line_.find(" x:") != std::string::npos || line_.find("Dynamic:") != std::string::npos))) {
+      kind_ = Kind::SAMPLE;
+    } else if (starts_with_("Angle =") || starts_with_("afer background") || starts_with_("ALL_Target_angle=") ||
+               starts_with_("trackerProcessingTimeInUsec=") || starts_with_("usetime=")) {
+      kind_ = Kind::DETAIL;
+    }
+  }
+
+  uint8_t raw_[160];  // the longest text it prints per frame is about 90 bytes
+  size_t len_{0};
+  std::string line_;
+  Kind kind_{Kind::EVENT};
+};
+
+/// Gathers the lines for radar_debug_sensor, whole radar frames at a time. A
+/// new state takes the place of one that the API hasn't sent yet, so they must
+/// be further apart than its batch delay: a frame that comes too soon waits,
+/// and goes out together with the next one.
+class RadarTextBatch {
+ public:
+  void add(const RadarText &text) {
+    if (text.kind() == RadarText::Kind::FRAME)
+      whole_ = text_.size();
+    if (text_.size() + text.line().size() < MAX_SIZE) {
+      text_ += text.line();
+      text_ += '\n';
+    }
+    if (text.ends_frame())
+      whole_ = text_.size();
+  }
+
+  /// True: out holds what to send now.
+  bool take(uint32_t now, uint32_t gap, std::string *out) {
+    if (whole_ == 0 || now - sent_ < gap)
+      return false;
+    sent_ = now;
+    out->assign(text_, 0, whole_);
+    text_.erase(0, whole_);
+    whole_ = 0;
+    return true;
+  }
+
+  void clear() {
+    text_.clear();
+    whole_ = 0;
+  }
+
+ protected:
+  // A frame is about 250 bytes, and about 100 more for each person.
+  static constexpr size_t MAX_SIZE = 4096;
+  std::string text_;
+  size_t whole_{0};  // this much of it is whole frames
+  uint32_t sent_{0};
+};
+
+}  // namespace aqara_fp2
+}  // namespace esphome

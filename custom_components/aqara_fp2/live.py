@@ -15,12 +15,18 @@ Where the positions come from depends on the sensor's Targets entity:
 
 Disabling the entity is therefore the whole setting: the card's editor does it
 (aqara_fp2/record_targets), and so does the entity's own settings page.
+
+The radar viewer card gets the radar's debug text in the same way
+(aqara_fp2/subscribe_radar_text): the Radar Debug Text switch is on while
+someone is watching, and the text comes from the Radar Debug Data entity, which
+has to be disabled (it is, unless someone enabled it).
 """
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from dataclasses import dataclass
 import logging
 import time
 from typing import Any
@@ -66,6 +72,21 @@ NO_STATE = (None, STATE_UNAVAILABLE, STATE_UNKNOWN)
 type Viewer = Callable[[str | None], None]
 
 
+@dataclass(frozen=True)
+class Feed:
+    """Something a sensor sends only while its switch is on."""
+
+    source: str  # the text sensor's name in the YAML
+    switch: str
+    key: str  # tells the feeds of one device apart in the store
+    replay: bool  # a card that joins gets the last frame at once
+
+
+TARGETS = Feed("Targets", "Report Targets", "", True)
+RADAR_TEXT = Feed("Radar Debug Data", "Radar Debug Text", "/radar_text", False)
+FEEDS = {feed.key: feed for feed in (TARGETS, RADAR_TEXT)}
+
+
 def _entity(hass: HomeAssistant, device_id: str, domain: str, name: str) -> er.RegistryEntry | None:
     """The device's ESPHome entity with this YAML name, or the entity ID the
     card would look for; disabled ones too."""
@@ -80,34 +101,36 @@ def _entity(hass: HomeAssistant, device_id: str, domain: str, name: str) -> er.R
     )
 
 
-def targets_entity(hass: HomeAssistant, device_id: str) -> er.RegistryEntry | None:
-    return _entity(hass, device_id, "sensor", "Targets")
+def source_entity(hass: HomeAssistant, device_id: str, feed: Feed = TARGETS) -> er.RegistryEntry | None:
+    return _entity(hass, device_id, "sensor", feed.source)
 
 
-def report_switch(hass: HomeAssistant, device_id: str) -> er.RegistryEntry | None:
-    return _entity(hass, device_id, "switch", "Report Targets")
+def switch_entity(hass: HomeAssistant, device_id: str, feed: Feed = TARGETS) -> er.RegistryEntry | None:
+    return _entity(hass, device_id, "switch", feed.switch)
 
 
-def available(hass: HomeAssistant, device_id: str) -> bool:
-    """True if the card can subscribe to this device's positions."""
-    return targets_entity(hass, device_id) is not None and report_switch(hass, device_id) is not None
+def available(hass: HomeAssistant, device_id: str, feed: Feed = TARGETS) -> bool:
+    """True if a card can subscribe to this feed of the device."""
+    return source_entity(hass, device_id, feed) is not None and switch_entity(hass, device_id, feed) is not None
 
 
-class LiveTargets:
-    """One sensor's viewers."""
+class LiveFeed:
+    """The viewers of one sensor's feed."""
 
-    def __init__(self, hass: HomeAssistant, manager: LiveManager, device_id: str) -> None:
+    def __init__(self, hass: HomeAssistant, manager: LiveManager, device_id: str, feed: Feed) -> None:
         self.hass = hass
         self.manager = manager
         self.device_id = device_id
+        self.feed = feed
+        self.key = device_id + feed.key
         self._viewers: dict[object, Viewer] = {}
-        self._targets: er.RegistryEntry | None = None
+        self._source_ent: er.RegistryEntry | None = None
         self._switch: er.RegistryEntry | None = None
         self._unsubs: list[Callable[[], None]] = []
         self._linger: Callable[[], None] | None = None
         self._lock = asyncio.Lock()
         self._command: tuple[str, float] | None = None  # the state last asked for, and until when to expect it
-        self._stopped = False  # someone turned Report Targets off while a card was watching
+        self._stopped = False  # someone turned the switch off while a card was watching
         self._frames: Callable[[], None] | None = None  # ends our subscription to the ESPHome data
         self._source: Any = None  # the ESPHome data it belongs to: a new object after each reload
         self._read: Callable[[], str] | None = None
@@ -148,16 +171,16 @@ class LiveTargets:
     @callback
     def current(self) -> str | None:
         """What a card that just joined should show."""
-        if self._targets is None or self._targets.disabled_by is None:
+        if self._source_ent is None or self._source_ent.disabled_by is None:
             return None
-        return self._read() if self._read else ""
+        return self._read() if self._read and self.feed.replay else ""
 
     @callback
     def _send(self, frame: str | None) -> None:
         for viewer in list(self._viewers.values()):
             viewer(frame)
 
-    # ---------- the Report Targets switch ----------
+    # ---------- the switch ----------
 
     def _asked_for(self, state: str) -> bool:
         """True if a command of ours for this state may still be on its way."""
@@ -171,18 +194,18 @@ class LiveTargets:
         return self._command[0] if self._command and self._asked_for(self._command[0]) else state.state
 
     async def async_start(self, context: Context | None = None) -> None:
-        """Turn Report Targets on for the viewers, unless it already is."""
+        """Turn the switch on for the viewers, unless it already is."""
         async with self._lock:
             if self._viewers and not self._stopped and self._switch_state() == STATE_OFF:
                 await self._call(SERVICE_TURN_ON, context)
-                self.manager.set_owned(self.device_id, True)
+                self.manager.set_owned(self.key, True)
 
     async def async_release(self) -> None:
-        """Turn Report Targets off if a card turned it on and none is left."""
+        """Turn the switch off if a card turned it on and none is left."""
         async with self._lock:
-            if self._viewers or not self.manager.owned(self.device_id):
+            if self._viewers or not self.manager.owned(self.key):
                 return
-            self._switch = report_switch(self.hass, self.device_id)
+            self._switch = switch_entity(self.hass, self.device_id, self.feed)
             if self._switch_state() == STATE_ON:
                 try:
                     await self._call(SERVICE_TURN_OFF)
@@ -191,7 +214,7 @@ class LiveTargets:
                     return
             elif self._switch is not None and self._switch_state() is None:
                 return  # offline: it is still ours to turn off if it comes back on
-            self.manager.set_owned(self.device_id, False)
+            self.manager.set_owned(self.key, False)
 
     async def _call(self, service: str, context: Context | None = None) -> None:
         self._command = (STATE_ON if service == SERVICE_TURN_ON else STATE_OFF, time.monotonic() + CONFIRM_TIME)
@@ -220,10 +243,10 @@ class LiveTargets:
         if new == STATE_OFF and self._viewers:
             if old == STATE_ON and not ours:
                 self._stopped = True
-                self.manager.set_owned(self.device_id, False)
+                self.manager.set_owned(self.key, False)
             else:
-                # The sensor restarted, which turns Report Targets off.
-                self.hass.async_create_task(self._async_restart(), f"{DOMAIN} live targets")
+                # The sensor restarted, which turns the switch off.
+                self.hass.async_create_task(self._async_restart(), f"{DOMAIN} live feed")
 
     async def _async_restart(self) -> None:
         try:
@@ -235,14 +258,14 @@ class LiveTargets:
 
     @callback
     def _follow(self) -> None:
-        """Follow the two entities, and the frames if Targets is disabled."""
+        """Follow the two entities, and the frames if the source is disabled."""
         self._unfollow()
-        self._targets = targets_entity(self.hass, self.device_id)
-        self._switch = report_switch(self.hass, self.device_id)
+        self._source_ent = source_entity(self.hass, self.device_id, self.feed)
+        self._switch = switch_entity(self.hass, self.device_id, self.feed)
         if self._switch:
             self._unsubs.append(async_track_state_change_event(self.hass, [self._switch.entity_id], self._on_switch))
-        if self._targets:
-            self._unsubs.append(async_track_state_change_event(self.hass, [self._targets.entity_id], self._on_targets))
+        if self._source_ent:
+            self._unsubs.append(async_track_state_change_event(self.hass, [self._source_ent.entity_id], self._on_targets))
         self._unsubs.append(self.hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, self._on_registry))
         self._attach()
 
@@ -254,7 +277,7 @@ class LiveTargets:
 
     @callback
     def _on_registry(self, event: Event[er.EventEntityRegistryUpdatedData]) -> None:
-        ids = {e.entity_id for e in (self._targets, self._switch) if e}
+        ids = {e.entity_id for e in (self._source_ent, self._switch) if e}
         if event.data["entity_id"] in ids or event.data.get("old_entity_id") in ids:
             self._follow()
             self._send(self.current())
@@ -267,8 +290,8 @@ class LiveTargets:
 
     @callback
     def _attach(self) -> None:
-        """Take the frames from the ESPHome integration while the Targets entity is disabled."""
-        ent = self._targets
+        """Take the frames from the ESPHome integration while the source entity is disabled."""
+        ent = self._source_ent
         # Its place in the ESPHome data is the entity's own until the entity is gone.
         if ent is None or ent.disabled_by is None or self.hass.states.get(ent.entity_id) is not None:
             self._detach()
@@ -302,10 +325,10 @@ class LiveTargets:
             if not self._warned:
                 self._warned = True
                 _LOGGER.warning(
-                    "This Home Assistant version doesn't hand over %s while it is disabled (%r). "
-                    "Enable the entity to see people on the card",
+                    "This Home Assistant version doesn't hand over %s while it is disabled (%r)%s",
                     ent.entity_id,
                     err,
+                    ". Enable the entity to see people on the card" if self.feed is TARGETS else "",
                 )
             return
         self._source = data
@@ -331,7 +354,7 @@ class LiveManager:
 
     def __init__(self, hass: HomeAssistant) -> None:
         self.hass = hass
-        self._devices: dict[str, LiveTargets] = {}
+        self._feeds: dict[str, LiveFeed] = {}
         self._owned: set[str] = set()
         self._store: Store[dict[str, list[str]]] = Store(hass, STORE_VERSION, f"{DOMAIN}.live_targets")
 
@@ -346,49 +369,52 @@ class LiveManager:
             async_at_started(self.hass, started)
 
     async def _async_release_unused(self, _now: Any) -> None:
-        for device_id in list(self._owned):
-            await self.device(device_id).async_release()
+        for key in list(self._owned):
+            device_id, slash, name = key.partition("/")
+            if feed := FEEDS.get(slash + name):
+                await self.device(device_id, feed).async_release()
 
     @callback
-    def device(self, device_id: str) -> LiveTargets:
-        if device_id not in self._devices:
-            self._devices[device_id] = LiveTargets(self.hass, self, device_id)
-        return self._devices[device_id]
+    def device(self, device_id: str, feed: Feed = TARGETS) -> LiveFeed:
+        key = device_id + feed.key
+        if key not in self._feeds:
+            self._feeds[key] = LiveFeed(self.hass, self, device_id, feed)
+        return self._feeds[key]
 
-    def owned(self, device_id: str) -> bool:
-        return device_id in self._owned
+    def owned(self, key: str) -> bool:
+        return key in self._owned
 
     @callback
-    def set_owned(self, device_id: str, owned: bool) -> None:
-        if owned == (device_id in self._owned):
+    def set_owned(self, key: str, owned: bool) -> None:
+        if owned == (key in self._owned):
             return
-        (self._owned.add if owned else self._owned.discard)(device_id)
+        (self._owned.add if owned else self._owned.discard)(key)
         self._store.async_delay_save(lambda: {"turned_on": sorted(self._owned)}, 1)
 
 
 # ---------- WebSocket commands ----------
 
 
-@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/subscribe_targets", vol.Required("device_id"): str})
-@websocket_api.async_response
-async def ws_subscribe_targets(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
-    """Live positions while subscribed: {"targets": <base64 target list>}, or
-    {"targets": null} when the card should read the Targets entity."""
-    targets, switch = targets_entity(hass, msg["device_id"]), report_switch(hass, msg["device_id"])
-    if targets is None or switch is None:
-        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "The device has no Targets and Report Targets entities")
+async def _subscribe(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any], feed: Feed, field: str
+) -> None:
+    source = source_entity(hass, msg["device_id"], feed)
+    if source is None or switch_entity(hass, msg["device_id"], feed) is None:
+        connection.send_error(
+            msg["id"], websocket_api.ERR_NOT_FOUND, f"The device has no {feed.source} and {feed.switch} entities"
+        )
         return
-    if not connection.user.permissions.check_entity(targets.entity_id, POLICY_READ):
-        raise Unauthorized(entity_id=targets.entity_id, permission=POLICY_READ)
+    if not connection.user.permissions.check_entity(source.entity_id, POLICY_READ):
+        raise Unauthorized(entity_id=source.entity_id, permission=POLICY_READ)
 
     subscribed = False
 
     @callback
     def forward(frame: str | None) -> None:
         if subscribed:  # the reply comes first
-            connection.send_message(websocket_api.event_message(msg["id"], {"targets": frame}))
+            connection.send_message(websocket_api.event_message(msg["id"], {field: frame}))
 
-    live = hass.data[DATA_LIVE].device(msg["device_id"])
+    live = hass.data[DATA_LIVE].device(msg["device_id"], feed)
     remove = live.async_add(forward)
     # Before the wait below: the tab can go away during it.
     connection.subscriptions[msg["id"]] = remove
@@ -403,6 +429,25 @@ async def ws_subscribe_targets(hass: HomeAssistant, connection: websocket_api.Ac
     forward(live.current())
 
 
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/subscribe_targets", vol.Required("device_id"): str})
+@websocket_api.async_response
+async def ws_subscribe_targets(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Live positions while subscribed: {"targets": <base64 target list>}, or
+    {"targets": null} when the card should read the Targets entity."""
+    await _subscribe(hass, connection, msg, TARGETS, "targets")
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/subscribe_radar_text", vol.Required("device_id"): str})
+@websocket_api.async_response
+async def ws_subscribe_radar_text(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """The radar's debug text while subscribed: {"text": <lines of whole radar
+    frames>}, or {"text": null} while the Radar Debug Data entity is enabled,
+    which keeps the text from the card."""
+    await _subscribe(hass, connection, msg, RADAR_TEXT, "text")
+
+
 @websocket_api.websocket_command(
     {vol.Required("type"): f"{DOMAIN}/record_targets", vol.Required("device_id"): str, vol.Required("record"): bool}
 )
@@ -411,7 +456,7 @@ async def ws_subscribe_targets(hass: HomeAssistant, connection: websocket_api.Ac
 def ws_record_targets(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
     """Enable or disable the sensor's Targets entity. Home Assistant loads an
     entity it enables again about 30 seconds later."""
-    ent = targets_entity(hass, msg["device_id"])
+    ent = source_entity(hass, msg["device_id"])
     if ent is None:
         connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "The device has no Targets entity")
         return
@@ -426,4 +471,5 @@ async def async_setup(hass: HomeAssistant) -> None:
     hass.data[DATA_LIVE] = manager = LiveManager(hass)
     await manager.async_load()
     websocket_api.async_register_command(hass, ws_subscribe_targets)
+    websocket_api.async_register_command(hass, ws_subscribe_radar_text)
     websocket_api.async_register_command(hass, ws_record_targets)

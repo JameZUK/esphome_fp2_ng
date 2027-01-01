@@ -32,6 +32,22 @@ Compared with upstream it:
 
 **Added**
 
+- **Radar debug text** (`radar_debug_switch`, off by default): the ESPHome log
+  shows what the radar's tracker sees and, in English, why it deletes a track.
+  The debug port has every line on its new `text` channel.
+  Presence, zones and people counts go on as usual. It needs radar build 100 in
+  Zone Detection ([Radar debug text](configuration.md#radar-debug-text)).
+- **Radar viewer**, a second card (`custom:aqara-fp2-radar-card`) that shows
+  what the radar's tracker does, live: a map with each track, where and why it
+  ended and the points per frame, and a log you can filter, search and save.
+  It needs the Aqara FP2 integration, `radar_debug_switch` and the new
+  `radar_debug_sensor`. Nothing is recorded
+  ([Radar viewer](dashboard.md#radar-viewer)).
+- **Radar viewer: Timeline, Steps and Coverage.** A bar for each track above
+  the room, the people count and the zones shows why a light went off. The
+  steps from echoes to presence show where somebody is missed. A map that
+  fills in as you walk shows where the sensor sees well. Tap a track to follow
+  its signal, distance and speed.
 - **Whole map as YAML** on the map editor's **Sensor** tab: every zone and
   area, the mount and the changed settings, ready for your device config
   ([One source of truth](configuration.md#one-source-of-truth)).

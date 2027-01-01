@@ -12,7 +12,8 @@
       It stubs the Home Assistant elements the card uses, and fakes the sensor:
       entities, two people walking around, and the get/set_map_config actions.
       It also answers the Aqara FP2 integration's commands; add ?standalone to
-      the URL for the card on its own, without the integration.
+      the URL for the card on its own, without the integration, and ?radar for
+      the radar viewer with a fake radar.
       Like the sensor, it keeps full 20-row grids (the room here ends at 9 m,
       with an entrance at 8 m) and reports them as *_full; set
       window.__noFull = true in the console for a sensor that leaves them out.
@@ -426,9 +427,44 @@
       const TARGETS = "sensor.fp2_bedroom_targets", REPORT = "switch.fp2_bedroom_report_targets";
       const watchers = new Set();
       let recorded = true, lingering = null;
+      // The radar's debug text for the radar viewer, as build 100 prints it: the
+      // two people, and something by the window that never moves enough.
+      const RADAR_TEXT = "switch.fp2_bedroom_radar_debug_text";
+      const radarViewers = new Set();
+      let radarFrame = 100, fakeTid = 20;
+      setInterval(() => {
+        if (!radarViewers.size || states[RADAR_TEXT]?.state !== "on") return;
+        const { people } = targetsB64(), r = (a, b) => a + Math.floor(Math.random() * (b - a + 1));
+        const step = ++radarFrame % 15;
+        const walking = people.some((p) => p.speed > 20), moving = (walking ? r(4, 14) : r(0, 2)) + r(5, 9), still = r(10, 24);
+        const lines = [`FrameCount=${radarFrame}`, `dynamic point num=${moving} static point num=${still}`, "Angle = 2,1",
+          `afer background point dnum=${moving}, dnum=${moving}, snum=${still}, snum=${still - 1}`];
+        for (const p of people) {
+          const t = p.id + 1, quiet = p.speed < 20 && radarFrame % 60 < 20;
+          lines.push(`TID:  ${t} UID:${p.id} Dynamic:${quiet ? "  0" : `  ${p.speed > 20 ? r(3, 9) : r(0, 2)}`} Static:${quiet ? "  0" : `  ${r(1, 7)}`} State:254`);
+        }
+        if (step) lines.push(`TID: ${fakeTid} UID:5 Dynamic:  ${r(5, 9)} Static: ${r(9, 14)} State:255`);
+        if (step === 14) lines.push("Deleted a new track: it moved too few times");
+        if (!step) lines.push(`Dynamic:${r(5, 9)} Static:${r(9, 12)} snr:${r(20000, 44000)}.5 V=0.02 x:-2.${r(55, 75)} y:1.${r(20, 40)} vx:-0.01 vy:0.02`, "Sheltered: 1",
+          `TID: ${++fakeTid} UID:5`, "zone_id:  0 grid_id: 37", "isPet:0,Cnt:0,Index:-1", "Pose:2");
+        for (const p of people) lines.push(`TID:  ${p.id + 1} UID:${p.id} x:${(p.x / 100).toFixed(2)} y:${(p.y / 100).toFixed(2)} snr= ${r(1200, 9000)},zone= ${p.zone}`);
+        lines.push("ALL_Target_angle=-11.4", "trackerProcessingTimeInUsec=2.9", `usetime=${r(115, 120)}.5`);
+        if (radarFrame % 200) for (const cb of radarViewers) cb({ text: lines.join("\n") + "\n" }); // one in 200 gets lost
+      }, 150);
+
       const connection = {
         addEventListener() {}, removeEventListener() {},
         subscribeMessage: async (cb, msg) => {
+          if (!standalone && msg.type === "aqara_fp2/subscribe_radar_text") {
+            log(`subscribe ${msg.type}`);
+            radarViewers.add(cb);
+            set(RADAR_TEXT, "on");
+            return async () => {
+              log(`unsubscribe ${msg.type}`);
+              radarViewers.delete(cb);
+              if (!radarViewers.size) set(RADAR_TEXT, "off");
+            };
+          }
           if (standalone || msg.type !== "aqara_fp2/subscribe_targets") throw { code: "unknown_command", message: "Unknown command." };
           log(`subscribe ${msg.type}`);
           clearTimeout(lingering);
@@ -475,7 +511,7 @@
               // Mirrors the integration: the node name from the device's ESPHome entry.
               if (standalone) throw { code: "unknown_command", message: "Unknown command." };
               const svc = services().esphome;
-              return { prefix: "fp2_bedroom", actions: ["get_map_config", "set_map_config"].filter((a) => svc[`fp2_bedroom_${a}`]), live_targets: true };
+              return { prefix: "fp2_bedroom", actions: ["get_map_config", "set_map_config"].filter((a) => svc[`fp2_bedroom_${a}`]), live_targets: true, radar_text: window.__radarText ?? true };
             }
             if (msg.type === "aqara_fp2/record_targets") {
               if (standalone) throw { code: "unknown_command", message: "Unknown command." };
@@ -591,8 +627,11 @@
     </script>
     <script type="module">
       import "./card.js";
-      card = document.createElement("aqara-fp2-card");
-      card.setConfig({ device: "dev_fp2", auto_tracking: true });
+      const radar = new URLSearchParams(location.search).has("radar");
+      if (radar) { ents[RADAR_TEXT] = "Radar Debug Text"; set(RADAR_TEXT, "off"); }
+      card = document.createElement(radar ? "aqara-fp2-radar-card" : "aqara-fp2-card");
+      card.setConfig(radar ? { device: "dev_fp2" } : { device: "dev_fp2", auto_tracking: true });
+      window.__card = card;
       document.getElementById("host").append(card);
       push();
       setInterval(push, 500);

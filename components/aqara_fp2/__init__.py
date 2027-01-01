@@ -47,6 +47,7 @@ aqara_fp2_ns = cg.esphome_ns.namespace("aqara_fp2")
 FP2Component = aqara_fp2_ns.class_("FP2Component", cg.Component, uart.UARTDevice)
 FP2LocationSwitch = aqara_fp2_ns.class_("FP2LocationSwitch", switch.Switch)
 FP2PetFilterSwitch = aqara_fp2_ns.class_("FP2PetFilterSwitch", switch.Switch)
+FP2RadarDebugSwitch = aqara_fp2_ns.class_("FP2RadarDebugSwitch", switch.Switch)
 FP2DebugPortSwitch = aqara_fp2_ns.class_("FP2DebugPortSwitch", switch.Switch)
 FP2RadarUpdate = aqara_fp2_ns.class_("FP2RadarUpdate", update.UpdateEntity)
 FP2OperatingModeSelect = aqara_fp2_ns.class_("FP2OperatingModeSelect", select.Select)
@@ -153,6 +154,8 @@ CONF_ZONE_APPROACH = "zone_approach"
 CONF_SLEEP_EVENT = "sleep_event"
 CONF_DEBUG_LOG = "debug_log"
 CONF_PET_FILTER_SWITCH = "pet_filter_switch"
+CONF_RADAR_DEBUG_SWITCH = "radar_debug_switch"
+CONF_RADAR_DEBUG_SENSOR = "radar_debug_sensor"
 CONF_RADAR_STREAM_PORT = "radar_stream_port"
 CONF_DEBUG_PORT = "debug_port"
 CONF_DEBUG_COMMANDS = "commands"
@@ -486,6 +489,15 @@ def _expand_zone_slots(config):
     return config
 
 
+def _radar_debug_sensor_needs_switch(config):
+    if CONF_RADAR_DEBUG_SENSOR in config and CONF_RADAR_DEBUG_SWITCH not in config:
+        raise cv.Invalid(
+            f"'{CONF_RADAR_DEBUG_SENSOR}' needs '{CONF_RADAR_DEBUG_SWITCH}', which turns the text on",
+            [CONF_RADAR_DEBUG_SENSOR],
+        )
+    return config
+
+
 CONFIG_SCHEMA = cv.All(
     _expand_zone_slots,
     cv.Schema(
@@ -749,11 +761,26 @@ CONFIG_SCHEMA = cv.All(
                 icon="mdi:paw",
                 entity_category=ENTITY_CATEGORY_CONFIG,
             ),
+            # The radar's own debug text, in the log and on the debug port.
+            cv.Optional(CONF_RADAR_DEBUG_SWITCH): switch.switch_schema(
+                FP2RadarDebugSwitch,
+                icon="mdi:text-long",
+                entity_category=ENTITY_CATEGORY_CONFIG,
+                default_restore_mode="ALWAYS_OFF",
+            ),
+            # Every line of it, for the radar viewer card. Disabled in Home
+            # Assistant: the integration reads it without recording it, and a
+            # state can't be that long.
+            cv.Optional(CONF_RADAR_DEBUG_SENSOR): text_sensor_.text_sensor_schema(
+                icon="mdi:text-long",
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ).extend({cv.Optional(CONF_DISABLED_BY_DEFAULT, default=True): cv.boolean}),
         }
     )
     .extend(uart.UART_DEVICE_SCHEMA)
     .extend(cv.COMPONENT_SCHEMA),
     _consume_fp2_sockets,
+    _radar_debug_sensor_needs_switch,
 )
 
 SENSOR_MAP = {
@@ -777,6 +804,8 @@ SENSOR_MAP = {
     CONF_SLEEP_EVENT: (sensor.new_sensor, "set_sleep_event_sensor"),
     CONF_DEBUG_LOG: (text_sensor_.new_text_sensor, "set_debug_log_sensor"),
     CONF_PET_FILTER_SWITCH: (switch.new_switch, "set_pet_filter_switch"),
+    CONF_RADAR_DEBUG_SWITCH: (switch.new_switch, "set_radar_debug_switch"),
+    CONF_RADAR_DEBUG_SENSOR: (text_sensor_.new_text_sensor, "set_radar_debug_sensor"),
     CONF_RADAR_SOFTWARE_VERSION: (text_sensor_.new_text_sensor, "set_radar_software_sensor"),
     CONF_RADAR_STATE: (text_sensor_.new_text_sensor, "set_radar_state_sensor"),
     CONF_CALIBRATION_STATUS: (text_sensor_.new_text_sensor, "set_calibration_status_sensor"),
