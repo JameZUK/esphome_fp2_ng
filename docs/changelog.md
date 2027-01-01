@@ -30,8 +30,20 @@ Compared with upstream it:
 
 ## Unreleased
 
+**Added**
+
+- **Radar viewer: Echoes.** Every single echo the radar picks up, as a radar
+  screen with an afterglow, as Doppler, from the side, and as a list of the
+  things that keep echoing. It needs the new option `radar_debug_points`, which
+  is experimental and off by default ([Echoes](dashboard.md#echoes)). The idea
+  comes from s0meguy1's raw points
+  ([#105](https://github.com/JameZUK/esphome_fp2_ng/pull/105)).
+
 **Fixed**
 
+- Radar debug text: after a radar restart it could stay off, if one of the
+  radar's answers got lost during the setup. The component now sends such a step
+  again.
 - Radar viewer: the distance of the person you follow no longer breaks over two
   lines.
 

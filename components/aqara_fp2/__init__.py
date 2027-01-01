@@ -156,6 +156,7 @@ CONF_DEBUG_LOG = "debug_log"
 CONF_PET_FILTER_SWITCH = "pet_filter_switch"
 CONF_RADAR_DEBUG_SWITCH = "radar_debug_switch"
 CONF_RADAR_DEBUG_SENSOR = "radar_debug_sensor"
+CONF_RADAR_DEBUG_POINTS = "radar_debug_points"
 CONF_RADAR_STREAM_PORT = "radar_stream_port"
 CONF_DEBUG_PORT = "debug_port"
 CONF_DEBUG_COMMANDS = "commands"
@@ -495,6 +496,11 @@ def _radar_debug_sensor_needs_switch(config):
             f"'{CONF_RADAR_DEBUG_SENSOR}' needs '{CONF_RADAR_DEBUG_SWITCH}', which turns the text on",
             [CONF_RADAR_DEBUG_SENSOR],
         )
+    if config.get(CONF_RADAR_DEBUG_POINTS) and CONF_RADAR_DEBUG_SENSOR not in config:
+        raise cv.Invalid(
+            f"'{CONF_RADAR_DEBUG_POINTS}' needs '{CONF_RADAR_DEBUG_SENSOR}', which passes the points on",
+            [CONF_RADAR_DEBUG_POINTS],
+        )
     return config
 
 
@@ -775,6 +781,8 @@ CONFIG_SCHEMA = cv.All(
                 icon="mdi:text-long",
                 entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
             ).extend({cv.Optional(CONF_DISABLED_BY_DEFAULT, default=True): cv.boolean}),
+            # Experimental: every radar frame's points with the text.
+            cv.Optional(CONF_RADAR_DEBUG_POINTS, default=False): cv.boolean,
         }
     )
     .extend(uart.UART_DEVICE_SCHEMA)
@@ -919,6 +927,7 @@ async def to_code(config):
 
     cg.add(var.set_debug_mode(config[CONF_DEBUG_MODE]))
     cg.add(var.set_emulate_stock(config[CONF_EMULATE_STOCK]))
+    cg.add(var.set_radar_debug_points(config[CONF_RADAR_DEBUG_POINTS]))
     cg.add(var.set_disable_extended_reports(config[CONF_DISABLE_EXTENDED_REPORTS]))
     if CONF_FALL_DETECTION_SENSITIVITY in config:
         cg.add(var.set_fall_detection_sensitivity(config[CONF_FALL_DETECTION_SENSITIVITY]))

@@ -105,6 +105,8 @@ Forked from [hansihe/esphome_fp2](https://github.com/hansihe/esphome_fp2).
 - **Timeline:** why the light went off, or stayed on.
 - **Steps:** from echoes to presence, and the step where you got lost.
 - **Coverage:** walk around, and the map shows where the sensor sees well.
+- **Echoes** (experimental): a radar screen with every single echo, Doppler, a
+  side view, and the things that keep echoing when nobody is there.
 - **Log:** every line the radar prints, to filter, search and save.
 - Nothing is recorded, and the radar only sends this while the card is open. It
   needs radar build 100

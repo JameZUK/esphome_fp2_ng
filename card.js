@@ -4504,17 +4504,25 @@ const RADAR_SAMPLES = 400; // of a track, for its charts: the last minute
 // track has, and how long somebody without points is kept.
 const RADAR_TRIAL = 15;
 const RADAR_LIMITS = { entrance: 20, others: 50, alone: 80 };
-const COVER_M = 0.25; // the coverage map's cells
+const COVER_M = 0.25; // the coverage map's cells, and those of the sources
 const COVER_STEPS = [300, 1000, 3000, 10000, 30000]; // signal strength, weak to strong
 const RADAR_TABS = [
   ["map", "mdi:radar", "Map"], ["time", "mdi:chart-gantt", "Timeline"], ["steps", "mdi:format-list-numbered", "Steps"],
-  ["cover", "mdi:signal-variant", "Coverage"], ["log", "mdi:text-long", "Log"],
+  ["cover", "mdi:signal-variant", "Coverage"], ["echo", "mdi:access-point", "Echoes"], ["log", "mdi:text-long", "Log"],
 ];
+// The raw points (radar_debug_points), drawn in four ways.
+const RADAR_ECHOES = [["screen", "Radar screen"], ["speed", "Doppler"], ["side", "From the side"], ["src", "Sources"]];
+const RADAR_GLOWS = [[1, "1 s"], [5, "5 s"], [30, "30 s"]];
+const RADAR_POINTS_MS = 30000; // how long a point is kept
+const RADAR_SPEED = 0.168; // m/s: the radar measures speed in steps of this size
+const RADAR_STILL = RADAR_SPEED / 2;
+const SOURCE_STEPS = [0.05, 0.15, 0.3, 0.6]; // share of the frames with an echo from a cell
 const RADAR_RANGES = [[1, "1 min"], [5, "5 min"], [15, "15 min"]];
 const RADAR_KINDS = [
   ["event", "What happened", "Tracks that start or end, and why"],
   ["track", "Tracks", "Position, signal strength and points of each track"],
   ["points", "Points", "The number of moving and still points in each radar frame"],
+  ["raw", "Raw points", "Every single point: distance, place, speed and strength"],
   ["detail", "Details", "Everything else the radar prints, such as times and angles"],
 ];
 // What to make of a deletion, for the tooltip in the list.
@@ -4526,6 +4534,25 @@ const RADAR_REASONS = [
   [/hidden by another/, "Another track was between this one and the sensor."],
 ];
 
+// The component packs a point into six bytes: distance in cm, the angles to the
+// side and up in 1/80 rad, speed in 1/20 m/s, and 32 times the strength's
+// logarithm. x runs to the map's left like the positions of the tracks, y
+// straight ahead and z up, in metres from the sensor.
+function decodePoints(text, moving) {
+  let bytes;
+  try {
+    bytes = Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+  } catch (_) {
+    return null;
+  }
+  const v = new DataView(bytes.buffer), out = [];
+  for (let i = 0; i + 6 <= bytes.length; i += 6) {
+    const r = v.getUint16(i, true) / 100, side = v.getInt8(i + 2) / 80, up = v.getInt8(i + 3) / 80, flat = r * Math.cos(up);
+    out.push({ r, x: flat * Math.sin(side), y: flat * Math.cos(side), z: r * Math.sin(up), v: Math.round(v.getInt8(i + 4) / 20 / RADAR_SPEED) * RADAR_SPEED, snr: 10 ** (v.getUint8(i + 5) / 32), moving: out.length < moving });
+  }
+  return out;
+}
+
 class RadarModel {
   constructor() {
     this.lines = [];
@@ -4536,8 +4563,15 @@ class RadarModel {
     this.at = 0; // when the last text came
     this.lives = []; // every track of the last quarter of an hour, oldest first
     this.heard = []; // [from, to]: when there was text
+    this.echoes = []; // the raw points of the last half minute: {at, points}
     this.clearCover();
+    this.clearSources();
     this.resume();
+  }
+
+  clearSources() {
+    this.sources = new Map(); // "col,row" of a cell: {n, moving, sum}, in frames
+    this.echoFrames = 0;
   }
 
   clearCover() {
@@ -4630,8 +4664,33 @@ class RadarModel {
     } else c.quiet++;
   }
 
+  _points(points, at) {
+    this.echoes.push({ at, points });
+    while (at - this.echoes[0].at > RADAR_POINTS_MS) this.echoes.shift();
+    this.echoFrames++;
+    const cells = new Map();
+    for (const p of points) {
+      const key = `${Math.floor(p.x / COVER_M)},${Math.floor(p.y / COVER_M)}`, c = cells.get(key) || { moving: false, snr: 0 };
+      cells.set(key, { moving: c.moving || Math.abs(p.v) >= RADAR_STILL, snr: Math.max(c.snr, p.snr) });
+    }
+    for (const [key, c] of cells) {
+      let q = this.sources.get(key);
+      if (!q) this.sources.set(key, (q = { n: 0, moving: 0, sum: 0 }));
+      q.n++;
+      q.moving += c.moving;
+      q.sum += Math.log10(Math.max(1, c.snr));
+    }
+  }
+
   _line(s, at) {
     let m;
+    if ((m = /^Points (\d+) (\d+) (\d+) ?(\S*)$/.exec(s))) {
+      const points = decodePoints(m[4], Number(m[2]));
+      if (!points) return;
+      this._points(points, at);
+      if (points.length) this._log("raw", points.map((p) => echoText(p)).join("; "), at);
+      return;
+    }
     if ((m = /^FrameCount=(\d+)/.exec(s))) {
       this._endFrame();
       const n = Number(m[1]), before = this.frame;
@@ -4734,6 +4793,7 @@ class RadarModel {
     return Object.assign(new RadarModel(), this, {
       lives: [...lives.values()], heard: this.heard.map((x) => [...x]), coverMarks: this.coverMarks.slice(),
       cover: new Map([...this.cover].map(([k, c]) => [k, { ...c }])),
+      echoes: this.echoes.slice(), sources: new Map([...this.sources].map(([k, c]) => [k, { ...c }])),
       lines: this.lines.slice(), events: this.events.map((e) => ({ ...e })), history: this.history.slice(), ended: this.ended.slice(),
       tracks: new Map([...this.tracks].map(([k, t]) => [k, { ...t, life: lives.get(t.life), trail: t.trail.slice() }])),
     });
@@ -4761,6 +4821,9 @@ const clock = (at, ms) => {
 // "1.0 m left, 1.5 m ahead" as you look at the map (x runs to the map's left).
 const sidePlace = (x, y) => `${Math.abs(x) < 0.05 ? "" : `${Math.abs(x).toFixed(1)} m ${x > 0 ? "left" : "right"}, `}${y.toFixed(1)} m ahead`;
 
+const echoSpeed = (v) => (Math.abs(v) < RADAR_STILL ? "not moving" : `${Math.abs(v).toFixed(1)} m/s ${v > 0 ? "away" : "towards"}`);
+const echoText = (p) => `${p.r.toFixed(2)} m (${sidePlace(p.x, p.y)}, ${Math.abs(p.z).toFixed(1)} m ${p.z < 0 ? "below" : "above"}), ${echoSpeed(p.v)}, strength ${Math.round(p.snr)}`;
+
 // An entity that exists but says nothing about the room right now.
 const unsure = (ent) => !!ent && ["unknown", "unavailable"].includes(ent.state);
 
@@ -4785,6 +4848,8 @@ class AqaraFP2RadarCard extends AqaraFP2Card {
     this._pick = null; // the followed track's life
     this._slowAt = 0;
     this._trackEls = new Map();
+    this._echo = "screen"; // which of the four ways to draw the raw points
+    this._glow = 5; // seconds a point stays on the radar screen
   }
 
   setConfig(config) {
@@ -4932,6 +4997,23 @@ class AqaraFP2RadarCard extends AqaraFP2Card {
     els.stepsSay = h("p", { class: "rv-say", role: "status" });
     els.stepsView = h("div", { class: "rv-stepsview", role: "tabpanel" }, els.stepsSay, els.steps);
 
+    const segs = (list, key, label, set) => h("div", { class: "segs small", role: "group", "aria-label": label }, ...list.map(([v, text]) => h("button", { class: "seg", dataset: { [key]: String(v) }, onclick: () => set(v) }, text)));
+    els.echoes = segs(RADAR_ECHOES, "echo", "How to draw the points", (v) => { this._echo = v; this._applyTab(); this._renderRadar(); });
+    els.glows = segs(RADAR_GLOWS, "glow", "Afterglow", (v) => { this._glow = v; this._applyTab(); this._renderRadar(); });
+    els.glowBox = h("div", { class: "rv-glow" }, h("span", { text: "Afterglow" }), els.glows);
+    els.canvas = h("canvas", { class: "rv-canvas", role: "img" });
+    els.echoTip = h("div", { class: "rv-charttip rv-echotip", hidden: true });
+    els.echoKey = h("div", { class: "rv-key-row rv-echokey" }, ...[["toward", "Towards the sensor"], ["away", "Away from it"], ["none", "Not moving"]].map(([k, text]) => h("span", {}, h("i", { class: k }), text)));
+    els.srcKey = h("div", { class: "heat-scale" });
+    els.echoSay = h("p", {});
+    els.echoList = h("div", {});
+    els.echoAgain = h("button", { class: "btn", onclick: () => this._clearSources() }, icon("mdi:restart"), "Start again");
+    els.echoNone = h("p", { class: "rv-say", hidden: true });
+    els.echoBox = h("div", { class: "rv-map" },
+      h("div", {}, h("div", { class: "rv-canvasbox" }, els.canvas, els.echoTip), els.echoKey, els.srcKey),
+      h("div", { class: "rv-side rv-echoside" }, els.echoSay, els.echoList, els.echoAgain));
+    els.echoView = h("div", { class: "rv-echo", role: "tabpanel" }, h("div", { class: "rv-tools" }, els.echoes, els.glowBox), els.echoNone, els.echoBox);
+
     els.kinds = h("div", { class: "segs rv-kinds", role: "group", "aria-label": "Lines to show" },
       ...RADAR_KINDS.map(([k, name, tip]) => h("button", { class: "seg", dataset: { kind: k }, title: tip, onclick: () => this._toggleKind(k) }, name)));
     els.find = h("input", { type: "search", class: "rv-find", placeholder: "Find", "aria-label": "Show only lines with this text", value: this._find,
@@ -4950,7 +5032,7 @@ class AqaraFP2RadarCard extends AqaraFP2Card {
     root.append(h("style", { text: STYLES + RADAR_STYLES }),
       h("ha-card", {},
         h("div", { class: "header" }, h("div", { class: "titles" }, els.title, els.state), h("div", { class: "actions" }, els.zoom, els.pause)),
-        h("div", { class: "rv-top" }, els.tabs, els.chips), els.banner, els.mapView, els.timeView, els.stepsView, els.logView));
+        h("div", { class: "rv-top" }, els.tabs, els.chips), els.banner, els.mapView, els.timeView, els.stepsView, els.echoView, els.logView));
     this._els = els;
     this._bindTips(root);
     els.chips.addEventListener("click", (ev) => this._moreInfo(ev.target.closest("[data-entity]")?.dataset.entity));
@@ -4968,6 +5050,7 @@ class AqaraFP2RadarCard extends AqaraFP2Card {
     this._bindLanes();
     this._bindPick();
     this._bindCover();
+    this._bindEcho();
     this._stepEls = null;
     this._followSig = null;
     this._staticSig = this._panelSig = this._chipSig = null;
@@ -4991,7 +5074,17 @@ class AqaraFP2RadarCard extends AqaraFP2Card {
     els.coverScale.parentElement.hidden = !cover;
     els.timeView.hidden = tab !== "time";
     els.stepsView.hidden = tab !== "steps";
+    els.echoView.hidden = tab !== "echo";
     els.logView.hidden = tab !== "log";
+    for (const [box, key, now] of [[els.echoes, "echo", this._echo], [els.glows, "glow", String(this._glow)]])
+      for (const b of box.children) {
+        b.classList.toggle("active", b.dataset[key] === now);
+        b.setAttribute("aria-pressed", String(b.dataset[key] === now));
+      }
+    els.glowBox.hidden = this._echo === "speed" || this._echo === "src";
+    els.echoKey.hidden = this._echo === "src";
+    els.srcKey.hidden = els.echoAgain.hidden = this._echo !== "src";
+    this._echoSig = null;
     for (const b of els.tabs.children) {
       b.classList.toggle("active", b.dataset.tab === tab);
       b.setAttribute("aria-selected", String(b.dataset.tab === tab));
@@ -5066,6 +5159,7 @@ class AqaraFP2RadarCard extends AqaraFP2Card {
   _renderRadar() {
     if (!this._built || !this._els) return;
     if (this._tab === "log") return this._renderLog();
+    if (this._tab === "echo") return this._renderEcho();
     if (this._onMap) this._renderTargets();
     if (this._tab === "map") {
       this._renderTable();
@@ -5645,6 +5739,298 @@ class AqaraFP2RadarCard extends AqaraFP2Card {
       `${sidePlace((at[0] + 0.5) * COVER_M, (at[1] + 0.5) * COVER_M)}: ${c.n ? `signal ${Math.round(10 ** (c.sum / c.n)).toLocaleString()}, ` : ""}${c.quiet ? `no echoes in ${Math.round((c.quiet / (c.n + c.quiet)) * 100)}% of ${c.n + c.quiet} frames` : `echoes in all ${c.n} frames`}`;
   }
 
+  // ---------- the raw points ----------
+
+  _clearSources() {
+    this._model.clearSources();
+    if (this._held) this._held = this._model.hold();
+    this._renderRadar();
+  }
+
+  // From the map's positions to the radar's own view, which its points keep: on
+  // a corner mount it turns only what it tracks.
+  _fromSensor(x, y) {
+    const { turn } = this._sensorPlace, k = Math.SQRT1_2;
+    if (!turn) return [x, y];
+    return turn < 0 ? [(x - 4 + y) * k, (y - x + 4) * k] : [(x + 4 - y) * k, (x + 4 + y) * k];
+  }
+
+  _renderEcho() {
+    const els = this._els, m = this._shown, some = m.echoFrames > 0 || m.echoes.length > 0;
+    els.echoBox.hidden = !some;
+    els.echoNone.hidden = some;
+    if (!some) {
+      const old = m.history.length > 20; // there is text, but without points
+      const sig = `none${old}`;
+      if (sig === this._echoSig) return;
+      this._echoSig = sig;
+      els.echoNone.replaceChildren(old ? "This sensor sends the radar's text without its raw points. Add radar_debug_points: true to its ESPHome configuration, and install it. " : "Waiting for the radar's points.",
+        old ? h("a", { href: RADAR_DOCS, target: "_blank", rel: "noreferrer", text: "How to" }) : "");
+      return;
+    }
+    const now = Date.now();
+    this._drawEcho();
+    if (this._echoSig === this._echo && now - this._slowAt < 480) return;
+    this._echoSig = this._echo;
+    this._slowAt = now;
+    this._renderEchoSide();
+  }
+
+  _drawEcho() {
+    const els = this._els, c = els.canvas, w = c.clientWidth, kind = this._echo;
+    if (!w) return;
+    const m = this._shown, now = this._held ? this._held.at : Date.now(), plan = kind === "screen" || kind === "src";
+    const tracks = [...m.tracks.values()].filter((t) => t.x !== null).map((t) => [t, ...this._fromSensor(t.x, t.y)]);
+    // The scale fits everything there was in the last half minute.
+    let most = 2.5;
+    if (kind === "src") for (const [key, q] of m.sources) q.n / m.echoFrames >= SOURCE_STEPS[0] && (most = Math.max(most, Math.hypot(...key.split(",").map((v) => (Number(v) + 0.5) * COVER_M))));
+    else for (const e of m.echoes) for (const p of e.points) most = Math.max(most, p.r);
+    for (const [, x, y] of tracks) most = Math.max(most, Math.hypot(x, y));
+    const far = [3, 4, 5, 6, 8, 10, 12].find((v) => v >= most) || Math.ceil(most), step = far > 5 ? 2 : 1;
+    const H = Math.round(plan ? w * 0.6 : kind === "side" ? Math.max(200, w * 0.5) : Math.max(380, w * 0.85));
+    const dpr = window.devicePixelRatio || 1;
+    if (c.width !== Math.round(w * dpr) || c.height !== Math.round(H * dpr)) {
+      c.width = Math.round(w * dpr);
+      c.height = Math.round(H * dpr);
+      c.style.height = `${H}px`;
+    }
+    const css = (el, prop = "backgroundColor") => getComputedStyle(el)[prop], [toward, away, none] = [...els.echoKey.children].map((el) => css(el.firstChild));
+    const ink = css(els.echoSay, "color"), dim = css(els.glowBox, "color"), g = c.getContext("2d");
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, w, H);
+    g.font = `11px ${css(els.echoSay, "fontFamily")}`;
+    g.lineWidth = 1;
+    this._plot = [];
+    const line = (...pts) => {
+      g.beginPath();
+      pts.forEach(([x, y], i) => g[i ? "lineTo" : "moveTo"](x, y));
+      g.stroke();
+    };
+    const grid = (strong) => { g.strokeStyle = dim; g.globalAlpha = strong ? 0.5 : 0.2; };
+    const text = (str, x, y, align = "left") => {
+      g.globalAlpha = 1;
+      g.fillStyle = dim;
+      g.textAlign = align;
+      g.fillText(str, x, y);
+    };
+    const dot = (p, x, y, alpha) => {
+      g.globalAlpha = alpha;
+      g.fillStyle = Math.abs(p.v) < RADAR_STILL ? none : p.v > 0 ? away : toward;
+      g.beginPath();
+      g.arc(x, y, 1.5 + Math.log10(Math.max(1, p.snr)) * 1.1, 0, 7);
+      g.fill();
+      this._plot.push({ x, y, p });
+    };
+    const fresh = (age, over) => 0.85 * (1 - age / over) ** 1.5 + 0.06;
+    const each = (over, draw) => {
+      for (const e of m.echoes) if (now - e.at < over) for (const p of e.points) draw(p, now - e.at);
+    };
+
+    if (plan) {
+      // As the map shows it: the sensor at the top, the room below it.
+      const k = Math.min((w / 2 - 6) / (far * 0.87), (H - 26) / far), cx = w / 2, top = 14, at = (x, y) => [cx - x * k, top + y * k];
+      g.save();
+      g.beginPath();
+      g.moveTo(cx, top);
+      g.arc(cx, top, far * k, Math.PI / 6, (Math.PI * 5) / 6);
+      g.closePath();
+      g.globalAlpha = 0.06;
+      g.fillStyle = dim;
+      g.fill();
+      grid(true);
+      g.stroke();
+      g.restore();
+      grid();
+      for (let r = step; r < far; r += step) {
+        g.beginPath();
+        g.arc(cx, top, r * k, Math.PI / 6, (Math.PI * 5) / 6);
+        g.stroke();
+      }
+      for (const a of [-30, 0, 30]) line([cx, top], at(Math.sin((a * Math.PI) / 180) * far, Math.cos((a * Math.PI) / 180) * far));
+      if (kind === "src") {
+        const ramp = HEAT_RAMP[this._dark() ? "dark" : "light"], size = COVER_M * k;
+        for (const [key, q] of m.sources) {
+          const share = q.n / m.echoFrames;
+          if (share < SOURCE_STEPS[0] / 2) continue;
+          const [i, j] = key.split(",").map(Number), [x, y] = at((i + 1) * COVER_M, j * COVER_M);
+          g.globalAlpha = 0.92;
+          g.fillStyle = ramp[SOURCE_STEPS.filter((v) => share >= v).length];
+          g.fillRect(x + 0.5, y + 0.5, size - 1, size - 1);
+          this._plot.push({ x: x + size / 2, y: y + size / 2, cell: [i, j], q });
+        }
+        g.globalAlpha = 1;
+        g.strokeStyle = ink;
+        g.fillStyle = ink;
+        g.textAlign = "center";
+        this._sourceList().forEach(({ i, j }, n) => {
+          const [x, y] = at((i + 1) * COVER_M, j * COVER_M), side = x > cx ? 1 : -1;
+          g.strokeRect(x, y, size, size);
+          g.font = `600 ${g.font.replace(/^600 /, "")}`;
+          g.fillText(String(n + 1), x + size / 2 + side * (size / 2 + 8), y + size / 2 + 4);
+        });
+        g.font = g.font.replace(/^600 /, "");
+      } else each(this._glow * 1000, (p, age) => dot(p, ...at(p.x, p.y), fresh(age, this._glow * 1000)));
+      for (let r = step; r <= far; r += step) text(`${r} m`, cx + 4, top + r * k - 4);
+      g.fillStyle = ink;
+      g.beginPath();
+      g.arc(cx, top, 4, 0, 7);
+      g.fill();
+      for (const [t, x, y] of tracks) this._drawTrack(g, t, ...at(x, y), ink, kind === "screen");
+    } else if (kind === "side") {
+      const low = Math.min(-2, ...m.echoes.flatMap((e) => e.points.map((p) => p.z))), high = Math.max(1, ...m.echoes.flatMap((e) => e.points.map((p) => p.z)));
+      const left = 34, k = Math.min((w - left - 8) / far, (H - 34) / (high - low + 0.4)), top = 10, at = (y, z) => [left + y * k, top + (high + 0.2 - z) * k], floor = top + (high - low + 0.4) * k;
+      grid();
+      for (let d = 0; d <= far; d += step) line([at(d, 0)[0], top], [at(d, 0)[0], floor]);
+      for (let z = Math.ceil(low); z <= high; z++) if (z) line([left, at(0, z)[1]], [left + far * k, at(0, z)[1]]);
+      grid(true);
+      line([left, at(0, 0)[1]], [left + far * k, at(0, 0)[1]]);
+      each(this._glow * 1000, (p, age) => dot(p, ...at(p.y, p.z), fresh(age, this._glow * 1000)));
+      for (let d = step; d <= far; d += step) text(`${d} m`, at(d, 0)[0], floor + 14, at(d, 0)[0] > w - 24 ? "right" : "center");
+      for (let z = Math.ceil(low); z <= high; z++) text(z ? `${z > 0 ? "+" : "−"}${Math.abs(z)} m` : "0", left - 5, at(0, z)[1] + 4, "right");
+      text("Height of the sensor", left + far * k - 2, at(0, 0)[1] - 5, "right");
+      g.fillStyle = ink;
+      g.beginPath();
+      g.arc(...at(0, 0), 4, 0, 7);
+      g.fill();
+    } else {
+      // Speed against distance now, and speed against time as a spectrogram.
+      const quick = Math.max(0, ...m.echoes.flatMap((e) => e.points.map((p) => Math.abs(p.v)))), vmax = [1, 2, 3, 5.4].find((v) => v >= quick) || 6, vs = vmax > 3 ? 2 : 1;
+      const left = 34, right = w - 8, half = Math.round((H - 100) / 2), a = 20, b = a + half + 62;
+      const sx = (v) => (left + right) / 2 + (v / vmax) * ((right - left) / 2), ry = (r) => a + half - (r / far) * half;
+      const tx = (age) => right - (age / RADAR_POINTS_MS) * (right - left), vy = (v) => b + half / 2 + (v / vmax) * (half / 2);
+      const speeds = [];
+      for (let v = -vs * Math.floor(vmax / vs); v <= vmax; v += vs) speeds.push(v);
+      grid();
+      for (let r = 0; r <= far; r += step) line([left, ry(r)], [right, ry(r)]);
+      for (const v of speeds) if (v) { line([sx(v), a], [sx(v), a + half]); line([left, vy(v)], [right, vy(v)]); }
+      for (let t = 0; t <= RADAR_POINTS_MS; t += 10000) line([tx(t), b], [tx(t), b + half]);
+      grid(true);
+      line([sx(0), a], [sx(0), a + half]);
+      line([left, vy(0)], [right, vy(0)]);
+      each(2000, (p, age) => dot(p, sx(p.v), ry(p.r), fresh(age, 2000)));
+      // One column for each frame, and in it one cell for each step of speed.
+      const wide = Math.max(1.5, ((right - left) * RADAR_FRAME_MS) / RADAR_POINTS_MS), tall = Math.max(2, vy(RADAR_SPEED) - vy(0) - 0.5);
+      for (const e of m.echoes) {
+        const age = now - e.at, cells = new Map();
+        if (age >= RADAR_POINTS_MS) continue;
+        for (const p of e.points) if (!(cells.get(p.v)?.snr >= p.snr)) cells.set(p.v, p);
+        for (const p of cells.values()) {
+          const x = Math.max(left, tx(age) - wide);
+          g.globalAlpha = Math.min(1, 0.25 + Math.log10(Math.max(1, p.snr)) * 0.22);
+          g.fillStyle = Math.abs(p.v) < RADAR_STILL ? none : p.v > 0 ? away : toward;
+          g.fillRect(x, vy(p.v) - tall / 2, Math.min(wide, right - x), tall);
+          this._plot.push({ x: x + wide / 2, y: vy(p.v), p });
+        }
+      }
+      for (let r = step; r <= far; r += step) text(`${r} m`, left - 5, ry(r) + 4, "right");
+      for (const v of speeds) {
+        text(String(Math.abs(v)), sx(v), a + half + 13, sx(v) > right - 8 ? "right" : sx(v) < left + 8 ? "left" : "center");
+        text(String(Math.abs(v)), left - 5, vy(v) + 4, "right");
+      }
+      text("Distance and speed now, in m/s", left, a - 8);
+      text("← towards", left, a + half + 28);
+      text("away →", right, a + half + 28, "right");
+      text("Speed in the last half minute", left, b - 8);
+      text("towards ↑  away ↓", right, b - 8, "right");
+      text("30 s ago", left, b + half + 14);
+      text("now", right, b + half + 14, "right");
+    }
+    g.globalAlpha = 1;
+    this._renderEchoTip();
+  }
+
+  // Who the tracker makes of the points, as on the map.
+  _drawTrack(g, t, x, y, ink, numbered) {
+    g.globalAlpha = 1;
+    g.strokeStyle = t.confirmed ? TARGET_COLORS[t.tid % TARGET_COLORS.length] : ink;
+    g.lineWidth = 2;
+    g.setLineDash(t.confirmed ? [] : [4, 3]);
+    g.beginPath();
+    g.arc(x, y, 15, 0, 7);
+    g.stroke();
+    g.setLineDash([]);
+    g.lineWidth = 1;
+    if (!numbered) return; // the sources have numbers of their own
+    g.fillStyle = ink;
+    g.textAlign = "left";
+    g.fillText(String(t.tid), x + 18, y + 4);
+  }
+
+  // The cells with the most echoes, without the neighbours of one already in.
+  _sourceList() {
+    const m = this._shown, out = [];
+    const all = [...m.sources].map(([key, q]) => ({ q, share: q.n / m.echoFrames, i: Number(key.split(",")[0]), j: Number(key.split(",")[1]) }));
+    for (const c of all.sort((a, b) => b.share - a.share)) {
+      if (c.share < SOURCE_STEPS[1] || out.length === 6) break;
+      if (!out.some((o) => Math.abs(o.i - c.i) < 2 && Math.abs(o.j - c.j) < 2)) out.push(c);
+    }
+    return out;
+  }
+
+  _renderEchoSide() {
+    const els = this._els, m = this._shown, kind = this._echo;
+    els.echoSay.textContent = {
+      screen: "Every echo the radar picks up, seen from above with the sensor at the top, as on the map. Bigger dots are stronger echoes. The rings show where the radar says a person is.",
+      speed: "How fast each echo moves towards the sensor or away from it. Somebody walking makes a cloud, because arms and legs are faster or slower than the body. A fan makes a band that doesn't end. Walking across the room, at the same distance, hardly shows.",
+      side: "The same echoes from the side, with the sensor on the left. Height is what this radar measures worst, so expect a cloud and not an outline.",
+      src: "Where echoes keep coming from, since this page was opened. With nobody in the room, what shows here are things: furniture, a fan, a curtain, a screen. If a ring, which is a person to the radar, sits on one of them, mark its place as interference in the map card.",
+    }[kind];
+    els.canvas.setAttribute("aria-label", RADAR_ECHOES.find(([k]) => k === kind)[1]);
+    if (kind === "src") {
+      const list = this._sourceList(), ramp = HEAT_RAMP[this._dark() ? "dark" : "light"];
+      els.srcKey.replaceChildren(h("span", { class: "heat-scale-title", text: "Echoes" }), h("span", { class: "heat-scale-end", text: "Rarely" }),
+        h("span", { class: "heat-ramp" }, ...ramp.map((c) => h("span", { style: { background: c } }))), h("span", { class: "heat-scale-end", text: "Always" }));
+      els.echoList.replaceChildren(h("h3", { text: `Strongest sources in ${fmtDuration(Math.round((m.echoFrames * RADAR_FRAME_MS) / 1000))}` }), list.length ? h("ol", { class: "rv-sources" }, ...list.map(({ q, share, i, j }) => {
+        const often = q.moving / q.n;
+        return h("li", {}, h("b", { text: sidePlace((i + 0.5) * COVER_M, (j + 0.5) * COVER_M) }),
+          h("span", { text: `In ${Math.round(share * 100)}% of the frames. ${often > 0.6 ? "It moves most of the time" : often > 0.2 ? "It moves now and then" : "It doesn't move"}. Strength ${Math.round(10 ** (q.sum / q.n)).toLocaleString()}.` }));
+      })) : h("p", { class: "rv-none", text: "No place has steady echoes." }));
+      return;
+    }
+    const e = m.echoes[m.echoes.length - 1], ago = Math.round(((this._held ? this._held.at : Date.now()) - (e?.at ?? 0)) / 1000);
+    if (!e || ago > 2) { // every frame brings a line with its points, also when there are none
+      els.echoList.replaceChildren(h("p", { class: "rv-none", text: e ? `No points for ${ago} s.` : "No points for more than half a minute." }));
+      return;
+    }
+    const last = e.points, n = (f) => last.filter(f).length, still = (p) => Math.abs(p.v) < RADAR_STILL;
+    const top = []; // one for each place, not four of the same person
+    for (const p of [...last].sort((a, b) => b.snr - a.snr)) if (top.length < 4 && !top.some((q) => Math.hypot(q.x - p.x, q.y - p.y) < 0.6)) top.push(p);
+    els.echoList.replaceChildren(h("h3", { text: "In the newest frame" }),
+      h("dl", {}, ...[["Towards the sensor", n((p) => !still(p) && p.v < 0)], ["Away from it", n((p) => !still(p) && p.v > 0)], ["Not moving", n(still)]].flatMap(([a, b]) => [h("dt", { text: a }), h("dd", { text: String(b) })])),
+      h("h3", { text: "Strongest" }), top.length ? h("ul", { class: "rv-sources" }, ...top.map((p) =>
+        h("li", {}, h("b", { text: sidePlace(p.x, p.y) }), h("span", { text: `${echoSpeed(p.v)[0].toUpperCase()}${echoSpeed(p.v).slice(1)}. Strength ${Math.round(p.snr).toLocaleString()}.` })))) : h("p", { class: "rv-none", text: "No echoes." }));
+  }
+
+  _bindEcho() {
+    const c = this._els.canvas;
+    const aim = (ev) => {
+      const b = c.getBoundingClientRect();
+      this._echoAt = [ev.clientX - b.left, ev.clientY - b.top];
+      this._renderEchoTip();
+    };
+    c.addEventListener("pointermove", aim);
+    c.addEventListener("pointerdown", aim);
+    c.addEventListener("pointerleave", () => { this._echoAt = null; this._renderEchoTip(); });
+  }
+
+  _renderEchoTip() {
+    const tip = this._els.echoTip, at = this._echoAt;
+    let best = null, near = 14;
+    if (at) for (const q of this._plot || []) {
+      const d = Math.hypot(q.x - at[0], q.y - at[1]);
+      if (d <= near) [best, near] = [q, d];
+    }
+    tip.hidden = !best;
+    if (!best) return;
+    const { p, q, cell } = best;
+    tip.replaceChildren(...(p ? [h("b", { text: `${p.r.toFixed(2)} m away` }), `${sidePlace(p.x, p.y)}, ${Math.abs(p.z).toFixed(1)} m ${p.z < 0 ? "below" : "above"} the sensor`, h("br"), `${echoSpeed(p.v)}, strength ${Math.round(p.snr).toLocaleString()}`]
+      : [h("b", { text: sidePlace((cell[0] + 0.5) * COVER_M, (cell[1] + 0.5) * COVER_M) }), `Echoes in ${Math.round((q.n / this._shown.echoFrames) * 100)}% of the frames`]));
+    const w = this._els.canvas.clientWidth;
+    tip.style.top = `${best.y + 12}px`;
+    tip.style.left = "0px";
+    tip.style.left = `${Math.max(0, Math.min(w - tip.offsetWidth, best.x - tip.offsetWidth / 2))}px`;
+  }
+
   // ---------- the log ----------
 
   _toggleKind(k) {
@@ -5734,8 +6120,8 @@ class AqaraFP2RadarCard extends AqaraFP2Card {
 
 const RADAR_DOCS = "https://github.com/JameZUK/esphome_fp2_ng/blob/main/docs/dashboard.md#radar-viewer";
 const RADAR_STYLES = `
-  ha-card { --rv-moving: #2a78d6; --rv-still: #c4641a; }
-  :host([dark]) ha-card { --rv-moving: #4a8cf0; --rv-still: #d07a2e; }
+  ha-card { --rv-moving: #2a78d6; --rv-still: #c4641a; --rv-toward: #2a78d6; --rv-away: #e34948; }
+  :host([dark]) ha-card { --rv-moving: #4a8cf0; --rv-still: #d07a2e; --rv-toward: #4a8cf0; --rv-away: #e5605f; }
   .rv-state { display: flex; align-items: center; gap: 6px; font-size: 0.85rem; color: var(--fp2-text2); }
   .rv-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--fp2-text2); flex: none; }
   .rv-state.live .rv-dot { background: var(--success-color, #43a047); }
@@ -5834,6 +6220,16 @@ const RADAR_STYLES = `
   .rv-side > .btn { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; --mdc-icon-size: 18px; }
   .rv-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 4px 8px; }
   .rv-tools .actions { margin-left: auto; }
+  .rv-echo { padding: 0 4px 6px; } .rv-echo .rv-tools { padding: 0 0 10px; gap: 8px 16px; } .rv-echo .rv-say a { color: var(--primary-color); }
+  .rv-glow { display: flex; align-items: center; gap: 8px; font-size: 0.82rem; color: var(--fp2-text2); } .rv-glow[hidden] { display: none; }
+  .rv-canvasbox { position: relative; } .rv-canvas { display: block; width: 100%; touch-action: pan-y; }
+  .rv-echotip { bottom: auto; transform: none; z-index: 3; white-space: normal; max-width: min(260px, 90%); }
+  .rv-echokey { flex-wrap: wrap; gap: 4px 16px; padding-top: 8px; } .rv-echokey[hidden], .rv-echo .heat-scale[hidden], .rv-side > .btn[hidden] { display: none; }
+  .rv-key-row.rv-echokey i { width: 10px; height: 10px; border-radius: 50%; } .rv-echokey .toward { background: var(--rv-toward); } .rv-echokey .away { background: var(--rv-away); } .rv-echokey .none { background: var(--fp2-text2); }
+  .rv-echoside { gap: 12px; } .rv-echoside p { margin: 0; font-size: 0.85rem; line-height: 1.45; color: var(--primary-text-color); } .rv-echoside .rv-none { color: var(--fp2-text2); }
+  .rv-echoside dl { display: grid; grid-template-columns: auto auto; justify-content: start; gap: 4px 20px; margin: 0 0 12px; font-size: 0.85rem; } .rv-echoside dt { color: var(--fp2-text2); } .rv-echoside dd { margin: 0; color: var(--primary-text-color); font-variant-numeric: tabular-nums; }
+  .rv-sources { margin: 0; padding: 0 0 0 1.5em; display: flex; flex-direction: column; gap: 8px; font-size: 0.85rem; color: var(--primary-text-color); } ul.rv-sources { list-style: none; padding: 0; }
+  .rv-sources b { display: block; font-weight: 500; } .rv-sources span { color: var(--fp2-text2); font-size: 0.8rem; }
   .rv-find { flex: 1 1 110px; min-width: 90px; max-width: 240px; height: 34px; box-sizing: border-box; padding: 0 10px; font: inherit; font-size: 0.85rem; border-radius: 8px;
     border: 1px solid var(--divider-color); background: transparent; color: var(--primary-text-color); }
   .rv-logbox { position: relative; }

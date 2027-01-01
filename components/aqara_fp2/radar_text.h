@@ -19,7 +19,7 @@ namespace aqara_fp2 {
 /// people. So the component points the second UART's handle at the ESP32's link
 /// and stays at 2. That is one byte in the radar's memory. Another one keeps
 /// the radar from saving its settings, which hold the pointer used to write
-/// both. Nothing is written to its flash, and a radar restart undoes it
+/// them. Nothing is written to its flash, and a radar restart undoes it
 /// (docs/protocol.md, 0x0901).
 class RadarTextRoute {
  public:
@@ -29,6 +29,13 @@ class RadarTextRoute {
   };
   static constexpr uint8_t BUILD = 100;
   static constexpr uint8_t STEPS = 10;
+  /// With the points of every radar frame too (radar_debug_points). The radar
+  /// has a task that sends them over the same UART as the text, but it only
+  /// runs while 0x0901 is 1, when the reports stop. Here it runs between the
+  /// two others: the tracker wakes it when it is done, and it wakes the
+  /// reports. They must not overlap, because the radar's UART driver drops
+  /// whatever is written while another write is going on.
+  static constexpr uint8_t STEPS_WITH_POINTS = 50;
   /// From the first command until this many are through, the radar would save
   /// the changed pointer 30 frames (4.5 s) later: reset it if they get stuck.
   static constexpr uint8_t SAVE_BLOCKED = 5;
@@ -37,19 +44,30 @@ class RadarTextRoute {
   /// 0x0152 stores [zone][value] without checking the zone: 0x97 to 0x9A are
   /// the bytes of a pointer. 0x0203 stores its value 7 bytes behind it.
   static Command step(uint8_t i) {
-    const uint32_t pointer = (i < SAVE_BLOCKED ? SAVE_BRANCH : TEXT_UART) - 7;
+    static const struct {
+      uint32_t address;
+      uint8_t value;
+    } BYTES[] = {
+        {0x000083EF, 0xE0},  // delayed save: the BNE over it becomes a B
+        {0x0802D96C, 0x28},  // handle of the UART for text, 0x0802A934: the ESP32's is 0x0802A928
+        // The points' task, after the points. It sleeps until the last byte.
+        {0x0001B248, 0x80},  // the semaphore of the reports, not that of the targets...
+        {0x0001B24C, 0xFB},  // ...is posted, not waited for: BL 0xFCF0 becomes BL 0x16B40...
+        {0x0001B24E, 0x78},
+        {0x0001B24F, 0xFC},
+        {0x0001B250, 0xD0},  // ...and then B to its start, without the list of targets
+        {0x0001B251, 0xE7},
+        // The tracker's task, at its end
+        {0x00019D00, 0x88},  // what it wakes when 0x0901 is 1: the points' task...
+        {0x00019CFD, 0xD0},  // ...and now at 2 and 0 too: BNE becomes BEQ. This one switches it on
+    };
+    const uint32_t pointer = BYTES[i / 5].address - 7;
     const uint8_t part = i % 5;
     if (part == 4)
-      return {0x0203, i < SAVE_BLOCKED ? SAVE_NEVER : ESP_UART_LOW};
+      return {0x0203, BYTES[i / 5].value};
     const uint8_t byte = 3 - part;
     return {0x0152, static_cast<uint16_t>((0x97 + byte) << 8 | (pointer >> (8 * byte) & 0xFF))};
   }
-
- protected:
-  static constexpr uint32_t SAVE_BRANCH = 0x000083EF;  // delayed save: BNE over it...
-  static constexpr uint8_t SAVE_NEVER = 0xE0;          // ...to B
-  static constexpr uint32_t TEXT_UART = 0x0802D96C;    // handle of the UART for text, 0x0802A934
-  static constexpr uint8_t ESP_UART_LOW = 0x28;        // the ESP32's is 0x0802A928
 };
 
 class RadarText {
@@ -72,8 +90,9 @@ class RadarText {
     }
     const size_t len = len_;
     len_ = 0;
-    // Nothing, or a byte or two of noise while the radar restarts.
-    if (len == 0 || (len < 4 && raw_[0] >= 0x80))
+    // Nothing, a byte or two of noise while the radar restarts, or the rest of
+    // something that isn't text.
+    if (len == 0 || (len < 4 && raw_[0] >= 0x80) || memchr(raw_, 0, len) != nullptr)
       return false;
     decode_(len);
     return true;
@@ -177,15 +196,20 @@ class RadarText {
 /// and goes out together with the next one.
 class RadarTextBatch {
  public:
+  /// A radar frame then ends with its points, which come last.
+  void expect_points(bool expect) { points_ = expect; }
+
   void add(const RadarText &text) {
     if (text.kind() == RadarText::Kind::FRAME)
       whole_ = text_.size();
-    if (text_.size() + text.line().size() < MAX_SIZE) {
-      text_ += text.line();
-      text_ += '\n';
-    }
-    if (text.ends_frame())
+    append_(text.line());
+    if (text.ends_frame() && !points_)
       whole_ = text_.size();
+  }
+
+  void add_points(const std::string &line) {
+    append_(line);
+    whole_ = text_.size();
   }
 
   /// True: out holds what to send now.
@@ -205,8 +229,17 @@ class RadarTextBatch {
   }
 
  protected:
-  // A frame is about 250 bytes, and about 100 more for each person.
+  void append_(const std::string &line) {
+    if (text_.size() + line.size() < MAX_SIZE) {
+      text_ += line;
+      text_ += '\n';
+    }
+  }
+
+  // A frame is about 250 bytes, about 100 more for each person, and 8 for each
+  // point.
   static constexpr size_t MAX_SIZE = 4096;
+  bool points_{false};
   std::string text_;
   size_t whole_{0};  // this much of it is whole frames
   uint32_t sent_{0};

@@ -420,6 +420,7 @@ bool FP2Component::set_radar_debug(bool enabled) {
   }
   radar_debug_ = enabled;
   radar_text_.clear();
+  radar_points_.clear();
   radar_text_batch_.clear();
   radar_text_asked_ms_ = 0;
   radar_text_sent_ = false;
@@ -500,17 +501,29 @@ void FP2Component::text_route_acked_(bool ok) {
     return;
   if (!ok) {
     text_route_failed_();
-  } else if (++text_route_step_ < RadarTextRoute::STEPS) {
+  } else if (++text_route_step_ < (radar_points_wanted_ ? RadarTextRoute::STEPS_WITH_POINTS : RadarTextRoute::STEPS)) {
     text_route_send_();
   } else {
-    ESP_LOGI(TAG, "Radar debug text: ready after %" PRIu32 " ms", millis() - text_route_started_ms_);
-    text_route_ = TextRoute::READY;
-    if (!radar_debug_)  // turned off meanwhile; the text runs since the last step
-      enqueue_command_(OpCode::WRITE, AttrId::RADAR_TEXT_OUTPUT, (uint8_t) 0);
+    text_route_done_(radar_points_wanted_);
   }
 }
 
+void FP2Component::text_route_done_(bool points) {
+  ESP_LOGI(TAG, "Radar debug text: ready after %" PRIu32 " ms%s", millis() - text_route_started_ms_,
+           points ? ", with the radar's points" : "");
+  text_route_ = TextRoute::READY;
+  radar_text_batch_.expect_points(points);
+  if (!radar_debug_)  // turned off meanwhile; the text runs since step 10
+    enqueue_command_(OpCode::WRITE, AttrId::RADAR_TEXT_OUTPUT, (uint8_t) 0);
+}
+
 void FP2Component::text_route_failed_() {
+  if (text_route_step_ >= RadarTextRoute::STEPS) {
+    // The text is there. The points aren't, or only the last ACK got lost.
+    ESP_LOGW(TAG, "Radar debug text: the radar didn't take the change for its points");
+    text_route_done_(false);
+    return;
+  }
   const bool reset = text_route_step_ < RadarTextRoute::SAVE_BLOCKED;
   text_route_ = TextRoute::NONE;
   radar_text_refuse_(reset ? "the radar didn't take the change: resetting it" : "the radar didn't take the change");
@@ -545,21 +558,22 @@ void FP2Component::radar_text_publish_() {
 // radar viewer. The log gets what happened, and the tracks of one radar frame
 // per second.
 void FP2Component::radar_text_byte_(uint8_t byte) {
+  if (radar_points_wanted_) {
+    const auto got = radar_points_.feed(byte);
+    if (got == RadarPoints::Result::LINE) {
+      if (radar_debug_sensor_ != nullptr)
+        radar_text_batch_.add_points(radar_points_.line());
+      radar_text_emit_(radar_points_.line());
+    }
+    if (got != RadarPoints::Result::OTHER)
+      return;
+  }
   if (!radar_text_.feed(byte))
     return;
   const std::string &line = radar_text_.line();
   if (radar_debug_sensor_ != nullptr)
     radar_text_batch_.add(radar_text_);
-  if (debug_wants_(DEBUG_CH_TEXT)) {
-    std::string json = "{\"t\":" + std::to_string(millis()) + ",\"type\":\"text\",\"text\":\"";
-    for (char c : line) {
-      if (c == '"' || c == '\\')
-        json.push_back('\\');
-      json.push_back(c);
-    }
-    json += "\"}\n";
-    debug_emit_(DEBUG_CH_TEXT, json.c_str(), json.size());
-  }
+  radar_text_emit_(line);
   switch (radar_text_.kind()) {
     case RadarText::Kind::FRAME:
       radar_text_asked_ms_ = 0;
@@ -577,6 +591,19 @@ void FP2Component::radar_text_byte_(uint8_t byte) {
     case RadarText::Kind::DETAIL:
       break;
   }
+}
+
+void FP2Component::radar_text_emit_(const std::string &line) {
+  if (!debug_wants_(DEBUG_CH_TEXT))
+    return;
+  std::string json = "{\"t\":" + std::to_string(millis()) + ",\"type\":\"text\",\"text\":\"";
+  for (char c : line) {
+    if (c == '"' || c == '\\')
+      json.push_back('\\');
+    json.push_back(c);
+  }
+  json += "\"}\n";
+  debug_emit_(DEBUG_CH_TEXT, json.c_str(), json.size());
 }
 
 void FP2OperatingModeSelect::control(const std::string &value) {
@@ -1699,10 +1726,19 @@ void FP2Component::process_command_queue_() {
       if (!command_queue_.empty()) {
         auto &cmd = command_queue_.front();
         if (cmd.text_route) {
-          // Never sent twice: the second ACK would count for the next step.
-          waiting_for_ack_attr_id_ = AttrId::INVALID;
-          pop_command_();
-          text_route_acked_(false);
+          // Its ACK gets lost when the radar is printing just then. Doing the
+          // step again does no harm, but a second ACK would count for the
+          // next one: wait until the first can't come any more.
+          if (now - last_command_sent_millis_ <= TEXT_ROUTE_ACK_MS)
+            return;
+          if (++cmd.retry_count >= MAX_RETRIES) {
+            waiting_for_ack_attr_id_ = AttrId::INVALID;
+            pop_command_();
+            text_route_acked_(false);
+            return;
+          }
+          ESP_LOGD(TAG, "Radar debug text: no answer to step %u, sending it again", text_route_step_);
+          resend_command_();
           return;
         }
         cmd.retry_count++;
@@ -1721,15 +1757,7 @@ void FP2Component::process_command_queue_() {
         } else {
           ESP_LOGE(TAG, "### TIMEOUT RETRY: 0x%04X retry %d/%d",
                    (uint16_t) cmd.attr_id, cmd.retry_count, MAX_RETRIES);
-          // The radar can stop reading for 100-200 ms (after its boot reads,
-          // around frame 8). A WRITE sent then may arrive in part, and the
-          // radar's parser would finish that frame with the retry's bytes,
-          // losing the retry too. The zeros finish it instead; the parser
-          // skips the rest while it looks for 0x55 (docs/protocol.md,
-          // Startup).
-          static const uint8_t ZEROS[RESYNC_ZERO_BYTES] = {};
-          write_array(ZEROS, sizeof(ZEROS));
-          send_next_command_();
+          resend_command_();
         }
       } else {
         // Queue empty but waiting state mismatch?
@@ -1746,6 +1774,17 @@ void FP2Component::process_command_queue_() {
   if (!command_queue_.empty() && radar_running_()) {
     send_next_command_();
   }
+}
+
+// The radar can stop reading for 100-200 ms (after its boot reads, around
+// frame 8). A WRITE sent then may arrive in part, and the radar's parser would
+// finish that frame with the retry's bytes, losing the retry too. The zeros
+// finish it instead; the parser skips the rest while it looks for 0x55
+// (docs/protocol.md, Startup).
+void FP2Component::resend_command_() {
+  static const uint8_t ZEROS[RESYNC_ZERO_BYTES] = {};
+  write_array(ZEROS, sizeof(ZEROS));
+  send_next_command_();
 }
 
 void FP2Component::send_next_command_() {
@@ -1873,10 +1912,13 @@ void FP2Component::send_reverse_response_(AttrId attr_id, uint8_t byte_val) {
 
 void FP2Component::handle_incoming_byte_(uint8_t byte) {
   if (radar_debug_) {
-    // The radar sends its text between whole frames. A 'U' in it (0x55) looks
-    // like the start of a frame until the next byte.
-    if (state_ == VER_H && byte != 0x00) {
+    // The radar sends its text and points between whole frames. 0x55 in them (a
+    // 'U') looks like the start of a frame, and so does 0x55 0x00 in the
+    // points, until the next byte.
+    if ((state_ == VER_H && byte != 0x00) || (state_ == VER_L && byte != 0x01)) {
       radar_text_byte_(0x55);
+      if (state_ == VER_L)
+        radar_text_byte_(0x00);
       if (byte != 0x55)
         radar_text_byte_(byte);
     } else if (state_ == SYNC && byte != 0x55) {
@@ -5510,6 +5552,7 @@ void FP2Component::forget_radar_reports_() {
   radar_text_sent_ = false;
   radar_text_asked_ms_ = 0;
   radar_text_.clear();
+  radar_points_.clear();
 }
 
 // Forget everything the ESP believes about the radar's state, so init runs

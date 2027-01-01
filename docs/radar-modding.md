@@ -255,8 +255,8 @@ room).
 
 **While it is 1, the radar sends no presence, zones or people.** The tracker
 then wakes the task with the points instead of the one with the reports
-([why](protocol.md#radar-debug-text-0x0901)). So this is a tool for
-experiments, not something to leave on.
+([why](protocol.md#radar-debug-text-0x0901)). [Eight more bytes](#points-and-reports-together)
+give you both.
 
 Per frame, little-endian:
 
@@ -271,6 +271,46 @@ fixed echoes. The debug text and the radar's normal frames come over the same
 link, so a reader has to tell the three apart. A radar reset undoes the change,
 so it has to be made again after every radar restart. Longer runs, several
 people and other builds haven't been tried.
+
+The points are as the sensor sees them. The tracker corrects their angles for
+the tilt and the left/right mirror before they are sent, but on a corner mount
+it turns only its own copy by 45°. Without that turn, `x = r·cos(el)·sin(az)` and
+`y = r·cos(el)·cos(az)` are in the same coordinates as the tracks (read from
+the code, `0x5CB6` and `0x2208C`; not yet compared with a person in the room).
+
+### Points and reports together
+
+The component's experimental [`radar_debug_points`](configuration.md#radar-debug-text)
+does this, for build 100 in Zone Detection.
+
+The first try simply woke both tasks. The points came, and the reports and
+heartbeats stopped (CONFIRMED). Both tasks write to the same UART, and its
+driver (`0x22398`) returns an error at once if another write is still running.
+The callers ignore that, so whoever comes second loses its data. The task with
+the points has the lower priority and was always in the middle of its write when
+the reports came.
+
+So the tasks have to take turns: tracker, then points, then reports. The end of
+the points task is rewritten to wake the reports, and the tracker to wake only
+the points:
+
+| Order | Address | Bytes | Effect |
+|---|---|---|---|
+| 1 | `0x1B248` | `80` | After its last write, the points task loads the reports' semaphore instead of its own |
+| 2 | `0x1B24C`, then `0x1B24E`, `0x1B24F` | `FB`, `78 FC` | and posts it instead of waiting for it |
+| 3 | `0x1B250`, `0x1B251` | `D0 E7` | then goes back to its start, where it waits for the tracker |
+| 4 | `0x19D00` | `88` | The branch in the tracker that wakes the points task posts the right semaphore |
+| 5 | `0x19CFD` | `D0` | The tracker takes that branch at 0 and 2 instead of at 1 |
+
+They follow the two bytes of the [debug text](protocol.md#radar-debug-text-0x0901).
+The order matters: until the last byte the points task sleeps, so none of the
+code that changes is running. The last byte switches it all on at once. With
+0x0901 = 0 the points task sends nothing and still wakes the reports.
+
+On the sensor this gave 499 frames in 75 s with none missing and every point
+equal to the radar's own bytes, and heartbeats at most 1.2 s apart. It also came
+back after each of five radar resets in a row (CONFIRMED, one sensor, hardly
+anybody in the room).
 
 ## Getting the radar back
 
