@@ -69,7 +69,8 @@ Compared with upstream it:
   ([dashboard.md](dashboard.md#suggest-zones)).
 - For developers: a component of its own can
   [follow the radar](development.md#a-component-that-follows-the-radar). It
-  gets every single point, and learns when the radar restarts.
+  gets every single point and everybody the radar follows, and learns when the
+  radar restarts.
 
 **Fixed**
 

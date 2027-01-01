@@ -661,10 +661,14 @@ public:
   // As in the map: 16 x 20 cells. nullptr: there is none.
   const GridMap *get_edge_grid() const { return has_edge_grid_ ? &edge_grid_ : nullptr; }
   const GridMap *get_interference_grid() const { return has_interference_grid_ ? &interference_grid_ : nullptr; }
-  // The user's, or else those the radar learned
-  const GridMap *get_entry_exit_grid() const {
-    return has_exit_grid_ ? &exit_grid_ : has_learned_exit_grid_ ? &learned_exit_grid_ : nullptr;
+  // The user's, or else (learned) those the radar learned
+  const GridMap *get_entry_exit_grid(bool learned = true) const {
+    return has_exit_grid_ ? &exit_grid_ : learned && has_learned_exit_grid_ ? &learned_exit_grid_ : nullptr;
   }
+  const std::vector<FP2Zone *> &get_zones() const { return zones_; }
+  bool get_presence() const { return global_presence_active_; }  // what the radar says, false after it restarted
+  uint32_t get_radar_heard_ms() const { return last_radar_frame_millis_; }  // millis() when it last sent anything
+  bool sends_targets() const { return !fall_only_mode_active_ && !sleep_mode_active_; }  // in this operating mode
   // A line of JSON for the debug port (DEBUG_CH_*). Ask first: building it takes time.
   bool debug_port_wants(uint8_t channel) const { return debug_wants_(channel); }
   void debug_port_send(uint8_t channel, const std::string &line) { debug_emit_(channel, line.c_str(), line.size()); }
@@ -720,6 +724,12 @@ public:
   void trigger_interference_calibration();
   void clear_edge_calibration();
   GridMap default_edge_grid_() const;
+  void tracks_deleted() {  // tells the listeners
+#ifdef USE_FP2_TARGET_LISTENER
+    for (auto *listener : listeners_)
+      listener->on_tracks_deleted();
+#endif
+  }
   void trigger_delete_false_targets();
   void trigger_reset_absence();
   void clear_interference_calibration();
@@ -898,6 +908,9 @@ protected:
   void handle_report_(AttrId attr_id, const std::vector<uint8_t> &payload);
   void handle_location_tracking_report_(const std::vector<uint8_t> &payload);
   void check_people_count_(const std::vector<uint8_t> &targets);
+#ifdef USE_FP2_TARGET_LISTENER
+  void tell_targets_(const std::vector<uint8_t> &payload);  // the listeners
+#endif
   void handle_temperature_report_(const std::vector<uint8_t> &payload);
   void handle_response_(AttrId attr_id, const std::vector<uint8_t> &payload);
   void handle_reverse_read_request_(AttrId attr_id);

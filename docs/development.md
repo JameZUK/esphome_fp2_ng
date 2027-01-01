@@ -199,7 +199,7 @@ class MyComponent : public Component, public aqara_fp2::FP2Listener {
  public:
   void set_parent(aqara_fp2::FP2Component *parent) {
     parent_ = parent;
-    parent->add_listener(this, true);  // true: on_points() too
+    parent->add_listener(this, true);  // true: on_points() too, which the radar has to be asked for
   }
   void on_points(const aqara_fp2::RadarPointFrame &frame) override;
   void on_radar_lost() override;
@@ -214,10 +214,26 @@ class MyComponent : public Component, public aqara_fp2::FP2Listener {
   after the radar's settings. If they stop, the component restarts the radar to
   start them again. The third time within an hour it gives up: that restart
   brings the radar back without them, until the ESP32 restarts.
+- **`on_targets()`** gets everybody the radar itself follows: each
+  [target report](protocol.md#target-records-0x0117), before any throttling and
+  whether or not `location_report_switch` is on. One comes every 0.75 s while
+  there is anybody, at once when their number changes, and an empty one when the
+  last has gone. With the pet filter on, `status` tells people from animals.
+- **`on_tracks_deleted()`**: somebody pressed Delete False Targets or Reset
+  Absence, so the radar forgets everybody it follows within the next seconds.
+  For these two functions the component's `to_code()` has to call
+  `cg.add_define("USE_FP2_TARGET_LISTENER")`. They don't exist without it, so
+  that a build which doesn't need them stays as it is.
 - **`on_radar_lost()`**: the radar restarts, changes its operating mode, or its
-  points stopped coming. Forget what it said about the room.
+  points stopped coming. Forget what it said about the room. It is called more
+  than once in a restart, and can be called before your `setup()`.
+- **The radar now:** `get_presence()` is what it says about the room,
+  `get_radar_heard_ms()` when it last sent anything, and `sends_targets()`
+  whether it sends target reports in this operating mode.
 - **The map:** `get_edge_grid()`, `get_interference_grid()` and
   `get_entry_exit_grid()` return the grids as they are now, or `nullptr`.
+  `get_entry_exit_grid(false)` leaves out the entrances that the radar has
+  learned by itself. `get_zones()` has the zones with their numbers and types.
   `get_mounting_position()` and `get_left_right_reverse()` say how the sensor
   hangs. The card can change all of them while the sensor runs.
 - **The debug port:** `debug_port_wants(channel)` and `debug_port_send(channel,
