@@ -30,6 +30,14 @@ Compared with upstream it:
 
 ## Unreleased
 
+**Fixed**
+
+- The name, type and color that the card saves for a zone went by the zone's
+  number, so adding or removing a YAML zone gave them to another one. They now
+  go by the zone's `id`, or by the slot number, and so do its area and
+  sensitivity. Flash this version before you change the zones: its first start
+  takes over what is saved, by the numbers the zones have then (issue #108).
+
 ## 2026-12-29: v2.7.1
 
 Release v2.7.1.

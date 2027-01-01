@@ -275,7 +275,7 @@ spaces are ignored (`. . X X` equals `..XX`).
 
 ```yaml
 zones:
-  - id: bed_zone
+  - id: bed_zone                   # keep it: what the card saves for the zone goes by it
     name: Bed                      # label on the card's map
     type: bed                      # what the zone is, as in the Aqara app (optional)
     presence_sensitivity: high     # low | medium | high (default: the type's, else medium)
@@ -355,8 +355,8 @@ leave less room under 30.
   so on in the firmware. Home Assistant keeps that name as the entity's
   original name, which is how the card and the integration find them after
   any rename.
-- **Saved by slot number.** A slot's saved area and name follow the slot,
-  not its position, so adding a YAML zone later doesn't move them.
+- **Saved by slot number.** What the card saves for a slot follows the slot,
+  not its position, so adding a YAML zone later doesn't move it.
 - **Reset to YAML** in the editor empties the slots too; the card disables
   their entities and puts every zone entity's name back.
 - **Limits.** YAML zones plus slots can be at most 30. Without the Aqara FP2
@@ -424,6 +424,11 @@ zone sensitivities on the sensor ([dashboard.md](dashboard.md#map-editor)).
   the YAML grid.
 - Changing that grid (or that zone's sensitivity) in the YAML discards the
   saved copy at the next boot, so the newest edit wins.
+- What the card saves for a YAML zone (area, sensitivity, name, type and
+  colour) goes by the zone's `id`. You can add, move and remove other zones in
+  the YAML, and a zone that comes back with its old `id` has its settings
+  again. With a new `id` it starts as in the YAML. A zone without an `id` goes
+  by its place in the list, so give every zone one.
 - **Reset to YAML** in the editor forgets every saved grid.
 - The auto-detect and Clear buttons save their result the same way.
 - Zones come from the YAML and from `zone_slots`; zones added in the card

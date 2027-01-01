@@ -76,6 +76,16 @@ struct FP2Zone : public Component {
   void set_card_name(const std::string &name) { this->card_name = name; }
   // A spare zone from zone_slots (1..N), filled in from the card; 0 for a YAML zone.
   void set_slot(uint8_t slot) { this->slot = slot; }
+  // The zone's `id:`, when the YAML gives it one.
+  void set_yaml_id(const char *yaml_id) { this->yaml_id = yaml_id; }
+  // The key for what the card saves for this zone. The slot and the YAML id
+  // stay with the zone when zones are added or removed; its number doesn't,
+  // and is used only without an id. (No id starts with a digit.)
+  std::string pref_key(const std::string &what) const {
+    if (this->slot != 0)
+      return "fp2_zone_slot_" + what + "_" + std::to_string(this->slot);
+    return "fp2_zone_" + what + "_" + (this->yaml_id != nullptr ? this->yaml_id : std::to_string(this->id));
+  }
   // Zone type (0x0152): the YAML default, an index into the stock app's type
   // table (see ZONE_TYPES in fp2_component.cpp); 0 = none.
   void set_type(uint8_t type) {
@@ -125,7 +135,9 @@ struct FP2Zone : public Component {
   std::string label;           // shown on the card: yaml_label, or the name saved from the card
   std::string yaml_label;
   bool label_overridden{false};
-  ESPPreferenceObject label_pref;
+  uint8_t color{0};            // 0 = automatic, 1-10 = the card's palette
+  const char *yaml_id{nullptr};
+  ESPPreferenceObject info_pref;
   std::string motion_name;
   std::string people_name;
   std::string posture_name;
@@ -151,11 +163,24 @@ struct MapZonePref {
   GridMap grid;
   uint8_t sensitivity;
 };
-// A zone name set from the card. Kept separately from the grid (and when the
-// YAML grid changes); an empty name means "use the YAML one".
+// A zone's name, type and color set from the card. Kept separately from the
+// grid (and when the YAML grid changes).
 static const size_t ZONE_LABEL_MAX = 31;  // bytes of UTF-8
+struct MapZoneInfoPref {
+  char label[ZONE_LABEL_MAX + 1];  // empty = the YAML name
+  uint8_t type;                    // 0 = the YAML type, otherwise the type index + 1
+  uint8_t color;                   // as FP2Zone::color
+};
+// The same until v2.7.1, types and colors by radar zone ID: read once, by
+// take_over_zone_settings_().
 struct MapZoneLabelPref {
   char label[ZONE_LABEL_MAX + 1];
+};
+struct MapZoneColorsPref {
+  uint8_t color[32];
+};
+struct MapZoneTypesPref {
+  uint8_t type[32];
 };
 // The mount and left/right mirror set from the card. yaml_hash covers the
 // YAML values, as for the grids: a YAML change wins. 0 = nothing saved.
@@ -174,16 +199,6 @@ struct MapObject {
 struct MapObjectsPref {
   uint8_t count;
   MapObject items[MAP_OBJECTS_MAX];
-};
-// Zone colours picked in the card, by radar zone ID: 0 = automatic,
-// 1-10 = the card's palette.
-struct MapZoneColorsPref {
-  uint8_t color[32];
-};
-// Zone types picked in the card, by radar zone ID: 0 = the YAML type,
-// otherwise the type index + 1.
-struct MapZoneTypesPref {
-  uint8_t type[32];
 };
 
 // Settings changed from the card (bits in mask say which). Tied to the YAML
@@ -865,10 +880,6 @@ protected:
   // the card has changed (MapSettingsPref::mask bits, SETTING_*).
   MapObjectsPref objects_{};
   ESPPreferenceObject objects_pref_;
-  MapZoneColorsPref zone_colors_{};
-  MapZoneTypesPref zone_types_{};
-  ESPPreferenceObject zone_types_pref_;
-  ESPPreferenceObject zone_colors_pref_;
   MapSettingsPref yaml_settings_{};
   uint8_t settings_mask_{0};
   ESPPreferenceObject settings_pref_;
@@ -910,8 +921,10 @@ protected:
   GridMap &layer_grid_(MapLayer layer);
   bool &layer_has_(MapLayer layer);
   void load_map_overrides_();
+  void take_over_zone_settings_();
   void persist_layer_(MapLayer layer);
   void persist_zone_(FP2Zone *zone);
+  void persist_zone_info_(FP2Zone *zone);
   void send_layer_(MapLayer layer);
   // send_activation: also resend the zone list (0x0202) when a spare zone
   // changes; reset_map_to_yaml_ sends it once for all of them instead.

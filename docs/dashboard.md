@@ -633,6 +633,9 @@ The response is `{"success": true, "map": {...}}`, with `map` as in
   0x0110; 0x0114 and 0x0151 for zones), or at the next init if it isn't
   initialised yet. They are saved in ESPHome preferences and replace the
   YAML grids at boot.
+- **Zones are known by their `id`:** what is saved for a zone goes by its `id`
+  in the YAML or by its slot, not by `index`
+  ([configuration.md](configuration.md#editing-grids-from-the-card)).
 - **YAML changes win:** each saved grid is tagged with a hash of the YAML
   grid (and zone sensitivity) it replaced. If that YAML changes, the saved
   copy is ignored. Auto-calibration and Clear buttons save the same way.

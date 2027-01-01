@@ -113,7 +113,7 @@ aqara_fp2:
       name: "Global Motion"
 
   zones:
-    - id: bed_zone
+    - id: bed_zone                 # keep it: what the card saves for the zone goes by it
       name: Bed                    # label on the card's map
       presence_sensitivity: high
       grid: |-

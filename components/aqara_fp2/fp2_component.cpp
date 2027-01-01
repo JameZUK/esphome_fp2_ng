@@ -3353,7 +3353,7 @@ void FP2Component::json_get_map_data(JsonObject root) {
     zone_obj["label"] = zone->label;
     zone_obj["yaml_label"] = zone->yaml_label;
     zone_obj["label_overridden"] = zone->label_overridden;
-    zone_obj["color"] = zone->id < 32 ? zone_colors_.color[zone->id] : 0;
+    zone_obj["color"] = zone->color;
     zone_obj["sensitivity"] = zone->sensitivity;
     // Zone type key ("" = none); the card shows the type picker when present.
     zone_obj["type"] = zone_type_key(zone->type);
@@ -3481,23 +3481,46 @@ void FP2Component::send_setting_(uint8_t bit) {
   }
 }
 
+template<typename T> static T load_pref(const std::string &key) {
+  T value{};
+  auto pref = global_preferences->make_preference<T>(fnv1_hash(key.c_str()));
+  return pref.load(&value) ? value : T{};
+}
+
+// Until v2.7.1 what the card saved for a zone went by the zone's number (a
+// slot's name and map by its slot). The first start with a newer version saves
+// it under pref_key(), by the numbers the zones have at that moment. The old
+// values stay in the flash, for a downgrade.
+void FP2Component::take_over_zone_settings_() {
+  auto done_pref = global_preferences->make_preference<bool>(fnv1_hash("fp2_zone_settings_by_id"));
+  bool done = false;
+  if (done_pref.load(&done)) return;
+  const auto types = load_pref<MapZoneTypesPref>("fp2_map_zone_types");
+  const auto colors = load_pref<MapZoneColorsPref>("fp2_map_zone_colors");
+  for (FP2Zone *z : zones_) {
+    const auto label = load_pref<MapZoneLabelPref>(z->slot ? "fp2_zone_slot_label_" + std::to_string(z->slot)
+                                                           : "fp2_zone_label_" + std::to_string(z->id));
+    MapZoneInfoPref info{};
+    memcpy(info.label, label.label, sizeof(info.label));
+    info.type = types.type[z->id];
+    info.color = colors.color[z->id];
+    if (info.label[0] != '\0' || info.type != 0 || info.color != 0) z->info_pref.save(&info);
+    if (z->slot != 0) continue;
+    const auto map = load_pref<MapZonePref>("fp2_map_zone_" + std::to_string(z->id));
+    if (map.yaml_hash != 0) z->map_pref.save(&map);
+  }
+  // In the flash before the mark is: a power cut in between only repeats this.
+  if (!global_preferences->sync()) return;
+  done = true;
+  done_pref.save(&done);
+  global_preferences->sync();
+}
+
 void FP2Component::load_map_overrides_() {
   objects_pref_ = global_preferences->make_preference<MapObjectsPref>(fnv1_hash("fp2_map_objects"));
   if (!objects_pref_.load(&objects_) || objects_.count > MAP_OBJECTS_MAX) objects_ = MapObjectsPref{};
   for (size_t i = 0; i < objects_.count; i++) objects_.items[i].label[MAP_OBJECT_LABEL_MAX] = '\0';
   if (objects_.count) ESP_LOGI(TAG, "%u objects on the map (saved from the card)", (unsigned) objects_.count);
-  zone_colors_pref_ = global_preferences->make_preference<MapZoneColorsPref>(fnv1_hash("fp2_map_zone_colors"));
-  if (!zone_colors_pref_.load(&zone_colors_)) zone_colors_ = MapZoneColorsPref{};
-  zone_types_pref_ = global_preferences->make_preference<MapZoneTypesPref>(fnv1_hash("fp2_map_zone_types"));
-  if (!zone_types_pref_.load(&zone_types_)) zone_types_ = MapZoneTypesPref{};
-  for (FP2Zone *z : zones_) {
-    if (z->id >= 32 || zone_types_.type[z->id] == 0) continue;
-    const uint8_t t = zone_types_.type[z->id] - 1;
-    if (t == 0 || zone_type_key(t)[0] != '\0') {
-      z->type = t;
-      ESP_LOGI(TAG, "Zone %u: type %s (saved from the card)", z->id, t ? zone_type_key(t) : "none");
-    }
-  }
   yaml_settings_ = current_settings_();
   settings_pref_ = global_preferences->make_preference<MapSettingsPref>(fnv1_hash("fp2_map_settings"));
   MapSettingsPref saved_settings{};
@@ -3553,21 +3576,26 @@ void FP2Component::load_map_overrides_() {
     }
   }
   for (FP2Zone *z : zones_) {
-    // A slot's saved name and map follow the slot (its entities), not its position.
-    std::string label_key = z->slot ? "fp2_zone_slot_label_" + std::to_string(z->slot)
-                                    : "fp2_zone_label_" + std::to_string(z->id);
-    z->label_pref = global_preferences->make_preference<MapZoneLabelPref>(fnv1_hash(label_key.c_str()));
-    MapZoneLabelPref saved_label{};
-    if (z->label_pref.load(&saved_label) && saved_label.label[0] != '\0') {
-      saved_label.label[ZONE_LABEL_MAX] = '\0';
-      z->label = saved_label.label;
+    z->info_pref = global_preferences->make_preference<MapZoneInfoPref>(fnv1_hash(z->pref_key("info").c_str()));
+    z->map_pref = global_preferences->make_preference<MapZonePref>(fnv1_hash(z->pref_key("map").c_str()));
+  }
+  take_over_zone_settings_();
+  for (FP2Zone *z : zones_) {
+    MapZoneInfoPref info{};
+    if (!z->info_pref.load(&info)) continue;
+    z->color = info.color;
+    if (info.label[0] != '\0') {
+      info.label[ZONE_LABEL_MAX] = '\0';
+      z->label = info.label;
       z->label_overridden = true;
       ESP_LOGI(TAG, "Zone %u is named '%s' (saved from the card)", z->id, z->label.c_str());
     }
+    if (info.type == 1 || (info.type > 1 && zone_type_key(info.type - 1)[0] != '\0')) {
+      z->type = info.type - 1;
+      ESP_LOGI(TAG, "Zone %u: type %s (saved from the card)", z->id, z->type ? zone_type_key(z->type) : "none");
+    }
   }
   for (FP2Zone *z : zones_) {
-    std::string key = z->slot ? "fp2_zone_slot_map_" + std::to_string(z->slot) : "fp2_map_zone_" + std::to_string(z->id);
-    z->map_pref = global_preferences->make_preference<MapZonePref>(fnv1_hash(key.c_str()));
     MapZonePref saved{};
     if (z->map_pref.load(&saved) && saved.yaml_hash != 0) {
       if (saved.yaml_hash == map_hash_(z->yaml_grid, z->yaml_sensitivity) && saved.sensitivity >= 1 &&
@@ -3599,6 +3627,14 @@ void FP2Component::persist_zone_(FP2Zone *zone) {
   p.sensitivity = zone->sensitivity;
   zone->overridden = true;
   zone->map_pref.save(&p);
+}
+
+void FP2Component::persist_zone_info_(FP2Zone *zone) {
+  MapZoneInfoPref p{};
+  if (zone->label_overridden) memcpy(p.label, zone->label.data(), zone->label.size());
+  p.type = zone->type == zone->yaml_type ? 0 : zone->type + 1;  // the YAML type again clears the saved one
+  p.color = zone->color;
+  zone->info_pref.save(&p);
 }
 
 void FP2Component::apply_mount_(uint8_t mounting_position, bool left_right_reverse, bool persist) {
@@ -3704,13 +3740,10 @@ void FP2Component::reset_map_to_yaml_() {
     z->map_pref.save(&cleared);
     z->label = z->yaml_label;
     z->label_overridden = false;
-    MapZoneLabelPref no_label{};
-    z->label_pref.save(&no_label);
     z->type = z->yaml_type;
+    persist_zone_info_(z);  // the color has no YAML version and stays
     send_zone_(z, false);
   }
-  zone_types_ = MapZoneTypesPref{};
-  zone_types_pref_.save(&zone_types_);
   if (init_done_ && std::any_of(zones_.begin(), zones_.end(), [](const FP2Zone *z) { return z->slot != 0; }))
     send_zone_activation_();  // the spare zones are empty again: deleted on the radar
   if (mount_overridden_ || mounting_position_ != yaml_mounting_position_ || left_right_reverse_ != yaml_left_right_reverse_)
@@ -4002,27 +4035,18 @@ void FP2Component::apply_map_json_(const std::string &config, JsonObject root) {
   for (auto &c : zone_changes) {
     if (c.set_label) {
       // An empty name, or the YAML one, clears the saved name.
-      MapZoneLabelPref p{};
-      if (!c.label.empty() && c.label != c.zone->yaml_label)
-        memcpy(p.label, c.label.data(), c.label.size());
-      c.zone->label_overridden = p.label[0] != '\0';
+      c.zone->label_overridden = !c.label.empty() && c.label != c.zone->yaml_label;
       c.zone->label = c.zone->label_overridden ? c.label : c.zone->yaml_label;
-      c.zone->label_pref.save(&p);
       ESP_LOGI(TAG, "Zone %u named '%s' from Home Assistant", c.zone->id, c.zone->label.c_str());
     }
-    if (c.set_color && c.zone->id < 32) {
-      zone_colors_.color[c.zone->id] = c.color;
-      zone_colors_pref_.save(&zone_colors_);
-    }
-    if (c.set_type && c.zone->id < 32) {
-      // The YAML type again clears the saved one.
+    if (c.set_color) c.zone->color = c.color;
+    if (c.set_type) {
       c.zone->type = c.type;
-      zone_types_.type[c.zone->id] = c.type == c.zone->yaml_type ? 0 : c.type + 1;
-      zone_types_pref_.save(&zone_types_);
       ESP_LOGI(TAG, "Zone %u type set from Home Assistant: %s", c.zone->id, c.type ? zone_type_key(c.type) : "none");
       // send_zone_ below sends it with the map; otherwise only the type.
       if (!c.set_grid && !c.set_sensitivity && init_done_ && zone_active_(c.zone)) send_zone_type_(c.zone);
     }
+    if (c.set_label || c.set_color || c.set_type) persist_zone_info_(c.zone);
     if (!c.set_grid && !c.set_sensitivity)
       continue;  // a rename only: the radar's map is unchanged
     if (c.set_grid) {
