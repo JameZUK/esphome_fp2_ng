@@ -88,7 +88,23 @@ TEXT_BYTES = [(0x000083EF, 0xE0), (0x0802D96C, 0x28)]
     [
         ([], TEXT_BYTES),
         # The task must be changed before the last byte wakes it.
-        (["points"], [*TEXT_BYTES, (0x0001B246, 0xD5), (0x0001B247, 0xE7), (0x000187A3, 0xD0)]),
+        (
+            ["points"],
+            [
+                *TEXT_BYTES,
+                # The points' task wakes the reports and starts over: nothing
+                # runs this until the last byte
+                (0x0001B248, 0x80),
+                (0x0001B24C, 0xFB),
+                (0x0001B24E, 0x78),
+                (0x0001B24F, 0xFC),
+                (0x0001B250, 0xD0),
+                (0x0001B251, 0xE7),
+                # The tracker wakes the points' task, and last, at every mode
+                (0x00019D00, 0x88),
+                (0x00019CFD, 0xD0),
+            ],
+        ),
     ],
 )
 def test_route_changes_only_these_bytes(decode, option: list[str], expected: list[tuple[int, int]]) -> None:

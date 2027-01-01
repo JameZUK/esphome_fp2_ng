@@ -31,10 +31,11 @@ class RadarTextRoute {
   static constexpr uint8_t STEPS = 10;
   /// With the points of every radar frame too (radar_debug_points). The radar
   /// has a task that sends them over the same UART as the text, but it only
-  /// runs while 0x0901 is 1. Two more bytes have it skip the list of targets,
-  /// for which it would wait for ever, and the last one runs it at 2 (and 0,
-  /// where it sends nothing).
-  static constexpr uint8_t STEPS_WITH_POINTS = 25;
+  /// runs while 0x0901 is 1, when the reports stop. Here it runs between the
+  /// two others: the tracker wakes it when it is done, and it wakes the
+  /// reports. They must not overlap, because the radar's UART driver drops
+  /// whatever is written while another write is going on.
+  static constexpr uint8_t STEPS_WITH_POINTS = 50;
   /// From the first command until this many are through, the radar would save
   /// the changed pointer 30 frames (4.5 s) later: reset it if they get stuck.
   static constexpr uint8_t SAVE_BLOCKED = 5;
@@ -49,9 +50,16 @@ class RadarTextRoute {
     } BYTES[] = {
         {0x000083EF, 0xE0},  // delayed save: the BNE over it becomes a B
         {0x0802D96C, 0x28},  // handle of the UART for text, 0x0802A934: the ESP32's is 0x0802A928
-        {0x0001B246, 0xD5},  // the points' task, after the points: B to its start...
-        {0x0001B247, 0xE7},
-        {0x000187A3, 0xD0},  // ...and where a new frame wakes it: BNE (not at 1) becomes BEQ
+        // The points' task, after the points. It sleeps until the last byte.
+        {0x0001B248, 0x80},  // the semaphore of the reports, not that of the targets...
+        {0x0001B24C, 0xFB},  // ...is posted, not waited for: BL 0xFCF0 becomes BL 0x16B40...
+        {0x0001B24E, 0x78},
+        {0x0001B24F, 0xFC},
+        {0x0001B250, 0xD0},  // ...and then B to its start, without the list of targets
+        {0x0001B251, 0xE7},
+        // The tracker's task, at its end
+        {0x00019D00, 0x88},  // what it wakes when 0x0901 is 1: the points' task...
+        {0x00019CFD, 0xD0},  // ...and now at 2 and 0 too: BNE becomes BEQ. This one switches it on
     };
     const uint32_t pointer = BYTES[i / 5].address - 7;
     const uint8_t part = i % 5;
