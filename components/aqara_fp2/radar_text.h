@@ -29,17 +29,20 @@ class RadarTextRoute {
   };
   static constexpr bool knows(uint8_t build) { return build == 99 || build == 100; }
   static constexpr uint8_t STEPS = 10;
-  /// With the points of every radar frame too (radar_debug_points). The radar
-  /// has a task that sends them over the same UART as the text, but it only
-  /// runs while 0x0901 is 1, when the reports stop. Here it runs between the
-  /// two others: the tracker wakes it when it is done, and it wakes the
-  /// reports. They must not overlap, because the radar's UART driver drops
-  /// whatever is written while another write is going on.
+  /// With the points of every radar frame too (radar_debug_points, or for an
+  /// FP2Listener). The radar has a task that sends them over the same UART as
+  /// the text, but it only runs while 0x0901 is 1, when the reports stop. Here
+  /// it runs between the two others: the tracker wakes it when it is done, and
+  /// it wakes the reports. They must not overlap, because the radar's UART
+  /// driver drops whatever is written while another write is going on.
   static constexpr uint8_t STEPS_WITH_POINTS = 50;
   /// From the first command until this many are through, the radar would save
   /// the changed pointer 30 frames (4.5 s) later: reset it if they get stuck.
   static constexpr uint8_t SAVE_BLOCKED = 5;
   static constexpr uint32_t SAVE_BLOCKED_WITHIN_MS = 3000;
+  /// The radar saves a setting 30 frames after it arrived, and a frame more for
+  /// each grid.
+  static constexpr uint32_t SETTINGS_SAVED_AFTER_MS = 8000;
 
   /// 0x0152 stores [zone][value] without checking the zone: 0x97 to 0x9A are
   /// the bytes of a pointer. 0x0203 stores its value 7 bytes behind it.

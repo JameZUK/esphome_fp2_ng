@@ -15,10 +15,16 @@ esphome_fp2_ng/
 │   │   ├── fp2_component.cpp    # UART protocol, init, report handlers, map API,
 │   │   │                        # radar OTA, debug-port glue
 │   │   ├── debug_server.cpp/.h  # the encrypted debug port (Noise, channels, commands)
+│   │   ├── fp2_listener.h       # for other components that follow the radar
 │   │   ├── ghost_tracks.h       # still_timeout, interference_timeout, ghost_timeout: which track has nobody in
 │   │   │                        # it, without ESPHome includes
 │   │   ├── fine_zones.h         # fine_zones: who is in which, without ESPHome includes
 │   │   └── partitions_fp2.csv   # 16 MB partition table (keeps mcu_ota and fctry)
+│   ├── aqara_fp2_people_tracker/
+│   │   ├── __init__.py          # schema of the people tracker
+│   │   ├── people_tracker.h/.cpp  # finds and follows people; nothing of ESPHome in it
+│   │   ├── people_counter.h     # when the count is known, and when it isn't
+│   │   └── aqara_fp2_people_tracker.h/.cpp  # connects it to aqara_fp2 and the entities
 │   ├── aqara_fp2_accel/
 │   │   ├── __init__.py          # accelerometer and light sensor schema
 │   │   ├── aqara_fp2_accel.h
@@ -34,6 +40,7 @@ esphome_fp2_ng/
 ├── firmware/radar/manifest.json # the update entity's default manifest
 ├── tests/aqara_fp2/             # tests for that integration (pytest)
 ├── tests/aqara_fp2_accel/       # tests for the accelerometer logic (g++)
+├── tests/people_tracker/        # tests for the people tracker, on pretend people (g++)
 ├── tests/ghost_tracks/          # tests for still_timeout, interference_timeout and ghost_timeout (g++)
 ├── tests/light_check/           # tests for light_check (g++)
 ├── tests/fine_zones/            # tests for fine_zones (g++)
@@ -187,6 +194,44 @@ Then document the SubID in [protocol.md](protocol.md) and the change in
   bool active = (row_val & (1 << (15 - col))) != 0;   // col 0–15, row 0–19
   ```
 
+## A component that follows the radar
+
+Logic that works with what the radar sends can be a component of its own. It
+then changes without touching `aqara_fp2`. It implements `FP2Listener`
+(`fp2_listener.h`) and registers itself before `setup()`:
+
+```cpp
+class MyComponent : public Component, public aqara_fp2::FP2Listener {
+ public:
+  void set_parent(aqara_fp2::FP2Component *parent) {
+    parent_ = parent;
+    parent->add_listener(this, true);  // true: on_points() too
+  }
+  void on_points(const aqara_fp2::RadarPointFrame &frame) override;
+  void on_radar_lost() override;
+  // ...
+};
+```
+
+- **`on_points()`** gets the points of every radar frame, every 150 ms and also
+  when there are none, in metres and radians. They are gone after the call. The
+  radar only sends them if a listener asks for them (or `radar_debug_points`
+  does), in Zone Detection with radar build 99 or 100. They start about 8 s
+  after the radar's settings. If they stop, the component restarts the radar to
+  start them again. The third time within an hour it gives up: that restart
+  brings the radar back without them, until the ESP32 restarts.
+- **`on_radar_lost()`**: the radar restarts, changes its operating mode, or its
+  points stopped coming. Forget what it said about the room.
+- **The map:** `get_edge_grid()`, `get_interference_grid()` and
+  `get_entry_exit_grid()` return the grids as they are now, or `nullptr`.
+  `get_mounting_position()` and `get_left_right_reverse()` say how the sensor
+  hangs. The card can change all of them while the sensor runs.
+- **The debug port:** `debug_port_wants(channel)` and `debug_port_send(channel,
+  line)` put a line of JSON on one of its channels.
+
+Everything happens in the main loop. A call that takes longer than a few
+milliseconds delays the radar's reports.
+
 ## I2C bus sharing
 
 The da218B accelerometer (0x27) and the OPT3001 (0x44) share the I2C bus on
@@ -335,6 +380,8 @@ YAML and listens only while its switch is on.
   - `targets`: `targets` is a list of `{slot,x,y,z,spd,snr,st,pos,z_id}`
     (the 0x0117 fields; see [protocol.md](protocol.md#target-records-0x0117));
     in Sleep Monitoring, `mode:"sleep"` and `{slot,x,y}`.
+  - `tracked_people`, on the channel `targets`: what the
+    [people tracker](people-tracker.md#what-it-reports) sees.
   - events: `presence`, `motion`, `zone_presence`, `zone_motion`, `people`,
     `posture`, `vitals`, `temp`, `debug`.
   - `rx` / `tx`: `hex`, the bytes as upper-case hex with no separators. An

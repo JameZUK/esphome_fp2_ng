@@ -19,9 +19,26 @@ MAIN = r"""
 #include "radar_text.h"
 using namespace esphome::aqara_fp2;
 // Points as "P<line>", text as "T<line>". "main 120": the states of
-// radar_debug_sensor instead, as in test_radar_text.py.
+// radar_debug_sensor instead, as in test_radar_text.py. "main frames": the
+// points as other components get them, without the lines.
 int main(int argc, char **argv) {
   RadarPoints points;
+  if (argc > 1 && std::string(argv[1]) == "frames") {
+    points.want_frames();
+    for (int c; (c = getchar()) != EOF;) {
+      if (points.feed(static_cast<uint8_t>(c)) != RadarPoints::Result::FRAME)
+        continue;
+      const RadarPointFrame f = points.frame();
+      printf("%u %u %u %zu", f.number, f.moving, f.still, points.line().size());
+      for (int i = 0; i < f.moving + f.still; i++) {
+        const RadarPoint &p = f.points[i];
+        printf(" %.9g %.9g %.9g %.9g %.9g", p.range, p.azimuth, p.elevation, p.speed, p.strength);
+      }
+      printf("\n");
+    }
+    return 0;
+  }
+  points.want_line(true);
   RadarText text;
   RadarTextBatch batch;
   batch.expect_points(true);
@@ -29,7 +46,7 @@ int main(int argc, char **argv) {
   uint32_t now = 1000;
   for (int c; (c = getchar()) != EOF;) {
     const auto got = points.feed(static_cast<uint8_t>(c));
-    if (got == RadarPoints::Result::LINE) {
+    if (got == RadarPoints::Result::FRAME) {
       batch.add_points(points.line());
       if (argc == 1)
         printf("P%s\n", points.line().c_str());
@@ -90,6 +107,20 @@ def test_no_points(run) -> None:
 def test_values_beyond_the_steps_are_cut(run) -> None:
     (line,) = run(record(1, [(9.0, 3.0, -3.0, -12.0, 9e8)], [])).splitlines()
     assert unpack(line[1:])[3] == [(900, 127, -127, -127, 255)]
+
+
+def test_other_components_get_the_points_as_sent(run) -> None:
+    moving: list[Point] = [(2.464, -0.5, -0.25, 4.704, 1000.0), (4.0, 0.7, 0.3, -0.168, 30.0)]
+    still: list[Point] = [(3.0, 1.2, 0.1, 0.0, 2500.0)]
+    busy: list[Point] = [(1.0 + n / 100, 0, 0, 0, 1.0) for n in range(250)]
+    data = record(7, moving, still) + b"usetime=1.5\n" + record(8, [], []) + record(70000, [], busy) + record(70001, busy, still)
+    frames = [[float(v) for v in line.split()] for line in run(data, "frames").splitlines()]
+    sent = [v for p in moving + still for v in p]
+    assert frames[0] == [7, 2, 1, 0, *(pytest.approx(v, rel=1e-6) for v in sent)]
+    assert frames[1] == [8, 0, 0, 0]
+    # A full room is cut, and then the still ones go first
+    assert frames[2][:4] == [70000, 0, 200, 0] and len(frames[2]) == 4 + 5 * 200
+    assert frames[3][:4] == [70001, 200, 0, 0] and len(frames[3]) == 4 + 5 * 200
 
 
 def test_text_and_points_are_told_apart(run) -> None:
