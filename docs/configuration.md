@@ -69,6 +69,7 @@ The full block is in [install.md](install.md#5-write-a-first-config).
 | `edge_grid` | grid | empty | Cells the radar ignores |
 | `interference_grid` | grid | empty | Spots with moving objects |
 | `exit_grid` | grid | empty | Entrances. Empty lets the radar learn them. A grid it has learned stays in force until you draw one |
+| `still_timeout` | time, 1 min–24 h | — (off) | Experimental. Deletes any track the radar has seen nothing of for this long. For zones of type `bed`. See [People who have left](#people-who-have-left) |
 | `target_tracking_interval` | time | `500ms` | Minimum time between `target_tracking` publishes |
 | `heatmap_interval` | time | `60s` | How often `occupancy_heatmap` publishes a summary (10 s–10 min) |
 | `emulate_stock` | bool | `false` | Skip the init write burst in Sleep Monitoring. See [Sleep Monitoring setup](#sleep-monitoring-setup) |
@@ -464,6 +465,42 @@ more. Make an entrance at least 2 m wide, to both sides of the door, and two
 cells (1 m) deep, and in a small room so wide that every place is near it: people
 who are first seen elsewhere have to move up to 1 m before they count
 ([firmware.md](firmware.md#a-new-track)).
+
+### People who have left
+
+In a zone of type `bed` at sensitivity `high` the radar keeps somebody who
+walked in for ever, even if it gets no points of them
+([firmware.md](firmware.md#when-a-track-is-dropped)). A bed needs that. It also
+helps at a desk right under the sensor, where the radar can see nothing of
+somebody for ten minutes. But when it doesn't notice them getting up and
+leaving, presence stays on. `still_timeout` ends that:
+
+```yaml
+aqara_fp2:
+  still_timeout: 2h
+```
+
+It deletes any track, wherever it is, once the radar has seen nothing of it for
+this long. Every sign of life starts the time again.
+
+- **Experimental,** and off by default: it can delete somebody who is still
+  there.
+- **Choose hours, not minutes.** Somebody asleep, or at such a desk, can go
+  without a sign of life for longer than you think. In a simulation with the
+  radar's own code, somebody worked at a desk almost under the sensor, in a
+  zone of type `bed`. `30min` removed them while they were still there in 10 of
+  24 stays of 40 minutes, `2h` in 3 of 24 stays of 4 hours.
+- **Whoever is deleted while still there** may have to move 0.5 to 1 m before the
+  radar takes them for a person again
+  ([firmware.md](firmware.md#delete-false-targets)). At a seat that it hardly sees,
+  that can last until they get up.
+- **Zone Detection only.** The other modes ignore it.
+
+Each time it deletes a track, the log says so (tag `aqara_fp2`):
+
+```
+Track 1: nobody seen for 7200 s, last here (x 110, y 240 cm). Deleting it
+```
 
 ### Mounting
 

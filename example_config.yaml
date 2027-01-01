@@ -120,6 +120,11 @@ aqara_fp2:
   # to empty. Draw them in the card's map editor, or add them here as 14 rows
   # of 14 '.'/'X' characters (docs/configuration.md#zones-and-grids).
 
+  # Experimental. In a zone of type bed the radar keeps people for ever, also
+  # when it didn't see them leave. This deletes whoever it has seen nothing of
+  # for this long (docs/configuration.md#people-who-have-left).
+  # still_timeout: 2h
+
   global_zone:
     presence_sensitivity: medium
     presence:

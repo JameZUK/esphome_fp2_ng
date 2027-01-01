@@ -2248,6 +2248,32 @@ void FP2Component::check_zone_presence_(FP2Zone *zone, const std::vector<uint8_t
   }
 }
 
+// For each 0x0117 frame: deletes a track without a sign of life for
+// still_timeout. Only in Zone Detection, and only when the radar itself says it
+// runs that: the fall firmware would delete everybody, also somebody who lies
+// on the floor.
+void FP2Component::delete_ghosts_(const std::vector<uint8_t> &payload) {
+  if (!ghosts_.enabled() || active_scene_mode_ != 3)
+    return;
+  GhostTracks::Target targets[GhostTracks::MAX_SLOTS];
+  size_t count = 0;
+  for (size_t off = 6; count < payload[5] && count < GhostTracks::MAX_SLOTS && off + 14 <= payload.size(); off += 14) {
+    auto word = [&payload, off](size_t i) {
+      return static_cast<int16_t>((static_cast<uint16_t>(payload[off + i]) << 8) | payload[off + i + 1]);
+    };
+    targets[count++] = {payload[off], word(1), word(3), word(7)};
+  }
+  const int ghost = ghosts_.report(targets, count, millis());
+  if (ghost < 0)
+    return;
+  if (radar_mode_ == 0) {
+    enqueue_read_(AttrId::WORK_MODE);  // its answer at the end of init was lost
+  } else if ((radar_mode_ == 3 || radar_mode_ == 5) && delete_track_(ghost)) {  // 5 runs FW1 too
+    ESP_LOGI(TAG, "%s. Deleting it", ghosts_.describe(ghost).c_str());
+    ghosts_.deleting(ghost);
+  }
+}
+
 void FP2Component::handle_ack_(AttrId attr_id, const std::vector<uint8_t> &payload) {
   // ACK payload: [SubID][0x00][status]. Non-zero status has not been decoded
   // yet; log it so rejected WRITEs are visible.
@@ -3165,6 +3191,7 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
   }
 
   delete_tracks_(payload);
+  delete_ghosts_(payload);
 
   // Remember which zone the radar placed each track in (byte 13 of each
   // 14-byte target record); 0x0154 log lines use it. The same bytes give the
@@ -3651,6 +3678,8 @@ void FP2Component::dump_config() {
   ESP_LOGCONFIG(TAG, "  Emulate Stock (skip init burst): %s", emulate_stock_ ? "ON" : "OFF");
   ESP_LOGCONFIG(TAG, "  Mounting Position: %d", mounting_position_);
   ESP_LOGCONFIG(TAG, "  Zones: %d", zones_.size());
+  if (ghosts_.still_timeout() != 0)
+    ESP_LOGCONFIG(TAG, "  Still Timeout: %" PRIu32 " s", ghosts_.still_timeout() / 1000);
 #ifdef USE_FP2_DEBUG_PORT
   {
     ESP_LOGCONFIG(TAG, "  Debug Port: %u (Noise with the pre-shared key; commands %s; %s)",

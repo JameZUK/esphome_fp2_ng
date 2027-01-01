@@ -15,6 +15,7 @@
 
 #include "../aqara_fp2_accel/aqara_fp2_accel.h"
 #include "debug_server.h"
+#include "ghost_tracks.h"
 #include "radar_points.h"
 #include "radar_text.h"
 
@@ -615,6 +616,9 @@ public:
 
   void set_occupancy_heatmap_sensor(text_sensor::TextSensor *sensor) { heatmap_sensor_ = sensor; }
   void set_heatmap_interval(uint32_t ms) { heatmap_interval_ms_ = ms; }
+  // Deletes a track after this long without a sign of life (0 = never). Zone
+  // Detection only.
+  void set_still_timeout(uint32_t ms) { ghosts_.set_still_timeout(ms); }
   void set_target_tracking_sensor(text_sensor::TextSensor *sensor) {
     target_tracking_sensor_ = sensor;
   }
@@ -1171,6 +1175,8 @@ protected:
   static constexpr uint32_t TRACK_GAP_MS = 2000;  // no 0x0117 frame for this long: the next one shows other tracks
   bool delete_track_(uint8_t slot);
   void delete_tracks_(const std::vector<uint8_t> &payload);
+  void delete_ghosts_(const std::vector<uint8_t> &payload);
+  GhostTracks ghosts_;
   uint32_t rx_empty_millis_{0};       // when everything the radar had sent was read, to the end of a frame
   uint32_t tracked_millis_{0};        // of the latest 0x0117 frame
   uint16_t tracked_slots_{0};         // ... and its track slots, as bits
