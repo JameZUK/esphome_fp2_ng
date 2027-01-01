@@ -1,9 +1,11 @@
 // Runs components/aqara_fp2/ghost_tracks.h against made-up target reports.
 // test_ghost_tracks.py compiles and starts it.
 
+#include <cmath>
 #include <cstdio>
 #include <map>
 #include <random>
+#include <string>
 #include <vector>
 
 #include "ghost_tracks.h"
@@ -25,16 +27,17 @@ static const uint32_t MINUTE = 60 * 1000;
 // People as the radar reports them.
 struct Room {
   GhostTracks tracks;
-  uint8_t interference[40]{};
+  uint8_t entrance[40]{}, interference[40]{};
   uint32_t now{1000};
   std::map<uint8_t, GhostTracks::Target> people;
   int wiggle{0};
+  std::vector<std::string> log;  // what log_only said
 
-  void mark(int col, int row) { this->interference[2 * row + col / 8] |= 0x80 >> (col % 8); }
+  static void mark(uint8_t *grid, int col, int row) { grid[2 * row + col / 8] |= 0x80 >> (col % 8); }
   // In the cell x -100 to -50, y 200 to 250 cm.
-  void switch_on_the_fan(uint32_t timeout = 10 * MINUTE) {
-    this->mark(9, 4);
-    this->tracks.set_interference_timeout(timeout);
+  void switch_on_the_fan(uint32_t timeout = 10 * MINUTE, bool log_only = false) {
+    mark(this->interference, 9, 4);
+    this->tracks.set_interference_timeout(timeout, log_only);
   }
 
   int report() {
@@ -42,7 +45,9 @@ struct Room {
     std::vector<GhostTracks::Target> targets;
     for (const auto &person : this->people)
       targets.push_back(person.second);
-    return this->tracks.report(targets.data(), targets.size(), this->interference, this->now);
+    const int ghost = this->tracks.report(targets.data(), targets.size(), this->entrance, this->interference, this->now);
+    this->log.insert(this->log.end(), this->tracks.notes.begin(), this->tracks.notes.end());
+    return ghost;
   }
   void appear(uint8_t slot, int16_t x, int16_t y) {
     this->people[slot] = {slot, x, y, 40};
@@ -55,8 +60,19 @@ struct Room {
       CHECK(this->report() < 0);
     }
   }
-  // The radar gets no points of them.
+  // Walks there, at 0.8 m/s unless the step per report is given.
+  void walk(uint8_t slot, int16_t x, int16_t y, int step = 60) {
+    auto &p = this->people[slot];
+    const int x0 = p.x, y0 = p.y;
+    const int steps = std::max(1, (int) std::lround(std::hypot(x - x0, y - y0) / step));
+    for (int i = 1; i <= steps; i++) {
+      p = {slot, (int16_t) (x0 + (x - x0) * i / steps), (int16_t) (y0 + (y - y0) * i / steps), (int16_t) (80 + i)};
+      CHECK(this->report() < 0);
+    }
+  }
+  // The radar gets no points of them, and may put them somewhere else.
   void lose(uint8_t slot) { this->people[slot].speed = 0; }
+  void lose(uint8_t slot, int16_t x, int16_t y) { this->people[slot] = {slot, x, y, 0}; }
 
   // Milliseconds until a track is to be deleted, or -1 if none is within `ms`.
   int64_t ghost_after(uint32_t ms, int slot = 0) {
@@ -81,6 +97,21 @@ struct Room {
         return this->now - start;
     }
     return -1;
+  }
+};
+
+// With an entrance: the cell x 0 to 50, y 300 to 350 cm.
+struct Hall : Room {
+  explicit Hall(uint32_t timeout = 30000, bool log_only = false) {
+    mark(this->entrance, 7, 6);
+    this->tracks.set_ghost_timeout(timeout, log_only);
+  }
+  // Somebody gets up, walks out, and is last seen in the door.
+  void walk_out(uint8_t slot = 0) {
+    this->appear(slot, 0, 100);
+    this->stand(slot, 5000);
+    this->walk(slot, 20, 310);
+    this->lose(slot);
   }
 };
 
@@ -131,20 +162,28 @@ static void off_by_default() {
   CHECK(room.ghost_on_the_fan_after(60 * MINUTE) < 0);
   room.tracks.set_still_timeout(MINUTE);
   CHECK(room.tracks.enabled());
-  GhostTracks another;
-  another.set_interference_timeout(2 * MINUTE);
+  GhostTracks another, third;
+  another.set_interference_timeout(2 * MINUTE, true);
   CHECK(another.enabled());
-  CHECK(room.tracks.still_timeout() == MINUTE && another.interference_timeout() == 2 * MINUTE);
+  third.set_ghost_timeout(30000);
+  CHECK(third.enabled());
+  CHECK(room.tracks.still_timeout().ms == MINUTE && !room.tracks.still_timeout().log_only);
+  CHECK(another.interference_timeout().ms == 2 * MINUTE && another.interference_timeout().log_only);
+  CHECK(third.ghost_timeout().ms == 30000 && !third.ghost_timeout().log_only);
 }
 
-// The interference grid is looked at only for its own timeout.
-static void grid_not_needed() {
-  const GhostTracks::Target target = {0, -75, 225, 0};
+// A grid is looked at only for its own timeout, and the entrance only once that has run out.
+static void grids_not_needed() {
   const uint8_t *unreadable = reinterpret_cast<const uint8_t *>(8);
   GhostTracks tracks;
   tracks.set_still_timeout(MINUTE);
-  for (uint32_t now = 1000; now < MINUTE; now += REPORT_MS)
-    CHECK(tracks.report(&target, 1, unreadable, now) < 0);
+  tracks.set_ghost_timeout(MINUTE);
+  int16_t x = -275;  // walks to the fan
+  for (uint32_t now = 1000; now < MINUTE; now += REPORT_MS) {
+    const GhostTracks::Target target = {0, x, 225, (int16_t) (x < -75 ? 80 : 0)};
+    CHECK(tracks.report(&target, 1, unreadable, unreadable, now) < 0);
+    x = std::min(x + 50, -75);
+  }
 }
 
 // Somebody has walked away from a fan, and their track has stayed on it. It never looks still.
@@ -246,7 +285,7 @@ static void every_cell() {
   for (int row = 0; row < 20; row++) {
     for (int col = 0; col < 16; col++) {
       Room room;
-      room.mark(col, row);
+      Room::mark(room.interference, col, row);
       room.tracks.set_interference_timeout(10000);
       const int16_t right = 400 - 50 * col, left = right - 50, near = 50 * row, far = near + 50;  // column 0 is at x = +4 m
       const int16_t x = left + 25, y = near + 25;
@@ -273,6 +312,445 @@ static void every_cell() {
       CHECK(deleted == std::vector<int>({0, 1, 2, 3, 4}));
     }
   }
+}
+
+static void walks_out() {
+  Hall room;
+  room.walk_out();
+  CHECK(about(room.ghost_after(6 * MINUTE), 30000));
+  CHECK(room.tracks.describe(0) == "Track 0: nobody seen for 30 s, last walking at the entrance (x 20, y 310 cm)");
+  CHECK(room.log.empty());
+  for (int step : {80, 105}) {  // and somebody in a hurry, at 1.1 and 1.4 m/s
+    Hall another;
+    another.appear(0, 0, 0);
+    another.walk(0, 20, 315, step);
+    another.lose(0);
+    CHECK(about(another.ghost_after(6 * MINUTE), 30000));
+  }
+}
+
+// Within reach of the entrance, and not further away.
+static void just_before_the_entrance() {
+  for (int gap : {25, 26}) {
+    Hall room;
+    room.appear(0, 20, 60);
+    room.walk(0, 20, 300 - gap);
+    room.lose(0);
+    CHECK(gap == 25 ? about(room.ghost_after(6 * MINUTE), 30000) : room.ghost_after(6 * MINUTE) < 0);
+  }
+}
+
+// The radar puts somebody who walks out back to where they last stood.
+static void put_back() {
+  for (int how = 0; how < 4; how++) {
+    Hall room;
+    if (how == 0) {
+      room.walk_out();
+      room.lose(0, 0, 100);
+    } else if (how == 1) {  // not all at once
+      room.walk_out();
+      room.lose(0, 0, 160);
+      CHECK(room.report() < 0);
+      room.lose(0, 0, 100);
+    } else {  // over 4 m, also after a moment at the door
+      room.appear(0, -350, 150);
+      room.stand(0, 5000);
+      room.walk(0, 20, 310);
+      room.stand(0, how == 2 ? 0 : 2000);
+      room.lose(0, -350, 150);
+    }
+    CHECK(about(room.ghost_after(6 * MINUTE), 30000));
+    CHECK(room.tracks.describe(0) == "Track 0: nobody seen for 30 s, last walking at the entrance (x 20, y 310 cm)");
+  }
+}
+
+// The same after a few steps on the spot to open the door, but not after more of them.
+static void put_back_from_the_door() {
+  for (int steps : {4, 10}) {
+    Hall room;
+    room.appear(0, 0, 100);
+    room.stand(0, 5000);
+    room.walk(0, 20, 310);
+    for (int i = 0; i < steps; i++) {
+      room.people[0] = {0, 20, (int16_t) (i % 2 ? 310 : 275), 40};
+      CHECK(room.report() < 0);
+    }
+    room.lose(0, 0, 100);
+    CHECK(steps == 4 ? about(room.ghost_after(6 * MINUTE), 30000) : room.ghost_after(6 * MINUTE) < 0);
+  }
+}
+
+// The radar puts them back in a report that still has a speed.
+static void put_back_with_a_speed() {
+  Hall room;
+  room.appear(0, 0, 100);
+  room.stand(0, 5000);
+  room.walk(0, 20, 310);
+  room.people[0] = {0, 0, 160, 30};
+  CHECK(room.report() < 0);
+  room.lose(0);
+  CHECK(about(room.ghost_after(6 * MINUTE), 30000));
+  CHECK(room.tracks.describe(0) == "Track 0: nobody seen for 30 s, last walking at the entrance (x 20, y 310 cm)");
+}
+
+// They really turn round: the next report shows them there too. Or they only step back from the door.
+static void turns_round() {
+  Hall room;
+  room.appear(0, 0, 100);
+  room.walk(0, 20, 310);
+  room.walk(0, 0, 100);
+  room.lose(0);
+  CHECK(room.ghost_after(6 * MINUTE) < 0);
+  Hall another;
+  another.appear(0, 0, 100);
+  another.walk(0, 20, 310);
+  another.walk(0, 20, 250);
+  another.lose(0);
+  CHECK(another.ghost_after(6 * MINUTE) < 0);
+}
+
+// Nobody has been put back who has only just begun to move: the last place counts.
+static void first_steps() {
+  Room room;
+  room.tracks.set_still_timeout(MINUTE);
+  room.appear(0, 0, 100);
+  room.walk(0, 0, 160);
+  room.walk(0, 0, 80, 80);
+  room.lose(0);
+  CHECK(about(room.ghost_after(2 * MINUTE), MINUTE));
+  CHECK(room.tracks.describe(0) == "Track 0: nobody seen for 60 s, last here (x 0, y 80 cm)");
+}
+
+// In an excluded cell the radar repeats the last record from outside it, speed included.
+static void repeated_with_its_speed() {
+  Hall room;
+  room.appear(0, 0, 100);
+  room.walk(0, 20, 310);
+  CHECK(about(room.ghost_after(6 * MINUTE), 30000));
+}
+
+static void still_there() {
+  {  // sits down in the room
+    Hall room;
+    room.appear(0, 20, 310);
+    room.walk(0, 0, 100);
+    room.lose(0);
+    CHECK(room.ghost_after(6 * MINUTE) < 0);
+  }
+  {  // came in and stopped in the door
+    Hall room;
+    room.appear(0, 20, 310);
+    room.lose(0);
+    CHECK(room.ghost_after(6 * MINUTE) < 0);
+  }
+  {  // came to the door, stood there for a while and then kept still
+    Hall room;
+    room.appear(0, 0, 100);
+    room.walk(0, 20, 310);
+    room.stand(0, 3000);
+    room.lose(0);
+    CHECK(room.ghost_after(6 * MINUTE) < 0);
+  }
+  {  // moves now and then
+    Hall room;
+    room.appear(0, 0, 100);
+    room.walk(0, 20, 310);
+    for (int i = 0; i < 50; i++) {
+      room.lose(0);
+      CHECK(room.ghost_after(20000) < 0);
+      room.stand(0, REPORT_MS);
+    }
+  }
+}
+
+// Somebody sits close to the entrance, and after minutes without a sign of life they shift a little towards it.
+static void shifts_on_the_seat() {
+  for (int shift : {25, 60}) {
+    Hall room;
+    room.appear(0, -40 - shift - 180, 320);
+    room.walk(0, -20 - shift, 320);
+    room.stand(0, 2000);
+    room.lose(0);
+    CHECK(room.ghost_after(4 * MINUTE) < 0);
+    room.people[0] = {0, -20, 320, 16};
+    CHECK(room.report() < 0);
+    room.lose(0);
+    CHECK(room.ghost_after(6 * MINUTE) < 0);
+  }
+  // They stopped at the edge of a couch, sat down at the other end, and shift back to that edge.
+  Hall couch;
+  couch.appear(0, -120, 320);
+  couch.walk(0, -20, 320, 100);
+  couch.walk(0, -80, 320);
+  couch.stand(0, 7000);
+  couch.lose(0);
+  CHECK(couch.ghost_after(4 * MINUTE) < 0);
+  couch.walk(0, -5, 320, 75);
+  couch.lose(0);
+  CHECK(couch.ghost_after(6 * MINUTE) < 0);
+  // They get up and walk out: the seat is where that begins.
+  Hall room;
+  room.appear(0, -300, 320);
+  room.walk(0, -120, 320);
+  room.stand(0, MINUTE);
+  room.lose(0);
+  CHECK(room.ghost_after(4 * MINUTE) < 0);
+  room.walk(0, 20, 320);
+  room.lose(0);
+  CHECK(about(room.ghost_after(6 * MINUTE), 30000));
+}
+
+static void no_entrance() {
+  Hall room;
+  std::fill(std::begin(room.entrance), std::end(room.entrance), 0);
+  room.walk_out();
+  CHECK(room.ghost_after(6 * MINUTE) < 0);
+}
+
+// Column 0 of the entrance is at x = +4 m, row 0 at the sensor.
+static void entrance_cells() {
+  for (int col = 0; col < 16; col++) {
+    for (int row = 0; row < 20; row++) {
+      for (int away : {0, 60}) {
+        Hall room;
+        std::fill(std::begin(room.entrance), std::end(room.entrance), 0);
+        Room::mark(room.entrance, col, row);
+        const int16_t x = 375 - 50 * col, y = 25 + 50 * row, to = x > 0 ? x - away : x + away;
+        room.appear(0, to > 0 ? to - 150 : to + 150, y);
+        room.walk(0, to, y);
+        room.lose(0);
+        CHECK(away == 0 ? about(room.ghost_after(40000), 30000) : room.ghost_after(40000) < 0);
+      }
+    }
+  }
+}
+
+// Another person gets the slot of somebody who has walked out. They come in and stop in the door: what the other one did doesn't count for them.
+static void slot_of_somebody_who_left() {
+  {  // after a report without the slot
+    Hall room;
+    room.walk_out();
+    room.people.clear();
+    CHECK(room.report() < 0);
+    room.appear(0, 20, 310);
+    room.lose(0);
+    CHECK(room.ghost_after(6 * MINUTE) < 0);
+  }
+  {  // after a restart of the radar, or a while in which it had nobody to report
+    Hall room;
+    room.appear(0, 0, 100);
+    room.walk(0, 20, 235);
+    room.now += GhostTracks::GAP_MS;
+    room.appear(0, 20, 310);
+    room.lose(0);
+    CHECK(room.ghost_after(6 * MINUTE) < 0);
+  }
+  {  // in the very next report: nobody gets that far in so short a time
+    Hall room;
+    room.appear(0, 0, 100);
+    room.walk(0, -300, 500);
+    room.appear(0, 20, 310);
+    room.stand(0, REPORT_MS);
+    room.lose(0);
+    CHECK(room.ghost_after(6 * MINUTE) < 0);
+  }
+}
+
+// What log_only writes down, in the order of the cases: nothing is deleted.
+static std::string after(const char *what, uint32_t ms, const char *rest) {
+  return what + std::to_string(ms / 1000) + rest;
+}
+static const char *const LEFT = "Track 0: nobody seen for 30 s, last walking at the entrance (x 20, y 310 cm). Would delete it (log_only)";
+
+static void log_seen_again() {
+  Hall room(30000, true);
+  room.walk_out();
+  const uint32_t last = room.now;
+  CHECK(room.ghost_after(155000) < 0);
+  CHECK(room.log == std::vector<std::string>({LEFT}));  // once, and not in each report
+  room.people[0] = {0, 30, 180, 40};
+  CHECK(room.report() < 0);
+  CHECK(room.log.size() == 2 && room.log[1] == after("Track 0: seen again after ", room.now - last, " s (x 30, y 180 cm)"));
+  room.stand(0, MINUTE);
+  CHECK(room.log.size() == 2);
+  room.walk(0, 20, 310);  // and then they really leave
+  room.lose(0);
+  CHECK(room.ghost_after(MINUTE) < 0);
+  CHECK(room.log.size() == 3 && room.log[2] == LEFT);
+}
+
+// The radar drops the track by itself. Its reports end with the last track, so the log hears of it with the next one.
+static void log_gone() {
+  for (int others = 0; others < 2; others++) {
+    Hall room(30000, true);
+    if (others)
+      room.appear(5, -200, 100);
+    room.walk_out();
+    const uint32_t last = room.now;
+    CHECK(room.ghost_after(5 * MINUTE) < 0);
+    const uint32_t gone = room.now;
+    room.people.erase(0);
+    if (others) {
+      room.stand(5, 11 * MINUTE);
+      CHECK(room.log.size() == 2);
+    } else {
+      room.now += 11 * MINUTE;
+      CHECK(room.log.size() == 1);
+    }
+    room.appear(0, 10, 330);
+    const uint32_t next = room.now;
+    room.stand(0, MINUTE);
+    CHECK(room.log == std::vector<std::string>({LEFT, after("Track 0: gone after ", gone - last, " s, not seen again"),
+                                                after("Track 0: next person after ", next - last, " s: track 0 (x 10, y 330 cm)")}));
+    room.walk(0, 0, 100);  // that one leaves as well
+    room.stand(0, 2000);
+    room.walk(0, 20, 310);
+    room.lose(0);
+    CHECK(room.ghost_after(MINUTE) < 0);
+    CHECK(room.log.size() == 4 && room.log[3] == LEFT);
+  }
+}
+
+// The slot goes to somebody else from one report to the next.
+static void log_slot_used_again() {
+  Hall room(30000, true);
+  room.walk_out();
+  const uint32_t last = room.now;
+  CHECK(room.ghost_after(MINUTE) < 0);
+  const uint32_t gone = room.now;
+  room.appear(0, -300, 600);
+  const uint32_t next = room.now;
+  room.stand(0, MINUTE);
+  CHECK(room.log == std::vector<std::string>({LEFT, after("Track 0: gone after ", gone - last, " s, not seen again"),
+                                              after("Track 0: next person after ", next - last, " s: track 0 (x -300, y 600 cm)")}));
+}
+
+// They come back before the time is over, as a new track, and go round the room. Somebody else comes later.
+static void log_back_at_once() {
+  Hall room(30000, true);
+  room.walk_out();
+  const uint32_t last = room.now;
+  CHECK(room.ghost_after(10000) < 0);
+  room.appear(1, 10, 330);
+  const uint32_t next = room.now;
+  room.appear(2, 40, 340);
+  for (int i = 0; i < 60; i++) {
+    room.stand(1, REPORT_MS);
+    room.stand(2, REPORT_MS);
+  }
+  CHECK(room.log == std::vector<std::string>({LEFT, after("Track 0: next person after ", next - last, " s: track 1 (x 10, y 330 cm)")}));
+  const uint32_t gone = room.now;
+  room.people.erase(0);
+  CHECK(room.report() < 0);
+  CHECK(room.log.size() == 3 && room.log[2] == after("Track 0: gone after ", gone - last, " s, not seen again"));
+  room.appear(3, 10, 330);
+  room.stand(3, MINUTE);
+  CHECK(room.log.size() == 3);
+  room.walk_out();  // somebody with the same slot as the first one
+  CHECK(room.ghost_after(MINUTE) < 0);
+  CHECK(room.log.size() == 4 && room.log[3] == LEFT);
+}
+
+// Somebody new comes while they still stand there without a sign of life: that alone doesn't say whether they had left.
+static void log_still_standing() {
+  Hall room(30000, true);
+  room.walk_out();
+  const uint32_t last = room.now;
+  CHECK(room.ghost_after(MINUTE) < 0);
+  room.appear(1, -200, 330);
+  const uint32_t next = room.now;
+  CHECK(room.log.size() == 2 && room.log[1] == after("Track 0: next person after ", next - last, " s: track 1 (x -200, y 330 cm)"));
+  room.appear(2, -200, 400);
+  CHECK(room.ghost_after(MINUTE) < 0);
+  CHECK(room.log.size() == 2);
+  room.stand(0, REPORT_MS);
+  CHECK(room.log.size() == 3 && room.log[2] == after("Track 0: seen again after ", room.now - last, " s (x 20, y 310 cm)"));
+}
+
+static void log_two_people() {
+  Hall room(30000, true);
+  room.appear(1, -200, 100);
+  room.walk_out(0);
+  const uint32_t first = room.now;
+  CHECK(room.ghost_after(MINUTE) < 0);
+  room.walk(1, 20, 320);
+  room.lose(1);
+  const uint32_t second = room.now;
+  CHECK(room.ghost_after(MINUTE) < 0);
+  CHECK(room.log == std::vector<std::string>(
+                        {LEFT, "Track 1: nobody seen for 30 s, last walking at the entrance (x 20, y 320 cm). Would delete it (log_only)"}));
+  const uint32_t gone = room.now;
+  room.people.clear();
+  room.now += 10 * MINUTE;
+  room.appear(4, 30, 310);
+  CHECK(room.log.size() == 6);
+  const std::vector<std::string> end(room.log.begin() + 2, room.log.end());
+  CHECK(end == std::vector<std::string>({after("Track 0: gone after ", gone - first, " s, not seen again"),
+                                         after("Track 1: gone after ", gone - second, " s, not seen again"),
+                                         after("Track 0: next person after ", room.now - first, " s: track 4 (x 30, y 310 cm)"),
+                                         after("Track 1: next person after ", room.now - second, " s: track 4 (x 30, y 310 cm)")}));
+}
+
+static void log_the_other_timeouts() {
+  {
+    Room room;
+    room.tracks.set_still_timeout(10 * MINUTE, true);
+    room.appear(0, 0, 225);
+    room.lose(0);
+    CHECK(room.ghost_after(60 * MINUTE) < 0);
+    CHECK(room.log == std::vector<std::string>({"Track 0: nobody seen for 600 s, last here (x 0, y 225 cm). Would delete it (log_only)"}));
+  }
+  {  // what moves in the interference cells is no sign of life
+    Room room;
+    room.switch_on_the_fan(10 * MINUTE, true);
+    room.appear(0, 0, 225);
+    const uint32_t last = room.now;
+    CHECK(room.ghost_on_the_fan_after(30 * MINUTE) < 0);
+    CHECK(room.log.size() == 1 && room.log[0].find("Track 0: nothing but interference for 600 s, last here (x -") == 0);
+    room.people[0] = {0, 0, 225, 50};
+    CHECK(room.report() < 0);
+    CHECK(room.log.size() == 2 && room.log[1] == after("Track 0: seen again after ", room.now - last, " s (x 0, y 225 cm)"));
+  }
+}
+
+// The fan keeps their track alive. Whoever comes in while the time still runs is the next person all the same.
+static void log_next_person_and_a_fan() {
+  Room room;
+  room.switch_on_the_fan(10 * MINUTE, true);
+  room.appear(0, 0, 225);
+  const uint32_t last = room.now;
+  CHECK(room.ghost_on_the_fan_after(3 * MINUTE) < 0);
+  room.appear(1, 200, 300);
+  const uint32_t next = room.now;
+  CHECK(room.ghost_on_the_fan_after(MINUTE) < 0);
+  room.appear(2, 200, 400);
+  CHECK(room.ghost_on_the_fan_after(20 * MINUTE) < 0);
+  CHECK(room.log.size() == 2 && room.log[1] == after("Track 0: next person after ", next - last, " s: track 1 (x 200, y 300 cm)"));
+  // They walk away from the fan and come back to it: now it is somebody who comes after that.
+  room.people[0] = {0, 0, 225, 50};
+  room.appear(3, 200, 100);
+  const uint32_t again = room.now;
+  CHECK(room.ghost_on_the_fan_after(11 * MINUTE) < 0);
+  CHECK(room.log.size() == 4);
+  room.appear(4, 200, 300);
+  CHECK(room.log.size() == 5 && room.log[4] == after("Track 0: next person after ", room.now - again, " s: track 4 (x 200, y 300 cm)"));
+}
+
+// One timeout is only tried out, and another one deletes.
+static void log_only_one_of_them() {
+  {
+    Hall room(30000, true);
+    room.tracks.set_still_timeout(10 * MINUTE);
+    room.walk_out();
+    CHECK(about(room.ghost_after(20 * MINUTE), 10 * MINUTE));
+    CHECK(room.tracks.describe(0) == "Track 0: nobody seen for 600 s, last here (x 20, y 310 cm)");
+    CHECK(room.log == std::vector<std::string>({LEFT}));
+  }
+  Hall room;
+  room.tracks.set_still_timeout(5000, true);
+  room.walk_out();
+  CHECK(about(room.ghost_after(6 * MINUTE), 30000));
+  CHECK(room.log == std::vector<std::string>({"Track 0: nobody seen for 5 s, last here (x 20, y 310 cm). Would delete it (log_only)"}));
 }
 
 // Somebody else gets the slot, and sits down on the very same spot. The time starts anew for them.
@@ -345,13 +823,20 @@ static void two_people() {
 }
 
 static void millis_wraps_round() {
-  for (uint32_t before : {1000u, 5000u, 300000u}) {
+  for (uint32_t before : {1000u, 5000u, 20000u, 300000u}) {
     Room room;
     room.now = 0u - before;
     room.tracks.set_still_timeout(10 * MINUTE);
     room.appear(0, 0, 100);
     room.lose(0);
     CHECK(about(room.ghost_after(20 * MINUTE), 10 * MINUTE));
+    for (int log_only = 0; log_only < 2; log_only++) {
+      Hall hall(30000, log_only);
+      hall.now = 0u - before;
+      hall.walk_out();
+      CHECK(log_only ? hall.ghost_after(6 * MINUTE) < 0 : about(hall.ghost_after(6 * MINUTE), 30000));
+      CHECK(hall.log == (log_only ? std::vector<std::string>({LEFT}) : std::vector<std::string>()));
+    }
   }
 }
 
@@ -359,13 +844,18 @@ static void millis_wraps_round() {
 static void nonsense() {
   std::mt19937 random(1);
   GhostTracks tracks;
-  tracks.set_still_timeout(10000);
-  tracks.set_interference_timeout(5000);
-  uint8_t grid[40];
-  for (auto &byte : grid)
-    byte = random() & random();
+  uint8_t entrance[40], interference[40];
   uint32_t now = random();
   for (int i = 0; i < 300000; i++) {
+    if (i % 1000 == 0) {
+      tracks.set_still_timeout(10000, random() % 2);
+      tracks.set_interference_timeout(5000, random() % 2);
+      tracks.set_ghost_timeout(3000, random() % 2);
+      for (auto &byte : entrance)
+        byte = random();
+      for (auto &byte : interference)
+        byte = random() & random() & random();
+    }
     GhostTracks::Target targets[12];
     const size_t count = random() % 13;
     for (auto &t : targets) {
@@ -376,7 +866,7 @@ static void nonsense() {
       t.bed = random() % 5 == 0;
     }
     now += random() % 5 ? REPORT_MS : random();
-    const int slot = tracks.report(targets, count, grid, now);
+    const int slot = tracks.report(targets, count, entrance, interference, now);
     bool found = slot == -1;
     for (size_t k = 0; k < count; k++)
       found |= targets[k].slot == slot;
@@ -394,13 +884,35 @@ int main() {
       {"still timeout", still_timeout},
       {"signs of life", signs_of_life},
       {"off by default", off_by_default},
-      {"grid not needed", grid_not_needed},
+      {"grids not needed", grids_not_needed},
       {"held by a fan", held_by_a_fan},
       {"held near a fan", held_near_a_fan},
       {"somebody at a fan", somebody_at_a_fan},
       {"in bed beside a fan", in_bed_beside_a_fan},
       {"two timeouts", two_timeouts},
       {"every cell", every_cell},
+      {"walks out", walks_out},
+      {"just before the entrance", just_before_the_entrance},
+      {"put back", put_back},
+      {"put back from the door", put_back_from_the_door},
+      {"put back with a speed", put_back_with_a_speed},
+      {"turns round", turns_round},
+      {"first steps", first_steps},
+      {"repeated with its speed", repeated_with_its_speed},
+      {"still there", still_there},
+      {"shifts on the seat", shifts_on_the_seat},
+      {"no entrance", no_entrance},
+      {"entrance cells", entrance_cells},
+      {"slot of somebody who left", slot_of_somebody_who_left},
+      {"log: seen again", log_seen_again},
+      {"log: gone", log_gone},
+      {"log: slot used again", log_slot_used_again},
+      {"log: back at once", log_back_at_once},
+      {"log: still standing", log_still_standing},
+      {"log: two people", log_two_people},
+      {"log: the other timeouts", log_the_other_timeouts},
+      {"log: next person and a fan", log_next_person_and_a_fan},
+      {"log: only one of them", log_only_one_of_them},
       {"slot used again", slot_used_again},
       {"lost commands", lost_commands},
       {"two people", two_people},

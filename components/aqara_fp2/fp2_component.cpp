@@ -2250,11 +2250,12 @@ void FP2Component::check_zone_presence_(FP2Zone *zone, const std::vector<uint8_t
 }
 
 // For each 0x0117 frame: deletes a track that has nobody in it any more
-// (still_timeout, interference_timeout). Only in Zone Detection, and only when
-// the radar itself says it runs that: the fall firmware would delete everybody,
-// also somebody who lies on the floor.
+// (ghost_timeout, still_timeout, interference_timeout). Only in Zone Detection,
+// and only when the radar itself says it runs that: the fall firmware would
+// delete everybody, also somebody who lies on the floor.
 void FP2Component::delete_ghosts_(const std::vector<uint8_t> &payload) {
-  if (!ghosts_.enabled() || active_scene_mode_ != 3)
+  const bool zone_detection = radar_mode_ == 3 || radar_mode_ == 5;  // 5 runs FW1 too
+  if (!ghosts_.enabled() || active_scene_mode_ != 3 || (radar_mode_ != 0 && !zone_detection))
     return;
   GhostTracks::Target targets[GhostTracks::MAX_SLOTS];
   size_t count = 0;
@@ -2262,18 +2263,20 @@ void FP2Component::delete_ghosts_(const std::vector<uint8_t> &payload) {
     auto word = [&payload, off](size_t i) {
       return static_cast<int16_t>((static_cast<uint16_t>(payload[off + i]) << 8) | payload[off + i + 1]);
     };
-    const bool bed = ghosts_.interference_timeout() != 0 &&
+    const bool bed = ghosts_.interference_timeout().ms != 0 &&
                      std::any_of(zones_.begin(), zones_.end(), [&payload, off](const FP2Zone *zone) {
                        return zone->type == ZONE_TYPE_BED && target_in_zone(&payload[off], *zone) != InZone::NO;
                      });
     targets[count++] = {payload[off], word(1), word(3), word(7), bed};
   }
-  const int ghost = ghosts_.report(targets, count, interference_grid_.data(), millis());
+  const int ghost = ghosts_.report(targets, count, exit_grid_.data(), interference_grid_.data(), millis());
+  for (const std::string &note : ghosts_.notes)
+    ESP_LOGI(TAG, "%s", note.c_str());
   if (ghost < 0)
     return;
-  if (radar_mode_ == 0) {
+  if (!zone_detection) {
     enqueue_read_(AttrId::WORK_MODE);  // its answer at the end of init was lost
-  } else if ((radar_mode_ == 3 || radar_mode_ == 5) && delete_track_(ghost)) {  // 5 runs FW1 too
+  } else if (delete_track_(ghost)) {
     ESP_LOGI(TAG, "%s. Deleting it", ghosts_.describe(ghost).c_str());
     ghosts_.deleting(ghost);
   }
@@ -3683,13 +3686,15 @@ void FP2Component::dump_config() {
   ESP_LOGCONFIG(TAG, "  Emulate Stock (skip init burst): %s", emulate_stock_ ? "ON" : "OFF");
   ESP_LOGCONFIG(TAG, "  Mounting Position: %d", mounting_position_);
   ESP_LOGCONFIG(TAG, "  Zones: %d", zones_.size());
-  if (ghosts_.still_timeout() != 0)
-    ESP_LOGCONFIG(TAG, "  Still Timeout: %" PRIu32 " s", ghosts_.still_timeout() / 1000);
-  if (ghosts_.interference_timeout() != 0) {
-    const bool drawn = std::any_of(interference_grid_.begin(), interference_grid_.end(), [](uint8_t b) { return b != 0; });
-    ESP_LOGCONFIG(TAG, "  Interference Timeout: %" PRIu32 " s%s", ghosts_.interference_timeout() / 1000,
-                  drawn ? "" : " (no effect: no interference is drawn)");
-  }
+  auto log_timeout = [](const char *name, const GhostTracks::Timeout &timeout, const GridMap *grid, const char *missing) {
+    const bool drawn = grid == nullptr || std::any_of(grid->begin(), grid->end(), [](uint8_t b) { return b != 0; });
+    if (timeout.ms != 0)
+      ESP_LOGCONFIG(TAG, "  %s Timeout: %" PRIu32 " s%s%s", name, timeout.ms / 1000, timeout.log_only ? ", log only" : "",
+                    drawn ? "" : missing);
+  };
+  log_timeout("Ghost", ghosts_.ghost_timeout(), &exit_grid_, " (no effect: no entrance is drawn)");
+  log_timeout("Still", ghosts_.still_timeout(), nullptr, "");
+  log_timeout("Interference", ghosts_.interference_timeout(), &interference_grid_, " (no effect: no interference is drawn)");
 #ifdef USE_FP2_DEBUG_PORT
   {
     ESP_LOGCONFIG(TAG, "  Debug Port: %u (Noise with the pre-shared key; commands %s; %s)",

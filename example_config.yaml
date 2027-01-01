@@ -127,6 +127,12 @@ aqara_fp2:
   # Experimental. The same for whoever a running fan or 3D printer keeps, once
   # its spot is marked as interference.
   # interference_timeout: 1h
+  # Experimental. The radar can keep presence on for minutes after somebody has
+  # walked out. With an entrance drawn, this ends it. Try it with log_only first:
+  # it deletes nothing, and logs what it would delete.
+  # ghost_timeout:
+  #   time: 30s
+  #   log_only: true
 
   global_zone:
     presence_sensitivity: medium
