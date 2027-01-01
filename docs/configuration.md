@@ -630,10 +630,10 @@ If somebody was there, they stay "occupied". `presence_when_lost` changes that:
   `none`. A fall alarm stays: only the radar ends it.
 - When the radar answers again, presence is off until it reports somebody.
 - In Sleep Monitoring presence goes off sooner, after 60 s without a signal.
-- **`unknown` reaches only Home Assistant.** MQTT, the sensor's own web page
-  and automations on the sensor keep the last state. In Home Assistant, an
-  automation that waits for `off` doesn't run, and the HomeKit bridge shows
-  the room as empty.
+- **`unknown` reaches only Home Assistant,** where the card says Unknown. MQTT,
+  the sensor's own web page and automations on the sensor keep the last state.
+  In Home Assistant, an automation that waits for `off` doesn't run, and the
+  HomeKit bridge shows the room as empty.
 - **`off` works everywhere,** but the lights also go out over somebody who is
   still there.
 

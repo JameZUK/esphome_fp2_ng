@@ -35,6 +35,7 @@ Compared with upstream it:
 - `presence_when_lost`: what presence says while the radar is `Lost`: its last
   state as before (`keep`), `unknown` or `off`
   ([configuration.md](configuration.md#when-the-radar-is-lost), issue #111).
+  The card says Unknown when presence is unknown or unavailable; it said Clear.
 
 ## 2026-12-29: v2.7.1
 

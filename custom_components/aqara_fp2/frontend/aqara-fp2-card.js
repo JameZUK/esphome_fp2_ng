@@ -1280,6 +1280,7 @@ class AqaraFP2Card extends HTMLElement {
         cells: zcells,
         sensitivity: this._edit ? this._edit.zones[i].sensitivity : z.sensitivity || 2,
         occupied: presence?.state === "on",
+        unknown: !!presence && presence.state !== "on" && presence.state !== "off",
         motion: motion?.state === "on",
         people: people && !isNaN(parseFloat(people.state)) ? parseFloat(people.state) : null,
         posture: posture && !["none", "unknown", "unavailable"].includes(posture.state) ? posture.state : null,
@@ -1919,7 +1920,7 @@ class AqaraFP2Card extends HTMLElement {
       this._config.title, r.device?.name, r.device?.name_by_user, mode, radar, live, this._mapError, !!this._mapConfig, !!this._edit,
       ...["report", "presence", "people", "motion", "fall", "light", "mode", "heart_rate", "respiration", "sleep_state", "sleep_presence"].map((k) => st(k)?.state),
       st("radar_update") && [st("radar_update").state, st("radar_update").attributes.installed_version, st("radar_update").attributes.latest_version, st("radar_update").attributes.in_progress, st("radar_update").attributes.update_percentage],
-      zones.map((z) => [z.label, z.occupied, z.people, z.posture, z.motion]),
+      zones.map((z) => [z.label, z.occupied, z.unknown, z.people, z.posture, z.motion]),
       this._view, this._view === "heat" && [this._heat.key, this._heat.version, this._heat.filter, this._heat.loading, this._heat.error],
     ]);
     if (sig === this._panelSig) return;
@@ -1956,7 +1957,8 @@ class AqaraFP2Card extends HTMLElement {
     const presence = st("presence");
     if (presence) {
       const on = presence.state === "on";
-      chips.push(this._chip(presence, on ? "mdi:home-account" : "mdi:home-outline", on ? "Occupied" : "Clear", on ? "good" : ""));
+      const text = on ? "Occupied" : presence.state === "off" ? "Clear" : "Unknown";
+      chips.push(this._chip(presence, on ? "mdi:home-account" : "mdi:home-outline", text, on ? "good" : ""));
     }
     const people = st("people");
     if (people && !isNaN(parseFloat(people.state))) {
@@ -2037,7 +2039,7 @@ class AqaraFP2Card extends HTMLElement {
           h("span", { class: "zone-dot" }),
           h("span", { class: "zone-name", text: z.label }),
           h("span", { class: "zone-detail", text: detail.join(" · ") }),
-          h("span", { class: "zone-state", text: z.occupied ? "Occupied" : "Clear" }));
+          h("span", { class: "zone-state", text: z.occupied ? "Occupied" : z.unknown ? "Unknown" : "Clear" }));
       })));
     }
     this._els.panel.replaceChildren(...panel);
