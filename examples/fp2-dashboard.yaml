@@ -511,6 +511,18 @@ sections:
     name: Mounting
     grid_options:
       columns: 6
+  # With sensor_moved, moved_angle and confirm_position, which are commented out
+  # in example_config.yaml:
+  # - type: tile
+  #   entity: binary_sensor.fp2_bedroom_sensor_moved
+  #   name: Knocked out of place
+  #   grid_options:
+  #     columns: 6
+  # - type: tile
+  #   entity: sensor.fp2_bedroom_moved_angle
+  #   name: Turned by
+  #   grid_options:
+  #     columns: 6
   - type: tile
     entity: sensor.fp2_bedroom_i2c_errors
     name: I2C errors since boot
@@ -519,6 +531,19 @@ sections:
       hours_to_show: 24
     grid_options:
       columns: 12
+  # - type: tile
+  #   entity: button.fp2_bedroom_confirm_position
+  #   hide_state: true   # a button's state is its last press, "Unknown" until then
+  #   name: Confirm position
+  #   tap_action:
+  #     action: perform-action
+  #     perform_action: button.press
+  #     target:
+  #       entity_id: button.fp2_bedroom_confirm_position
+  #     confirmation:
+  #       text: Store how the sensor hangs now? Sensor Moved then compares with this position.
+  #   grid_options:
+  #     columns: 12
   - type: tile
     entity: button.fp2_bedroom_reset_radar
     hide_state: true   # a button's state is its last press, "Unknown" until then

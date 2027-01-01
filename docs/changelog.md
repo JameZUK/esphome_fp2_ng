@@ -28,6 +28,16 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
+## Unreleased
+
+**Added**
+
+- **Sensor Moved:** the opt-in `sensor_moved` (under `aqara_fp2_accel`) turns
+  on when the sensor has hung more than 5° from its stored position for ten
+  seconds, so its map no longer fits. `moved_angle` shows how far it is turned,
+  and the `confirm_position` button stores the present position. It can't see a
+  turn to the left or right ([configuration.md](configuration.md#sensor-moved)).
+
 ## 2027-01-01: v2.9.0
 
 Release v2.9.0.
