@@ -2,7 +2,9 @@
 
 This page covers the **Aqara FP2** Lovelace card: installing it, its options,
 what it shows, the map editor, the example dashboard and the map API behind
-them. It's for anyone putting an FP2 on a dashboard or scripting its map.
+them. It's for anyone putting an FP2 on a dashboard or scripting its map. A
+second card, the [radar viewer](#radar-viewer), shows why the radar does or
+doesn't see somebody.
 
 ## Install the card
 
@@ -489,6 +491,80 @@ Saved grids replace the YAML ones until that YAML grid changes
 there are come from the YAML and `zone_slots`. Without
 `set_map_config`, **Save** and **Reset to YAML** are disabled; **YAML** works.
 
+## Radar viewer
+
+![The radar viewer's map: two people with their trails, something by the window that the radar keeps dropping, the tracks as a table, the points per radar frame and what happened](../images/card-radar.png)
+
+The **Aqara FP2 radar viewer** is a card of its own for finding out why the
+radar misses somebody, sees somebody who isn't there or lets go of somebody.
+It shows the radar's [debug text](configuration.md#radar-debug-text) live, as
+a map and as a log. Nothing is recorded, and the radar only sends the text
+while a viewer is open.
+
+### Set up the viewer
+
+You need the [Aqara FP2 integration](home-assistant.md#install) with an entry
+added.
+
+1. Add both options to the FP2's YAML and flash it. Keep the two names: the
+   integration finds the entities by them.
+
+   ```yaml
+   aqara_fp2:
+     radar_debug_switch:
+       name: "Radar Debug Text"
+     radar_debug_sensor:
+       name: "Radar Debug Data"
+   ```
+
+2. Leave the **Radar Debug Data** entity disabled, as it comes. Home Assistant
+   would try to store each radar frame, and a frame is too long for a state.
+3. Edit a dashboard, add the **Aqara FP2 radar viewer** card and pick the FP2.
+
+| Option | Default | What it does |
+|--------|---------|--------------|
+| `type` | — | `custom:aqara-fp2-radar-card` |
+| `device` | — | The FP2's Home Assistant device ID. The visual editor sets it |
+| `title` | the device name and "radar" | Card title |
+| `view` | `map` | The view it opens with: `map` or `log` |
+
+`entity_prefix`, `show_trails`, `show_grid`, `show_zone_labels`,
+`display_mode`, `service_prefix` and `entities` work as in
+[Add the card](#add-the-card).
+
+### Map view
+
+- **Tracks on the map.** A track is what the radar follows, usually a person.
+  - A filled circle is a track the radar has accepted, with its trail. It is
+    pale while the radar holds on to it without any points.
+  - A dashed circle is a track on trial. The radar watches it for about two
+    seconds and keeps it only if it moves enough. Presence and the people
+    count leave it out.
+  - A cross is where a track ended. It fades after 8 seconds.
+- **Tracks:** where each one is, its moving + still points, its signal
+  strength, its zone and how long it has been there.
+- **Points the radar sees:** how many moving and still points each radar frame
+  had over the last minute, in the whole room. The radar gives only their
+  number here, not where they are.
+- **What happened:** the last tracks that started or ended, with the radar's
+  reason and what to make of it.
+
+### Log view
+
+Every line the radar prints, with its time and radar frame.
+
+- **What happened, Tracks, Points** and **Details** choose the kinds of lines;
+  **Find** shows only lines with your text.
+- The buttons copy the lines shown, save everything to a file, or clear the
+  log. The card keeps the last 20,000 lines, about five minutes with one
+  person in the room, and only in that browser tab.
+- Scroll up to read; **Newest** takes you back to the end.
+
+**Pause** holds both views as they are. The card goes on collecting meanwhile.
+
+A saved log shows when people were in the room, so look through it before you
+post it in an issue.
+
 ## Required API actions
 
 Add both to the device's `api:` block and flash. Home Assistant shows them
@@ -674,5 +750,7 @@ The response is `{"success": true, "map": {...}}`, with `map` as in
 | Zones look shifted | Check `mounting_position` ([configuration.md](configuration.md#mounting)) |
 | "Configuration error" in place of the card, after a Home Assistant restart | Reload the page. The integration serves the card; a page opened while Home Assistant was still starting doesn't have it |
 | People or zone tags off the map in a wide column | Update to card 2.1.1; earlier cards misplaced them when the map was limited by screen height |
+
+| The radar viewer shows no data | The card says why: an option is missing from the YAML, the integration is too old, **Radar Debug Data** is enabled, the switch was turned off, or the sensor is offline. See [Set up the viewer](#set-up-the-viewer) |
 
 For sensor problems, see [troubleshooting.md](troubleshooting.md).

@@ -13,9 +13,9 @@ and open issues. Every option is described in [configuration.md](configuration.m
   map editor and save.
 - **You have been sitting still since the sensor started.** Every start, also
   the one after an update, restarts the radar, and it takes up only somebody
-  who moves about 0.5 m. Get up and move. With
-  [`radar_debug_switch`](configuration.md#radar-debug-text) on, the log repeats
-  `Deleted a new track: it moved too few times` meanwhile.
+  who moves about 0.5 m. Get up and move. Until then the
+  [radar viewer](dashboard.md#radar-viewer) shows a dashed circle where you sit
+  and repeats `Deleted a new track: it moved too few times`.
 - **The sensor faces down.** Add `orientation_sensor` to your YAML. On a wall
   it should read `SIDE`; `DOWN` confuses the radar's geometry. Remount it.
 - **Wrong `mounting_position`.** The radar's valid area and the zone columns
@@ -141,8 +141,8 @@ means the radar tracks only one of them
 - **You are at the same distance from the sensor, close to it,** or one of
   you is behind the other as seen from the sensor. The radar merges or
   hides the second person until you separate.
-- **None of these?** [`radar_debug_switch`](configuration.md#radar-debug-text)
-  shows in the log which tracks the radar starts, and why it deletes them.
+- **None of these?** The [radar viewer](dashboard.md#radar-viewer) shows which
+  tracks the radar starts, where, and why it deletes them.
 
 ### A zone count is wrong or stays at 0
 - **How counts work.** The total comes from the radar's live count. Zone

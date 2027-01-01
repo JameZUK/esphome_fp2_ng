@@ -121,6 +121,7 @@ entities can have any names.
 | `location_report_switch` | switch (configuration) | — | **Report Targets**: publish `target_tracking`. Off at boot. Doesn't affect counting. The card or the Aqara FP2 integration can turn it on just while someone is watching ([Live tracking](dashboard.md#live-tracking)) | Report Targets |
 | `pet_filter_switch` | switch (configuration) | 0x0163 | Pet and non-human target filter. Off at boot. While it is on, presence sensitivity is high whatever `presence_sensitivity` says ([Report enables](#report-enables)) | — |
 | `radar_debug_switch` | switch (configuration) | 0x0901 | The radar's own debug text, in the log and on the debug port. Off at boot ([Radar debug text](#radar-debug-text)) | — |
+| `radar_debug_sensor` | text_sensor (diagnostic) | 0x0901 | The same text for the [radar viewer](dashboard.md#radar-viewer), one state per radar frame. Needs `radar_debug_switch`. Disabled in Home Assistant, and it should stay so | — |
 | `occupancy_heatmap` | text_sensor (diagnostic) | 0x0117 | Per-minute summary of where people were and in which posture, for the card's [heat map](#occupancy-heat-map) | Occupancy Heatmap |
 | `operating_mode` | select | 0x0116 | Zone Detection, Fall Detection, Sleep Monitoring, Fall + Positioning | Operating Mode |
 | `aqara_fp2_accel.light_sensor` | sensor (lx) | OPT3001 | Ambient light, read about once a second, published on a change over 5%. Unknown after 30 reads in a row without an answer | Ambient Light |
@@ -697,7 +698,14 @@ Leave these off on a working device.
 aqara_fp2:
   radar_debug_switch:
     name: "Radar Debug Text"  # off after every boot (restore_mode: ALWAYS_OFF)
+  radar_debug_sensor:         # optional: for the radar viewer card
+    name: "Radar Debug Data"
 ```
+
+To watch it in Home Assistant, as a map and as a log, add the
+[radar viewer](dashboard.md#radar-viewer) card. It turns the switch on while it
+is open and off when it goes. The rest of this section is about reading the
+text without the card.
 
 While the switch is on, the radar sends its own debug text next to its normal
 reports, which keep working. The ESPHome log then shows:
@@ -722,8 +730,9 @@ reports, which keep working. The ESPHome log then shows:
   Radar: TID:  3 UID:2 Dynamic:  4 Static:  3 State:255
   ```
 
-For every line of every radar frame (one each 150 ms), use the
-[debug port's](#debug-port) `text` channel.
+For every line of every radar frame (one each 150 ms), use the radar viewer or
+the [debug port's](#debug-port) `text` channel. While the viewer is open,
+ESPHome's log also shows each frame as a state of **Radar Debug Data**.
 
 The switch doesn't change what the radar detects and saves nothing in it. The
 component turns the text on again when the radar restarts, and off before it

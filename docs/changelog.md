@@ -36,6 +36,12 @@ Compared with upstream it:
   shows what the radar's tracker sees and, in English, why it deletes a track.
   The debug port has every line on its new `text` channel
   ([Radar debug text](configuration.md#radar-debug-text)).
+- **Radar viewer**, a second card (`custom:aqara-fp2-radar-card`) that shows
+  what the radar's tracker does, live: a map with each track, where and why it
+  ended and the points per frame, and a log you can filter, search and save.
+  It needs the Aqara FP2 integration, `radar_debug_switch` and the new
+  `radar_debug_sensor`. Nothing is recorded
+  ([Radar viewer](dashboard.md#radar-viewer)).
 - **Whole map as YAML** on the map editor's **Sensor** tab: every zone and
   area, the mount and the changed settings, ready for your device config
   ([One source of truth](configuration.md#one-source-of-truth)).

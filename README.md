@@ -86,6 +86,9 @@ Forked from [hansihe/esphome_fp2](https://github.com/hansihe/esphome_fp2).
 - Live positions that Home Assistant needn't record: turn recording off and
   people still show on the card, with
   [nothing stored](docs/dashboard.md#what-it-stores-in-home-assistant).
+- A radar viewer for when the radar misses or loses somebody: what its tracker
+  sees and why it drops a track, live as a map and as a log
+  ([Radar viewer](docs/dashboard.md#radar-viewer)).
 - Fits its column, from half a phone screen to a double-width column.
 
 **History and patterns**

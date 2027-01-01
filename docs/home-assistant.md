@@ -123,11 +123,16 @@ it has an entry of either kind, that covers every FP2 with the
   a warning in the log says so, and enabling the entity brings people back.
   Tested with Home Assistant 2026.2.3 and 2026.12.3.
 
+The [radar viewer](dashboard.md#radar-viewer) works the same way with
+**Radar Debug Text** and **Radar Debug Data**: on for the first viewer, off
+about 10 seconds after the last, and never recorded.
+
 ### Live positions WebSocket API
 
 | Command | Fields | Does |
 |---------|--------|------|
 | `aqara_fp2/subscribe_targets` | `device_id` | Keeps live tracking on while subscribed. Each event is `{"targets": "<base64>"}`, in the format of the `target_tracking` entity (empty when the sensor is offline), or `{"targets": null}` while the entity is enabled: read its state instead |
+| `aqara_fp2/subscribe_radar_text` | `device_id` | Keeps the radar's debug text on while subscribed. Each event is `{"text": "<lines>"}`, usually one radar frame (empty when the sensor is offline), or `{"text": null}` while the **Radar Debug Data** entity is enabled |
 | `aqara_fp2/record_targets` | `device_id`, `record` | Enables (`true`) or disables (`false`) the **Targets** entity. Admin only |
 
 ### Logging positions somewhere else
