@@ -1,9 +1,12 @@
 #pragma once
 
 #include "esphome/components/binary_sensor/binary_sensor.h"
+#include "esphome/components/button/button.h"
 #include "esphome/components/sensor/sensor.h"
 #include "esphome/core/component.h"
+#include "esphome/core/preferences.h"
 #include "lux_led_gate.h"
+#include "position_watch.h"
 #include <cstdint>
 #include <array>
 #include <freertos/FreeRTOS.h>
@@ -100,6 +103,16 @@ class AqaraFP2Accel : public Component {
   void set_accel_x_sensor(sensor::Sensor *sensor) { accel_x_sensor_ = sensor; }
   void set_accel_y_sensor(sensor::Sensor *sensor) { accel_y_sensor_ = sensor; }
   void set_accel_z_sensor(sensor::Sensor *sensor) { accel_z_sensor_ = sensor; }
+
+#ifdef USE_FP2_POSITION_WATCH
+  // Sensor moved (position_watch.h)
+  void set_moved_threshold(float degrees) { moved_threshold_deg_ = degrees; }
+  void set_sensor_moved_sensor(binary_sensor::BinarySensor *sensor) { sensor_moved_sensor_ = sensor; }
+  void set_moved_angle_sensor(sensor::Sensor *sensor) { moved_angle_sensor_ = sensor; }
+  // Makes the present position the reference. Takes about ten seconds; call
+  // it from the main loop.
+  void confirm_position();
+#endif
 
   // Fast sampling for aqara_fp2's debug port (accel channel). Call
   // enable_sample_queue() before setup(); then, from the main loop only,
@@ -245,6 +258,21 @@ class AqaraFP2Accel : public Component {
   int32_t lux_high_max_{0};  // only tested for != 0 by stock
   float calibrate_lux_(float raw_lux) const;
 
+#ifdef USE_FP2_POSITION_WATCH
+  // The task leaves each finished block here (protected by mutex_); the rest
+  // belongs to the main loop.
+  AccelBlock position_block_{};
+  bool position_block_fresh_{false};
+  PositionWatch position_watch_{};
+  ESPPreferenceObject position_pref_;
+  float moved_threshold_deg_{5.0f};
+  binary_sensor::BinarySensor *sensor_moved_sensor_{nullptr};
+  sensor::Sensor *moved_angle_sensor_{nullptr};
+
+  void setup_position_watch_();
+  void loop_position_watch_(uint32_t now);
+#endif
+
   // Factory NVS loading
   void load_factory_calibration_();
 
@@ -254,6 +282,17 @@ class AqaraFP2Accel : public Component {
   // Thread-safe task loop
   void task_loop_();
 };
+
+#ifdef USE_FP2_POSITION_WATCH
+class ConfirmPositionButton : public button::Button {
+ public:
+  void set_parent(AqaraFP2Accel *parent) { parent_ = parent; }
+
+ protected:
+  void press_action() override { parent_->confirm_position(); }
+  AqaraFP2Accel *parent_{nullptr};
+};
+#endif
 
 }  // namespace aqara_fp2_accel
 }  // namespace esphome

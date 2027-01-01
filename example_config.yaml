@@ -92,6 +92,15 @@ aqara_fp2_accel:
     name: "Ambient Light"
   i2c_errors:
     name: "I2C Errors"
+  # Sensor Moved turns on when the sensor no longer hangs as it did when its
+  # map was made. After mounting it, or drawing the map for a new position,
+  # press Confirm Position (docs/configuration.md#sensor-moved).
+  # sensor_moved:
+  #   name: "Sensor Moved"
+  # moved_angle:
+  #   name: "Moved Angle"
+  # confirm_position:
+  #   name: "Confirm Position"
 
 aqara_fp2:
   id: fp2

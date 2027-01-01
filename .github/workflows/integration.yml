@@ -4,9 +4,9 @@ name: Integration
 
 on:
   push:
-    paths: ["custom_components/**", "tests/**", "card.js", "hacs.json", "pyproject.toml", ".github/workflows/**", "scripts/check_release_assets.py"]
+    paths: ["components/**", "custom_components/**", "tests/**", "card.js", "hacs.json", "pyproject.toml", ".github/workflows/**", "scripts/check_release_assets.py"]
   pull_request:
-    paths: ["custom_components/**", "tests/**", "card.js", "hacs.json", "pyproject.toml", ".github/workflows/**", "scripts/check_release_assets.py"]
+    paths: ["components/**", "custom_components/**", "tests/**", "card.js", "hacs.json", "pyproject.toml", ".github/workflows/**", "scripts/check_release_assets.py"]
   workflow_dispatch:
 
 jobs:

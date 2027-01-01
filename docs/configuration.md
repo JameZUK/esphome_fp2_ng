@@ -92,7 +92,8 @@ accelerometer sample period; until the first tilt is known it samples at least
 every 100 ms, because the radar asks for it early), `pause_lux_on_led` (default `true`, pause
 OPT3001 sampling while any onboard LED on GPIO14/26/27 is lit and for 1.8 s
 afterwards), and the `light_sensor`, `i2c_errors`, `vibration_sensor`,
-`tilt_angle_sensor`, `accel_x`, `accel_y` and `accel_z` entities.
+`tilt_angle_sensor`, `accel_x`, `accel_y`, `accel_z`, `sensor_moved`,
+`moved_angle` and `confirm_position` entities.
 
 ## Entities
 
@@ -130,6 +131,9 @@ entities can have any names.
 | `aqara_fp2_accel.vibration_sensor` | binary_sensor (vibration) | da218B | On while the accelerometer sees vibration, published on change. | — |
 | `aqara_fp2_accel.tilt_angle_sensor` | sensor (°) | da218B | Mounting tilt angle (0° vertical, 90° horizontal), published on a change of 1° or more | — |
 | `aqara_fp2_accel.accel_x`, `accel_y`, `accel_z` | sensor (g) | da218B | Factory-calibrated 3-axis acceleration (~1024 LSB/g), published at most once a second or after 150 ms on a change over 0.03 g. Up to about 260,000 recorder rows a day for the three (about 150,000 on the test unit); exclude them from the recorder if you don't need the history. | — |
+| `aqara_fp2_accel.sensor_moved` | binary_sensor (problem, diagnostic) | da218B | On while the sensor no longer hangs as it did when its map was made. See [Sensor moved](#sensor-moved) | — |
+| `aqara_fp2_accel.moved_angle` | sensor (°, diagnostic) | da218B | How far it is turned from its stored position, published on a change of 0.5° or more | — |
+| `aqara_fp2_accel.confirm_position` | button (configuration) | — | Makes the present position the stored one | — |
 | `orientation_sensor` | text_sensor (diagnostic) | accelerometer | `UP`, `SIDE`, `DOWN` and tilted variants, as reported to the radar (0x0143) | Sensor Orientation |
 
 Raw accelerometer samples at 100 Hz are on the [debug port](#debug-port)'s
@@ -141,6 +145,73 @@ Light uses the unit's factory calibration when `fctry` is intact
 window with the OPT3001, `pause_lux_on_led` (on by default) pauses lux
 sampling while GPIO14, GPIO26 or GPIO27 is lit and for 1.8 s afterwards,
 holding the last clean value until a fresh 800 ms conversion finishes.
+
+### Sensor moved
+
+Zones, entrances and masks fit one position of the sensor. After a knock they
+are silently wrong. `sensor_moved` compares the direction of gravity with a
+stored reference and turns on when the sensor hangs differently:
+
+```yaml
+aqara_fp2_accel:
+  sensor_moved:
+    name: "Sensor Moved"
+    threshold: 5°        # default; 3° to 45°
+  moved_angle:
+    name: "Moved Angle"
+  confirm_position:
+    name: "Confirm Position"
+```
+
+- **On** after ten seconds above `threshold`, **off** after ten seconds below
+  0.6 times that (3°). A slammed door, or a knock after which the sensor hangs
+  as before, doesn't count.
+- **The first reference** is taken without asking, after ten minutes without
+  movement. If the sensor lay on a desk that long before you mounted it, press
+  **Confirm Position** once it is in place.
+- **After that, only Confirm Position changes it.** Restarts, power cuts and
+  updates don't. (Erasing ESPHome's saved settings starts over.) Press it when
+  you have drawn the map for a new position; saving a map doesn't do it for
+  you. It averages ten steady seconds. If there are none within a minute, it
+  keeps the old reference and logs a warning. Automations use `button.press`.
+- **Unknown** means that there is no reference yet, or that the accelerometer
+  has given no usable reading for a minute.
+
+**What gravity can't show.** A turn to the left or right about the vertical
+axis and a slide along the wall leave the sensor just as upright. Both spoil
+the map just as much, and Sensor Moved stays off. On a ceiling, that includes
+every turn that rotates the map.
+
+`vibration_sensor` can hint at such a move: it came on and Sensor Moved stayed
+off, so something shook the sensor and it still hangs level. Then check where
+the card shows people. It proves nothing: a slammed door looks the same, a
+slow push leaves no trace, and at ten samples a second it misses most short
+knocks.
+
+**Why 5°.** The accelerometer's zero point drifts by 0.6 mg/K on each axis
+(da218B datasheet, typical). In the worst direction that is 0.05° per kelvin,
+or 2° over 40 K. Noise adds 0.2° in the one-second averages. So a sensor that
+is back in place reads below 3° at any temperature, and 5° leaves room for a
+part that drifts twice as much.
+
+**The other outputs don't replace it.** This is what they say after a turn
+from upright on a wall:
+
+| Turned by | Sensor Orientation | Tilt angle |
+|-----------|--------------------|------------|
+| 5° up or down | `SIDE` | 85–86° |
+| 20° down | `DOWN_TILT` | 70–71° |
+| 20° up | `SIDE`; `UP_TILT` from 21° | 70–71° |
+| 90° down or up | `DOWN` or `UP` | 0–1° |
+| 5° sideways, like a crooked picture | `SIDE` | 90° |
+| 20° or 90° sideways | keeps `SIDE` | 90° |
+| Any angle to the left or right | `SIDE` | 90° |
+
+Vibration comes on when the turn is quick, about a second for 20°, but not
+for 5°. The radar gets the same orientation and tilt angle. It asks for the
+tilt angle only when it starts ([protocol.md](protocol.md#reverse-reads)), so
+it corrects for a new tilt after its next restart. Sensor Moved changes none
+of this: it uses the samples that are read anyway and sends the radar nothing.
 
 ### Occupancy heat map
 
@@ -427,7 +498,8 @@ The offset applies to every 14 × 14 grid. The card draws the sensor and its fie
 view, so check YAML zones there. Zones written for builds before 2026-11-28
 may sit up to two columns off ([changelog.md](changelog.md)). A wall mount
 should read `SIDE` in **Sensor Orientation**; face down (`DOWN`) confuses the
-radar.
+radar. [Sensor Moved](#sensor-moved) tells you when the sensor no longer hangs
+as it did when you drew the map.
 
 ### One source of truth
 

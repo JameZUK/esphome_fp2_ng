@@ -161,6 +161,10 @@ means the radar tracks only one of them
 - **Zones from a config made before 2026-11-28.** Grids were then placed as
   for a right corner on every mount. On `left_corner` and `wall` mounts, check
   your zones on the card and redraw them.
+- **The sensor was knocked.** Add `sensor_moved` to hear of it next time
+  ([configuration.md](configuration.md#sensor-moved)). It can't see a turn to
+  the left or right: if everybody is shifted to one side on the card, check
+  where the sensor points.
 
 ### Map edits from the card disappeared
 Changing a grid (or a zone's sensitivity) in YAML discards the saved copy of
@@ -240,6 +244,20 @@ readings while the LED is on.
 
 ### Lux uses `stock built-in defaults`, or `Calibration X/Y/Z: 0`
 The factory calibration didn't load. See [factory-data.md](factory-data.md).
+
+### Sensor Moved is on, or stays unknown
+- **On:** the sensor is turned from its stored position. **Moved Angle** and
+  the log say how far. Put it back: ten seconds below 3° turn it off. If the
+  new position is the right one, check the zones on the card, then press
+  **Confirm Position**.
+- **On right after mounting:** the reference was taken before, for example on
+  your desk. Press **Confirm Position**.
+- **Unknown:** there is no reference yet (`Reference: none yet` in the config
+  dump). It takes ten minutes without movement; **Confirm Position** needs ten
+  seconds. If it was known before, the log says `No usable accelerometer
+  readings`: check for lost I2C reads (below).
+- **Confirm Position changed nothing:** the sensor was not steady for ten
+  seconds within a minute. The log says so. Press it again.
 
 ### `I2C bus is still busy` in the log
 `i2c.master: I2C bus is still busy but software timeout detected` means one

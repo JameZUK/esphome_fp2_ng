@@ -5,6 +5,7 @@
 #include "aqara_fp2_accel.h"
 #include "esphome/core/log.h"
 #include "esphome/core/hal.h"
+#include "esphome/core/helpers.h"
 #include <cmath>
 #include <algorithm>
 #include <nvs_flash.h>
@@ -433,6 +434,10 @@ void AqaraFP2Accel::setup() {
     return;
   }
 
+#ifdef USE_FP2_POSITION_WATCH
+  setup_position_watch_();
+#endif
+
   if (sample_queue_wanted_) {
     sample_queue_ = xQueueCreate(SAMPLE_QUEUE_LEN, sizeof(AccelSample));
     if (sample_queue_ == nullptr)
@@ -605,7 +610,83 @@ void AqaraFP2Accel::loop() {
       }
     }
   }
+
+#ifdef USE_FP2_POSITION_WATCH
+  loop_position_watch_(now);
+#endif
 }
+
+#ifdef USE_FP2_POSITION_WATCH
+void AqaraFP2Accel::setup_position_watch_() {
+  // Ten reads, each followed by the 5 ms yield and update_interval (task_loop_).
+  position_watch_.setup(moved_threshold_deg_, ACC_SAMPLE_COUNT * (update_interval_ms_ + 5), millis());
+  position_pref_ = global_preferences->make_preference<PositionRecord>(fnv1_hash("fp2_accel_position"));
+  PositionRecord record;
+  if (!position_pref_.load(&record)) {
+    ESP_LOGI(TAG, "No reference position stored; taking one after ten minutes without movement");
+  } else if (!position_watch_.restore(record)) {
+    ESP_LOGW(TAG, "The stored reference position is not valid. Press Confirm Position to store this one");
+  }
+}
+
+void AqaraFP2Accel::confirm_position() {
+  ESP_LOGI(TAG, "Confirm position: averaging the next ten steady seconds");
+  position_watch_.confirm(millis());
+}
+
+void AqaraFP2Accel::loop_position_watch_(uint32_t now) {
+  AccelBlock block;
+  xSemaphoreTake(mutex_, portMAX_DELAY);
+  const bool fresh = position_block_fresh_;
+  if (fresh) {
+    block = position_block_;
+    position_block_fresh_ = false;
+  }
+  xSemaphoreGive(mutex_);
+
+  const uint8_t events = position_watch_.update(fresh ? &block : nullptr, now);
+
+  if (events & PositionWatch::RECORD_CHANGED) {
+    position_pref_.save(&position_watch_.record());
+    // A reference is written at once. The moved flag can wait for ESPHome's
+    // next write: after a power cut the watch finds out again.
+    if (events & PositionWatch::REFERENCE_TAKEN)
+      global_preferences->sync();
+  }
+
+  if (events & PositionWatch::CONFIRM_EXPIRED)
+    ESP_LOGW(TAG, "Confirm position: the sensor was not steady for ten seconds; %s",
+             position_watch_.has_reference() ? "keeping the old reference" : "no reference taken");
+  if (events & PositionWatch::READINGS_LOST)
+    ESP_LOGW(TAG, "No usable accelerometer readings for a minute; can't tell whether the sensor was moved");
+
+  const bool known = position_watch_.known();
+  if (events & PositionWatch::REFERENCE_TAKEN) {
+    ESP_LOGI(TAG, "Stored this position as the reference");
+  } else if ((events & PositionWatch::STATE_CHANGED) && known) {
+    if (position_watch_.moved()) {
+      ESP_LOGW(TAG, "The sensor was turned by %.1f degrees since its position was stored, so its map no longer "
+               "fits. Put it back, or press Confirm Position if it is right", position_watch_.angle_deg());
+    } else {
+      ESP_LOGI(TAG, "The sensor is in its stored position (%.1f degrees off)", position_watch_.angle_deg());
+    }
+  }
+
+  if (sensor_moved_sensor_ != nullptr && (events & PositionWatch::STATE_CHANGED)) {
+    if (known)
+      sensor_moved_sensor_->publish_state(position_watch_.moved());
+    else
+      sensor_moved_sensor_->invalidate_state();
+  }
+
+  // The angle on a change of half a degree or more, and with every state
+  if (moved_angle_sensor_ != nullptr) {
+    const float angle = known ? position_watch_.angle_deg() : NAN;
+    if ((events & PositionWatch::STATE_CHANGED) || std::abs(angle - moved_angle_sensor_->get_raw_state()) >= 0.5f)
+      moved_angle_sensor_->publish_state(angle);
+  }
+}
+#endif  // USE_FP2_POSITION_WATCH
 
 void AqaraFP2Accel::accel_task_(void *param) {
   AqaraFP2Accel *accel = static_cast<AqaraFP2Accel *>(param);
@@ -763,6 +844,16 @@ void AqaraFP2Accel::dump_config() {
       snprintf(regs[i], sizeof(regs[i]), "%02X", (unsigned) (accel_cfg_regs_[i] & 0xFF));
   }
   ESP_LOGCONFIG(TAG, "  da218B registers: 0x0F=%s 0x10=%s 0x11=%s", regs[0], regs[1], regs[2]);
+#ifdef USE_FP2_POSITION_WATCH
+  ESP_LOGCONFIG(TAG, "  Sensor Moved: above %.1f degrees, back below %.1f", position_watch_.threshold_deg(),
+                position_watch_.back_deg());
+  if (position_watch_.has_reference()) {
+    const GravityVector &ref = position_watch_.record().reference;
+    ESP_LOGCONFIG(TAG, "    Reference: x=%.0f y=%.0f z=%.0f (raw)", ref.x, ref.y, ref.z);
+  } else {
+    ESP_LOGCONFIG(TAG, "    Reference: none yet");
+  }
+#endif
   if (sample_queue_ != nullptr)
     ESP_LOGCONFIG(TAG, "  Fast sampling: %u Hz while a debug-port client takes the accel channel",
                   (unsigned) FAST_SAMPLE_RATE_HZ);
@@ -1172,6 +1263,17 @@ void AqaraFP2Accel::process_accel_sample_(int16_t rx, int16_t ry, int16_t rz) {
       (int32_t)(accel_corr_z_ + acc_z_avg_),
       energy_sum
     );
+
+#ifdef USE_FP2_POSITION_WATCH
+    // From the samples again: the averages above are whole counts, and
+    // energy_sum contains the factory correction.
+    const AccelBlock block =
+        summarise_block(read_acc_x_buf_.data(), read_acc_y_buf_.data(), read_acc_z_buf_.data(), ACC_SAMPLE_COUNT);
+    xSemaphoreTake(mutex_, portMAX_DELAY);
+    position_block_ = block;
+    position_block_fresh_ = true;
+    xSemaphoreGive(mutex_);
+#endif
 
     //ESP_LOGI(TAG, "got samples %d %d %d",
     //    (int32_t)(accel_corr_x_ + acc_x_avg_),
