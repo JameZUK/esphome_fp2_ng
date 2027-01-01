@@ -364,12 +364,12 @@ the chip on your board and the USB port you plug into:
 - **Not sure which chip?** It is printed on the module, and `esptool`
   prints it (`Chip is …`) when `fp2-migrate flash-bridge` connects.
 - **Flash and memory:** 2 MB of flash or more. No PSRAM needed.
-- **What has been tested:** an ESP32-C3 on its own USB port, end to end. A
-  classic ESP32 over a CP2102 has passed `doctor` and pairing, and run the
-  backup canary. The bootstrap didn't install through one with 2.7.0 and
-  earlier ([issue #77](https://github.com/JameZUK/esphome_fp2_ng/issues/77));
-  that is fixed, but not tried on a real FP2 yet. The S2, S3 and C6 images build in CI but haven't done a
-  migration yet; please report how it goes.
+- **What has been tested:** whole migrations through an ESP32-C3 on its own
+  USB port, and through a classic ESP32 (ESP32-WROOM-32). The classic one
+  needs fp2-migrate 2.7.1 or newer
+  ([issue #77](https://github.com/JameZUK/esphome_fp2_ng/issues/77)). The S2,
+  S3 and C6 images build in CI but haven't done a migration yet; please
+  report how it goes.
 - **Speed:** the 16 MB backup takes about a minute over the C3's USB port
   (0.30 to 0.36 MB/s). A `uart0` image runs at 460800 baud by default
   (`--esp32-baud`).
@@ -738,8 +738,9 @@ The stock firmware, read in Ghidra (stock app 1.3.3; 1.3.6 the same):
   anyway, to a size that reaches 100. The updater's behaviour is from its
   code, the same in stock 1.3.2, 1.3.3 and 1.3.6, and matches our runs: 42 to
   48 s from the push to the reboot for the bootstrap, 16 to 18 s for the
-  larger canary, whose size reaches 100. Padding is tested against a
-  simulation of the updater, not yet on an FP2.
+  larger canary, whose size reaches 100. With padding (2.7.1), users have
+  migrated eleven FP2s, one of them through a classic ESP32, where the ten
+  downloads used to take too long.
 - **Stock bootloader** (ESP-IDF 4.4.6, no secure boot, no rollback): boots
   ESP-IDF 5.5 apps, Wi-Fi included (CONFIRMED in QEMU and on a unit).
 
@@ -800,7 +801,7 @@ The payloads (`tools/fp2-migrate/payloads`):
 | Adoption in the ESPHome Device Builder | CONFIRMED by a user (issue #63), 2026-12-18: on the same LAN the Device Builder (Home Assistant add-on, ESPHome 2026.12.1) discovered the unit over mDNS, adopted it and installed the full firmware from `examples/fp2-migrated.yaml@v2.5.7` wirelessly. Not discovered on our own runs, where the units were on another VLAN; the hand-written config ([After the migration](#after-the-migration), step 2) CONFIRMED there, and Home Assistant's ESPHome integration then took the API key from the Device Builder |
 | Another machine and stock version | CONFIRMED by a user (issue #63), 2026-12-18: Arch Linux, Python 3.14, one Intel adapter (iwlwifi) running the hotspot, NetworkManager with dnsmasq and systemd-resolved; stock app 1.3.6, radar build 100; `fp2-migrate` 2.5.7. Backup and bootstrap went through once the hotspot address resolved locally; the two runs before stalled on the DNS lookup fixed in v2.6.0 |
 | `--aqara-login`: Aqara's key from the app your account is offered, instead of the CDN copy | CONFIRMED with a real Aqara account (EU), 2026-11-30, `fp2-migrate key`: the login, the account's FP2 list, the download of the app offered to one of them, and the key search, in about 1 s. The offered file was app 1.3.6, the same file as the CDN copy. It finds nothing when all your FP2s are on the latest app. The first try stopped after the key was found, on a cache left owned by root by an earlier run under sudo; fixed in the next release |
-| `--esp32-port`: USB ESP32 radio bridge (macOS, Windows, rootless Linux) | CONFIRMED on three units (ESP32-C3 USB-Serial-JTAG bridge, macOS host, 2026-12-19): `doctor`, full 16 MB flash backup verified by SHA-256 (46–57 s at ~0.30–0.36 MB/s), bootstrap install, and captive-portal Wi-Fi setup (~3 min 16 s end-to-end). Classic ESP32 CP2102 UART0 verified for `doctor` and pairing/canary. The bootstrap failed over a classic ESP32 on Windows with 2.7.0 (issue #77, 2026-12-29); the fix is simulated only, so OPEN on hardware. Other ESP32 chips (S2, S3, C6) are OPEN (covered by host C ASan/UBSan and Python `fake_bridge.py` simulated 16 MB end-to-end tests) |
+| `--esp32-port`: USB ESP32 radio bridge (macOS, Windows, rootless Linux) | CONFIRMED on three units (ESP32-C3 USB-Serial-JTAG bridge, macOS host, 2026-12-19): `doctor`, full 16 MB flash backup verified by SHA-256 (46–57 s at ~0.30–0.36 MB/s), bootstrap install, and captive-portal Wi-Fi setup (~3 min 16 s end-to-end). Classic ESP32 CP2102 UART0 verified for `doctor` and pairing/canary. The bootstrap failed over a classic ESP32 on Windows with 2.7.0 (issue #77, 2026-12-29). Fixed in 2.7.1 and CONFIRMED by users since: a whole migration through a classic ESP32-WROOM-32 (issue #81), and ten FP2s through an ESP32-C3 (PR #94). Other ESP32 chips (S2, S3, C6) are OPEN (covered by host C ASan/UBSan and Python `fake_bridge.py` simulated 16 MB end-to-end tests) |
 | ufw, other distributions, other adapters | ufw: the tool opened its ports on a user's run (issue #63), but that run stopped on the DNS stall, so a migration through ufw is OPEN. The rest OPEN |
 
 Unit tests cover the image checks and patching, the key search, the protocol,

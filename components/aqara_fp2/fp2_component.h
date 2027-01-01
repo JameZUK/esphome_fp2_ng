@@ -1284,7 +1284,7 @@ protected:
   uint32_t last_radar_frame_millis_{0};
   uint8_t watchdog_resets_{0};             // consecutive resets without hearing back
   void check_radar_watchdog_();
-  PresenceWhenLost presence_when_lost_{PresenceWhenLost::KEEP};
+  PresenceWhenLost presence_when_lost_{PresenceWhenLost::UNKNOWN};
   bool presence_unknown_{false};           // until the radar answers again
   void publish_lost_();                    // radar_state Lost, and presence_when_lost
   void publish_nobody_(bool unknown);      // nobody is there, or nobody knows

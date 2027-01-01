@@ -3559,6 +3559,7 @@ void FP2Component::json_get_map_data(JsonObject root) {
     zone_obj["id"] = zone->id;
     zone_obj["label"] = zone->label;
     zone_obj["yaml_label"] = zone->yaml_label;
+    if (zone->slot == 0 && zone->yaml_id != nullptr) zone_obj["yaml_id"] = zone->yaml_id;  // for the card's YAML export
     zone_obj["label_overridden"] = zone->label_overridden;
     zone_obj["color"] = zone->color;
     zone_obj["sensitivity"] = zone->sensitivity;
@@ -3582,9 +3583,15 @@ void FP2Component::json_get_map_data(JsonObject root) {
   // ESPHome (2026.3 and later) cuts a JSON action response at 5120 bytes,
   // and Home Assistant then fails on the cut-off JSON ("Invalid JSON
   // response"), so the card gets no map at all. The 80-character *_full
-  // grids repeat the 56-character ones the card reads, with the far rows
-  // added. Leave them out when the map would not fit, so the response stays
-  // valid JSON. The budget leaves room for set_map_config's wrapper.
+  // grids repeat the 56-character ones, with the far rows added, which the card
+  // needs for the full 20 x 16 grid of a wall mount. When the map would not fit,
+  // leave out what only old cards read first, then those grids, so the response
+  // stays valid JSON. The budget leaves room for set_map_config's wrapper.
+  if (measureJson(root) > MAP_JSON_BUDGET) {
+    for (JsonObject zone_obj : zones_array) {
+      if (!zone_obj["entities"]["presence"].isNull()) zone_obj.remove("name");  // the same text
+    }
+  }
   if (measureJson(root) > MAP_JSON_BUDGET) {
     for (const char *key : FULL_KEYS) root.remove(key);
     root.remove("learned_exit_grid_full");
@@ -3791,8 +3798,14 @@ void FP2Component::load_map_overrides_() {
     MapZoneInfoPref info{};
     if (!z->info_pref.load(&info)) continue;
     z->color = info.color;
+    info.label[ZONE_LABEL_MAX] = '\0';
+    // The YAML has caught up with what was saved: from here it decides.
+    const bool same_label = info.label[0] != '\0' && z->yaml_label == info.label;
+    const bool same_type = info.type == z->yaml_type + 1;
+    if (same_label) info.label[0] = '\0';
+    if (same_type) info.type = 0;
+    if (same_label || same_type) z->info_pref.save(&info);
     if (info.label[0] != '\0') {
-      info.label[ZONE_LABEL_MAX] = '\0';
       z->label = info.label;
       z->label_overridden = true;
       ESP_LOGI(TAG, "Zone %u is named '%s' (saved from the card)", z->id, z->label.c_str());

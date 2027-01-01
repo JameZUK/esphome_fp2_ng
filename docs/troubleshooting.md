@@ -33,10 +33,11 @@ then overruns, sets the whole grid and overwrites part of its own memory
   was excluded: press **Clear Room Boundaries**.
 - **Where to walk:** that half is the 8 leftmost columns of the card's map
   with `left_corner`, 7 with `wall` and 6 with `right_corner`. Walk into them
-  as well, along the far side wall and into its corner.
-- **A corner mount in a narrow room** may leave almost none of those columns
-  inside the room. Draw the room in the map editor instead (Excluded tab,
-  Room tool).
+  as well. In a left corner mount they are the 4 m next to the sensor's side
+  wall.
+- **A right corner mount in a room under 4 m wide** has none of those columns
+  inside the room (read in the radar's code, not tried). Draw the room in the
+  map editor instead (Excluded tab, Room tool).
 
 ### A zone stays occupied after everyone left
 Before v2.1.1 the component read the radar's zone codes wrongly: the "zone
@@ -83,8 +84,9 @@ own `reboot_timeout` still restarts a device that has lost the network.
 - **A ghost target.** Press **Delete False Targets**, or **Reset Absence** to
   force the radar's presence state to empty.
 - **Sensitivity too high.** Lower `presence_sensitivity` for the room or zone.
-- **The radar is gone.** Radar State says `Lost`, and presence keeps its last
-  state ([below](#radar-state-shows-no-response-or-lost)).
+- **The radar is gone.** Radar State says `Lost`. Presence then reads unknown,
+  unless you set `presence_when_lost: keep`
+  ([below](#radar-state-shows-no-response-or-lost)).
 
 ### People are missing from the card's map
 - **Report Targets is off.** Tap the card's live tracking button (crosshair), or set
@@ -195,8 +197,9 @@ retries every 10 minutes.
 - Without `radar_reset_pin: GPIO13` it can't reset the radar and only reports
   `Lost`. Add the pin.
 - The watchdog pauses while a debug-port client has raw mode on.
-- While it is `Lost`, presence keeps its last state, unless you set
-  [`presence_when_lost`](configuration.md#when-the-radar-is-lost).
+- While it is `Lost`, presence, motion and the people counts read *unknown*.
+  [`presence_when_lost`](configuration.md#when-the-radar-is-lost) can make that
+  `off`, or keep the last state.
 - If it stays `Lost`, power-cycle the sensor. Only if that fails, see
   [radar-ota.md](radar-ota.md).
 

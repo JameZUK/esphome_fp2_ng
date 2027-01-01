@@ -334,7 +334,8 @@ most 30 zones.
 
 - **Clear** empties the current zone or layer in the editor.
 - **YAML** shows the grid as YAML for your config, and copies it when Home
-  Assistant is served over HTTPS.
+  Assistant is served over HTTPS. For everything at once, use **Whole map as
+  YAML** on the **Sensor** tab ([below](#export-and-import)).
 - **Auto-detect** (Excluded and Interference tabs) presses **Calibrate Room
   Boundaries** or **Calibrate Interference**. A panel above the map says what
   to do and shows the progress and the time left.
@@ -451,6 +452,14 @@ On the **Sensor** tab, under **Copy the map**:
     room for are skipped, and the message says how many.
   - The mount and settings are applied only if the sensor's firmware takes
     them from Home Assistant.
+- **Whole map as YAML** shows the map saved on the sensor as YAML for your
+  device config, and copies it when Home Assistant is served over HTTPS: the
+  mount, the areas, the settings you changed, and every zone with its entities.
+  Unsaved edits aren't in it.
+  - Put it under `aqara_fp2:` in place of your own lines and install
+    ([One source of truth](configuration.md#one-source-of-truth)).
+  - Zones added in the card are commented out: they stay on the sensor.
+  - Colours and objects have no YAML version.
 
 ### Guided setup
 
@@ -575,7 +584,7 @@ sends full grids when it shows the whole field (a wall mount).
 | `edge_grid`, `exit_grid`, `interference_grid` | The live grids (all zeros if unset) |
 | `learned_exit_grid` | Entrances the radar learned itself, once it has sent them |
 | `overrides` | `{edge, exit, interference}`: `true` where a saved edit replaces the YAML grid |
-| `zones[]` | `index` (YAML position, from 0), `id` (radar zone ID), `label` (the name shown), `yaml_label`, `label_overridden` (a name saved from the card), `color` (0 automatic, 1–10 the card's palette), `sensitivity` (1–3), `type` and `yaml_type` (zone type keys, `""` for none; firmware with zone types only), `grid`, `overridden`, `name` (presence entity name, for older cards), `entities` (`presence`, `motion`, `people`, `posture` friendly names) |
+| `zones[]` | `index` (YAML position, from 0), `id` (radar zone ID), `label` (the name shown), `yaml_label`, `yaml_id` (the zone's `id:`, if it has one), `label_overridden` (a name saved from the card), `color` (0 automatic, 1–10 the card's palette), `sensitivity` (1–3), `type` and `yaml_type` (zone type keys, `""` for none; firmware with zone types only), `grid`, `overridden`, `name` (presence entity name, for older cards), `entities` (`presence`, `motion`, `people`, `posture` friendly names) |
 
 ### `set_map_config` request
 

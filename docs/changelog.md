@@ -30,6 +30,35 @@ Compared with upstream it:
 
 ## Unreleased
 
+**Added**
+
+- **Whole map as YAML** on the map editor's **Sensor** tab: every zone and
+  area, the mount and the changed settings, ready for your device config
+  ([One source of truth](configuration.md#one-source-of-truth)).
+- `presence_when_lost`: what presence says while the radar is `Lost`:
+  `unknown` (the new default), `off`, or its last state (`keep`, as before)
+  ([configuration.md](configuration.md#when-the-radar-is-lost)).
+
+**Changed**
+
+- ⚠ When the radar is gone for good (`radar_state` reads `Lost`), presence,
+  motion and the people counts read *unknown*, for the room and for every zone,
+  until it is back. They used to keep their last state, so a room could stay
+  occupied for ever. An automation that waits for `off` doesn't run on
+  *unknown*: trigger on Radar State changing to `Lost` for that, or set
+  `presence_when_lost`
+  ([#111](https://github.com/JameZUK/esphome_fp2_ng/issues/111)).
+- The card says **Unknown**, not **Clear**, for a room or a zone whose
+  presence is unknown or unavailable.
+
+**Removed**
+
+- ⚠ **Radar OTA Probe** (`radar_ota_probe`). The radar erases its firmware before
+  it answers the update handshake, so a successful probe left it on its factory
+  backup until a full update. Delete the option from your YAML.
+  **Trigger Radar OTA** starts with the same handshake
+  ([#107](https://github.com/JameZUK/esphome_fp2_ng/issues/107)).
+
 **Fixed**
 
 - Presence no longer stays off when someone is moving while the sensor
@@ -83,30 +112,18 @@ Compared with upstream it:
 - `fp2-migrate` tries up to five times to join the FP2's hotspots. One failed
   try stopped the run, although ESPHome was already on the FP2 and only its
   Wi-Fi was missing.
-
-**Docs**
-
-- The example configs send states at once (`batch_delay: 0ms`), keep the Wi-Fi
-  radio awake (`power_save_mode: none`), and don't restart while Home Assistant
-  is away (`reboot_timeout: 0s`). Add the lines to your own config: a light
-  comes on about 0.1 s sooner
-  ([troubleshooting.md](troubleshooting.md#the-light-comes-on-late)).
-**Removed**
-
-- **Radar OTA Probe** (`radar_ota_probe`). The radar erases its firmware before
-  it answers the update handshake, so a successful probe left it on its factory
-  backup until a full update. Delete the option from your YAML.
-  **Trigger Radar OTA** starts with the same handshake (issue #107).
-**Added**
-
-- `presence_when_lost`: what presence says while the radar is `Lost`: its last
-  state as before (`keep`), `unknown` or `off`
-  ([configuration.md](configuration.md#when-the-radar-is-lost), issue #111).
-  The card says Unknown when presence is unknown or unavailable; it said Clear.
+- The name, type and color that the card saves for a zone went by the zone's
+  number, so adding or removing a YAML zone gave them to another one. They now
+  go by the zone's `id`, or by the slot number, and so do its area and
+  sensitivity. Flash this version before you change the zones: its first start
+  takes over what is saved, by the numbers the zones have then
+  ([#108](https://github.com/JameZUK/esphome_fp2_ng/issues/108)).
+- Once the YAML has the same zone name or type as the one saved from the card,
+  the YAML decides again. Until now the saved one won for good.
 - A debug client that vanished in raw mode without closing its connection, such
   as a laptop that goes to sleep, left the sensor without presence. The sensor
   now drops a client after about a minute without an answer, and raw mode ends
-  with the last client (issue #109).
+  with the last client ([#109](https://github.com/JameZUK/esphome_fp2_ng/issues/109)).
 - Card: a corner mount is drawn in the corner. The sensor was at the top edge,
   looking straight down the map; it is now in the upper left or right corner,
   facing into the room, with the distance rings around it. A person's distance
@@ -124,12 +141,24 @@ Compared with upstream it:
 - **Mark it as an entrance** made an entrance that is too small for the radar:
   people who came in appeared up to 2 s late. It now marks at least 4 cells
   along the wall and 2 across it, one row on each side. For entrances made
-  earlier, press the button on the door again (issue #110).
-- The name, type and color that the card saves for a zone went by the zone's
-  number, so adding or removing a YAML zone gave them to another one. They now
-  go by the zone's `id`, or by the slot number, and so do its area and
-  sensitivity. Flash this version before you change the zones: its first start
-  takes over what is saved, by the numbers the zones have then (issue #108).
+  earlier, press the button on the door again
+  ([#110](https://github.com/JameZUK/esphome_fp2_ng/issues/110)).
+- Card: the map editor's toolbar goes away after **Cancel** and **Save**. Its
+  buttons stayed on screen and did nothing.
+
+**Docs**
+
+- The example configs send states at once (`batch_delay: 0ms`), keep the Wi-Fi
+  radio awake (`power_save_mode: none`), and don't restart while Home Assistant
+  is away (`reboot_timeout: 0s`). Add the lines to your own config: a light
+  comes on about 0.1 s sooner
+  ([troubleshooting.md](troubleshooting.md#the-light-comes-on-late)).
+- Why Calibrate Room Boundaries can't work with a right corner mount in a room
+  under 4 m wide
+  ([troubleshooting.md](troubleshooting.md#room-boundaries-no-usable-result)).
+- v2.7.1's download fix for fp2-migrate now has real migrations behind it:
+  eleven FP2s, one of them through a classic ESP32 board
+  ([ota-migration.md](ota-migration.md#which-bridge-image)).
 
 ## 2026-12-29: v2.7.1
 

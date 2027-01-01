@@ -398,6 +398,76 @@ function zoneYaml(label, cells, sensitivity, type) {
   ].join("\n").replace(/^/gm, "    ");
 }
 
+// A grid from the sensor as YAML rows, with nothing lost: 14x14 if every cell
+// is in the mount's 14 columns and the first 7 m, else the radar's own 20x16.
+function hexToYaml(hex, off) {
+  const all = hexToCells(hex, 0, 16, 20);
+  const fits = all.every((r, y) => r.every((v, x) => !v || (y < GRID && x >= off && x < off + GRID)));
+  return cellsToYaml(fits ? hexToCells(hex, off) : all);
+}
+
+// The map saved on the sensor as YAML for the device config: what the card
+// can change, and the zones with their entities. Zones added in the card stay
+// in their spare slots, so they are commented out: as YAML zones too, they
+// would be there twice.
+function mapYaml(m) {
+  const q = (v) => JSON.stringify(v);
+  const off = typeof m.grid_col_offset === "number" ? m.grid_col_offset : 1;
+  const grid = (key, hex) => [`${key}: |-`, ...hexToYaml(hex, off).split("\n").map((r) => `  ${r}`)];
+  const sens = (v) => ["low", "medium", "high"][v - 1] || "medium";
+  const out = [
+    "# The map saved on the sensor. Under aqara_fp2:, put these in place of",
+    "# your own lines. Options that aren't here (filters, zone_approach,",
+    "# zone_map_sensor, ...) are unknown to the card: keep yours.",
+    `mounting_position: ${mountName(m.mounting_position)}`,
+    `left_right_reverse: ${!!m.left_right_reverse}`,
+  ];
+  const st = m.settings || {}, ys = m.yaml_settings || {};
+  const changed = (k) => st[k] != null && !sameSetting(st[k], ys[k]);
+  for (const k of ["fall_detection_sensitivity", "sleep_mount_position", "sleep_bed_height", "overhead_height"]) if (changed(k)) out.push(`${k}: ${st[k]}`);
+  if (changed("sleep_zone_size"))
+    out.push(`sleep_zone_size: ${st.sleep_zone_size.width * 65536 + st.sleep_zone_size.length}  # ${st.sleep_zone_size.width} x ${st.sleep_zone_size.length} cm`);
+  if (changed("presence_sensitivity")) out.push("", "# Changed in the card. Set it in your global_zone:", `#   presence_sensitivity: ${sens(st.presence_sensitivity)}`);
+  let cut = false; // more zones than fit: the sensor leaves out the rows beyond 7 m
+  const full = (o, key) => {
+    const hex = o[`${key}_full`] ?? o[key] ?? "";
+    if (m.full_rows > GRID && hex.length < 80) cut = true;
+    return hex;
+  };
+  for (const [k, l] of Object.entries(LAYERS)) {
+    if (!l.yaml) continue;
+    const hex = full(m, l.key);
+    // An empty one only if it was emptied in the card.
+    if (/[1-9a-f]/i.test(hex) || m.overrides?.[k]) out.push("", ...grid(l.yaml, hex));
+  }
+  const zone = (z) => {
+    const ent = z.entities || {};
+    const lines = [`name: ${q(z.label || z.yaml_label || "Zone")}`];
+    if (z.yaml_id) lines.unshift(`id: ${z.yaml_id}`);
+    if (z.type) lines.push(`type: ${z.type}`);
+    lines.push(`presence_sensitivity: ${sens(z.sensitivity)}`, ...grid("grid", full(z, "grid")));
+    for (const [k, key] of [["presence", "presence"], ["motion", "motion"], ["people", "zone_people_count"], ["posture", "posture"]])
+      if (ent[k]) lines.push(`${key}:`, `  name: ${q(ent[k])}`);
+    return lines.map((l, i) => `${i ? "  " : "- "}${l}`);
+  };
+  const zones = m.zones || [];
+  const yours = zones.filter((z) => !z.slot), added = zones.filter((z) => z.slot && (/[1-9a-f]/i.test(z.grid_full ?? z.grid ?? "") || z.label_overridden));
+  if (yours.length) out.push("", "zones:", ...yours.flatMap((z, i) => [...(i ? [""] : []), ...zone(z).map((l) => `  ${l}`)]));
+  if (added.length) {
+    out.push("", "# Added in the card, and kept on the sensor without YAML. To move one here,",
+      "# remove its # marks and delete it in the card once this is installed. Its",
+      "# entities are new ones in Home Assistant.");
+    for (const z of added) {
+      const name = z.label || "Zone", slug = slugify(name) || "new";
+      const lines = zone({ ...z, yaml_id: /^[a-z_]/.test(slug) ? `${slug}_zone` : `zone_${slug}`,
+        entities: Object.fromEntries([["presence", "Presence"], ["motion", "Motion"], ["people", "People Count"], ["posture", "Posture"]].filter(([k]) => z.entities?.[k]).map(([k, s]) => [k, `${name} ${s}`])) });
+      out.push("#", ...lines.map((l) => `#   ${l}`));
+    }
+  }
+  if (cut) out.splice(3, 0, "# The sensor has too many zones to report the rows beyond 7 m: they are", "# missing here. Check those of your own grids.");
+  return out.map((l) => (l ? `  ${l}` : l)).join("\n");
+}
+
 // Path of unit squares for every set cell, the outline between set and unset
 // cells, and an X in every set cell.
 function cellsPath(cells) {
@@ -2589,7 +2659,7 @@ class AqaraFP2Card extends HTMLElement {
     this._edit = null;
     this._clearStash();
     this._watchWindow(false);
-    this._els.editor.hidden = true;
+    this._renderEditor();
     this._panelSig = null;
     this._renderStatic(true);
     this._renderPanels();
@@ -3204,8 +3274,9 @@ class AqaraFP2Card extends HTMLElement {
       children.push(h("div", { class: "subhead", text: "Copy the map" }),
         h("div", { class: "row" },
           btn({ dataset: { act: "export" }, title: "Download the map saved on the sensor as a file" }, icon("mdi:download"), "Export"),
-          btn({ dataset: { act: "import" }, title: "Load a map file into the editor; Save stores it on this sensor" }, icon("mdi:upload"), "Import")),
-        h("div", { class: "hint small", text: "Export saves the sensor's map (zones, areas, objects, mount and settings) as a file, for a backup or another sensor. Import loads one into the editor; nothing changes on the sensor until you Save." }));
+          btn({ dataset: { act: "import" }, title: "Load a map file into the editor; Save stores it on this sensor" }, icon("mdi:upload"), "Import"),
+          btn({ dataset: { act: "map-yaml" }, title: "Show the map saved on the sensor as YAML for its config" }, icon("mdi:code-braces"), "Whole map as YAML")),
+        h("div", { class: "hint small", text: "Export saves the sensor's map (zones, areas, objects, mount and settings) as a file, for a backup or another sensor. Import loads one into the editor; nothing changes on the sensor until you Save. Whole map as YAML is for your device config, so that it holds what you drew here; colours and objects have no YAML." }));
     if (e.layer === "objects") children.push(...this._objectRows(e, btn));
 
     // Drawing tools, for every tab but Sensor. Shift while drawing does the opposite.
@@ -3471,6 +3542,14 @@ class AqaraFP2Card extends HTMLElement {
         case "export":
           this._exportMap();
           return;
+        case "map-yaml": {
+          e.yaml = mapYaml(this._mapConfig);
+          const unsaved = this._changes().count ? " Unsaved changes aren't in it." : "";
+          if (navigator.clipboard && window.isSecureContext)
+            navigator.clipboard.writeText(e.yaml).then(() => this._toast(`Copied the whole map's YAML.${unsaved}`), () => {});
+          else if (unsaved) this._toast(unsaved.trim());
+          break;
+        }
         case "import":
           this._els.importFile.click();
           return;
@@ -4081,7 +4160,7 @@ class AqaraFP2Card extends HTMLElement {
       this._edit = null;
       this._clearStash();
       this._watchWindow(false);
-      this._els.editor.hidden = true;
+      this._renderEditor();
       this._panelSig = null;
       this._toast(reset ? "Map reset to the YAML grids" : "Map saved to the sensor");
       if (naming.length) this._nameZones(r.deviceId, naming);

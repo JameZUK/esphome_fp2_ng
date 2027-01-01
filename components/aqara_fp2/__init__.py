@@ -502,7 +502,7 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_FALL_DETECTION_SENSITIVITY): cv.int_range(min=0, max=3),
             cv.Optional(CONF_RADAR_RESET_PIN): pins.gpio_output_pin_schema,
             # What presence, motion and the counts say while radar_state is Lost.
-            cv.Optional(CONF_PRESENCE_WHEN_LOST, default="keep"): _presence_when_lost,
+            cv.Optional(CONF_PRESENCE_WHEN_LOST, default="unknown"): _presence_when_lost,
             cv.Optional(CONF_RADAR_FIRMWARE_URL): cv.url,
             cv.Optional(CONF_RADAR_FIRMWARE_UPDATE): update.update_schema(
                 FP2RadarUpdate,
