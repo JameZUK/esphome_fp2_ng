@@ -57,7 +57,6 @@ FP2ClearInterferenceButton = aqara_fp2_ns.class_("FP2ClearInterferenceButton", b
 FP2DeleteFalseTargetsButton = aqara_fp2_ns.class_("FP2DeleteFalseTargetsButton", button.Button)
 FP2RadarOtaButton = aqara_fp2_ns.class_("FP2RadarOtaButton", button.Button)
 FP2RadarFwStageButton = aqara_fp2_ns.class_("FP2RadarFwStageButton", button.Button)
-FP2RadarOtaProbeButton = aqara_fp2_ns.class_("FP2RadarOtaProbeButton", button.Button)
 FP2ResetRadarButton = aqara_fp2_ns.class_("FP2ResetRadarButton", button.Button)
 FP2ResetAbsenceButton = aqara_fp2_ns.class_("FP2ResetAbsenceButton", button.Button)
 FP2RebootSensorButton = aqara_fp2_ns.class_("FP2RebootSensorButton", button.Button)
@@ -589,10 +588,10 @@ CONFIG_SCHEMA = cv.All(
                 icon="mdi:download",
                 entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
             ),
-            cv.Optional(CONF_RADAR_OTA_PROBE): button.button_schema(
-                FP2RadarOtaProbeButton,
-                icon="mdi:radar",
-                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            cv.Optional(CONF_RADAR_OTA_PROBE): cv.invalid(
+                "radar_ota_probe was removed: the radar erases its firmware before it answers the "
+                "handshake, so the test left it on its factory backup. Delete the option. radar_ota "
+                "does the same handshake and then sends the image. See docs/radar-ota.md#configuration"
             ),
             cv.Optional(CONF_RESET_RADAR): button.button_schema(
                 FP2ResetRadarButton,
@@ -776,7 +775,6 @@ SENSOR_MAP = {
     CONF_FALL_OVERTIME: (binary_sensor.new_binary_sensor, "set_fall_overtime_sensor"),
     CONF_RADAR_OTA: (button.new_button, "set_radar_ota_button"),
     CONF_RADAR_FW_STAGE: (button.new_button, "set_radar_fw_stage_button"),
-    CONF_RADAR_OTA_PROBE: (button.new_button, "set_radar_ota_probe_button"),
     CONF_RESET_RADAR: (button.new_button, "set_reset_radar_button"),
     CONF_RESET_ABSENCE: (button.new_button, "set_reset_absence_button"),
     CONF_REBOOT_SENSOR: (button.new_button, "set_reboot_sensor_button"),

@@ -214,7 +214,7 @@ The full guide is in
 | [docs/naming.md](docs/naming.md) | Naming a unit, connecting Home Assistant by name rather than IP, renaming a unit in use |
 | [docs/factory-data.md](docs/factory-data.md) | The `fctry` partition: check it and restore it from your backup |
 | [docs/home-assistant.md](docs/home-assistant.md) | The Aqara FP2 integration: install, heat-map history, live positions, Aqara account |
-| [docs/radar-ota.md](docs/radar-ota.md) | Radar firmware updates: the update entity, staging, probe, OTA and its risks |
+| [docs/radar-ota.md](docs/radar-ota.md) | Radar firmware updates: the update entity, staging, OTA and its risks |
 | [docs/radar-firmware-versions.md](docs/radar-firmware-versions.md) | Aqara versions, radar builds and their release notes |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Symptom, cause and fix; known limitations and open issues |
 | [docs/hardware.md](docs/hardware.md) | ESP32, radar, accelerometer, light sensor, GPIO map |

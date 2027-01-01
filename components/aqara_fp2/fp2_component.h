@@ -460,15 +460,6 @@ protected:
   FP2Component *parent_{nullptr};
 };
 
-class FP2RadarOtaProbeButton : public button::Button {
-public:
-  void set_parent(FP2Component *parent) { parent_ = parent; }
-
-protected:
-  void press_action() override;
-  FP2Component *parent_{nullptr};
-};
-
 #ifdef USE_FP2_RADAR_UPDATE
 // Home Assistant update entity for the radar firmware. Installed version: the
 // build number in the radar's 0x0102 heartbeat. Latest version: the project's
@@ -614,10 +605,6 @@ public:
     radar_ota_button_ = btn;
     btn->set_parent(this);
   }
-  void set_radar_ota_probe_button(FP2RadarOtaProbeButton *btn) {
-    radar_ota_probe_button_ = btn;
-    btn->set_parent(this);
-  }
   void set_reset_radar_button(FP2ResetRadarButton *btn) {
     reset_radar_button_ = btn;
     btn->set_parent(this);
@@ -643,7 +630,6 @@ public:
   void clear_interference_calibration();
   void trigger_radar_ota();
   void trigger_radar_fw_stage();
-  void trigger_radar_ota_probe();
   void trigger_reset_radar();
   void trigger_reboot_sensor();
   void set_radar_firmware_url(const std::string &url) { radar_firmware_url_ = url; }
@@ -964,7 +950,6 @@ protected:
   FP2DeleteFalseTargetsButton *delete_false_targets_button_{nullptr};
   FP2RadarOtaButton *radar_ota_button_{nullptr};
   FP2RadarFwStageButton *radar_fw_stage_button_{nullptr};
-  FP2RadarOtaProbeButton *radar_ota_probe_button_{nullptr};
   FP2ResetRadarButton *reset_radar_button_{nullptr};
   FP2RebootSensorButton *reboot_sensor_button_{nullptr};
 
@@ -1184,7 +1169,6 @@ protected:
   uint8_t ota_retry_count_{0};
   uint8_t ota_can_count_{0};
   uint8_t ota_packet_buf_[1029];     // STX + blk + ~blk + 1024 data + CRC16
-  bool ota_probe_only_{false};       // Safe test: trigger handshake, send CAN on 'C', abort without writing
 
   // Background HTTPS-staging task coordination. The HTTP handshake is one
   // blocking call that can starve the idle task WDT if run on the API task;
@@ -1218,7 +1202,7 @@ protected:
   // the end of the data, trailer CRC32 over everything before it) and returns
   // the XMODEM transfer size, or 0 if there is no complete, intact image.
   uint32_t ota_detect_firmware_size_();
-  // True while any radar-firmware operation (staging, probe, transfer) runs.
+  // True while any radar-firmware operation (staging, transfer) runs.
   // Everything else that touches the radar UART or reset line refuses then.
   bool radar_update_busy_() const {
     return fw_stage_task_running_ || ota_transfer_task_running_ || ota_state_ != OtaState::IDLE;
@@ -1265,7 +1249,7 @@ protected:
   static bool http_get_small_(const std::string &url, std::string &out, size_t max_len);
 #endif
   static uint16_t xmodem_crc16_(const uint8_t *data, size_t len);
-  // Result of the last real (non-probe) transfer: 0 none, 1 ok, 2 failed.
+  // Result of the last transfer: 0 none, 1 ok, 2 failed.
   volatile uint8_t last_ota_result_{0};
 
 #ifdef USE_FP2_RADAR_UPDATE

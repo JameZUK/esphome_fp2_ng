@@ -30,6 +30,13 @@ Compared with upstream it:
 
 ## Unreleased
 
+**Removed**
+
+- **Radar OTA Probe** (`radar_ota_probe`). The radar erases its firmware before
+  it answers the update handshake, so a successful probe left it on its factory
+  backup until a full update. Delete the option from your YAML.
+  **Trigger Radar OTA** starts with the same handshake (issue #107).
+
 ## 2026-12-29: v2.7.1
 
 Release v2.7.1.
