@@ -46,6 +46,11 @@ Compared with upstream it:
 - A radar frame that lost bytes on the wire no longer takes the next one with
   it. The radar sends each presence change only once, so the second loss could
   leave presence or a zone wrong until the next visit.
+- A presence report lost on the UART no longer leaves presence stuck on or off
+  until the next visit. The radar sends each change once. In Zone Detection the
+  component now asks it for the room's state after every heartbeat (1.2 s), and
+  checks each zone against the target records. It logs a warning when it finds
+  a lost report.
 - **Total People** corrects itself within a few seconds when a report was lost,
   and works in **Fall + Positioning**, whose radar firmware never sends the
   total.
@@ -78,6 +83,7 @@ Compared with upstream it:
 - `fp2-migrate` tries up to five times to join the FP2's hotspots. One failed
   try stopped the run, although ESPHome was already on the FP2 and only its
   Wi-Fi was missing.
+
 **Docs**
 
 - The example configs send states at once (`batch_delay: 0ms`), keep the Wi-Fi
@@ -85,11 +91,6 @@ Compared with upstream it:
   is away (`reboot_timeout: 0s`). Add the lines to your own config: a light
   comes on about 0.1 s sooner
   ([troubleshooting.md](troubleshooting.md#the-light-comes-on-late)).
-- A presence report lost on the UART no longer leaves presence stuck on or off
-  until the next visit. The radar sends each change once. In Zone Detection the
-  component now asks it for the room's state after every heartbeat (1.2 s), and
-  checks each zone against the target records. It logs a warning when it finds
-  a lost report.
 
 ## 2026-12-29: v2.7.1
 
