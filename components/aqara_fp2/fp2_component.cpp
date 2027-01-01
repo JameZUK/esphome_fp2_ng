@@ -5674,8 +5674,11 @@ void FP2Component::debug_observe_rx_(uint8_t byte) {
     return;
   if (debug_rx_burst_len_ == 0)
     debug_rx_burst_start_ms_ = millis();
-  if (debug_rx_burst_len_ < sizeof(debug_rx_burst_))
-    debug_rx_burst_[debug_rx_burst_len_++] = byte;
+  debug_rx_burst_[debug_rx_burst_len_++] = byte;
+  // Full: send this part now. A long frame, or what waited while the loop was
+  // blocked, is then several lines instead of one that lacks its end.
+  if (debug_rx_burst_len_ == sizeof(debug_rx_burst_))
+    debug_flush_rx_burst_();
 }
 
 static void append_hex_(char *out, size_t cap, size_t &pos, const uint8_t *data, size_t len) {

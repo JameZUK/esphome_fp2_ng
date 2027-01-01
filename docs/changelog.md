@@ -73,6 +73,8 @@ Compared with upstream it:
 - ⚠ `proximity_event` had `approaching` and `receding` the wrong way round. The
   radar sends 6 when someone comes nearer than the closing distance and 7 when
   they are 1 m beyond it again. Swap the two in automations that use them.
+- The debug port's `raw` channel no longer drops what follows the first 256
+  bytes read in one loop, as with long frames or after a blocked loop.
 
 ## 2026-12-29: v2.7.1
 
