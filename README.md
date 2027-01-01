@@ -67,10 +67,29 @@ Forked from [hansihe/esphome_fp2](https://github.com/hansihe/esphome_fp2).
     <th>Radar viewer: where it sees well</th>
   </tr>
   <tr>
-    <td valign="top"><img src="images/card-radar-follow.png" alt="The radar viewer following one person: their path on the map, and their echoes, signal, distance and speed over the last minute"></td>
-    <td valign="top"><img src="images/card-radar-coverage.png" alt="The radar viewer's coverage map after a walk around the room: a strong signal near the sensor, a weaker one further away, and a corner that often gives no echoes"></td>
+    <td valign="top"><img src="images/card-radar-follow-small.png" alt="The radar viewer following one person: their path on the map, and their echoes, signal, distance and speed over the last minute"></td>
+    <td valign="top"><img src="images/card-radar-coverage-small.png" alt="The radar viewer's coverage map after a walk around the room: a strong signal near the sensor, a weaker one further away, and a corner that often gives no echoes"></td>
+  </tr>
+  <tr>
+    <th>Radar viewer: every single echo</th>
+    <th>Radar viewer: Doppler</th>
+  </tr>
+  <tr>
+    <td valign="top"><img src="images/card-radar-echoes-small.png" alt="The radar viewer's radar screen: two people as clouds of echoes inside their rings, a fan, and single dots from furniture"></td>
+    <td valign="top"><img src="images/card-radar-doppler-small.png" alt="The radar viewer's Doppler view: somebody walking away from the sensor and then back towards it, and a fan as a band on both sides that doesn't end"></td>
+  </tr>
+  <tr>
+    <th>Radar viewer: why the light went off</th>
+    <th>Radar viewer: the radar's own log</th>
+  </tr>
+  <tr>
+    <td valign="top"><img src="images/card-radar-timeline-small.png" alt="The radar viewer's timeline: a bar for each person with the gaps in their echoes, and under them the room, the people count and the zones"></td>
+    <td valign="top"><img src="images/card-radar-log-small.png" alt="The radar viewer's log: the radar's lines with time and frame, with a dropped track and a new one highlighted"></td>
   </tr>
 </table>
+
+More pictures, and what each view tells you:
+[Radar viewer](docs/dashboard.md#radar-viewer).
 
 ## Features
 

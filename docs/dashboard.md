@@ -726,6 +726,8 @@ move. Point at an echo, or tap it, for its place, speed and strength.
 
 ![Doppler: somebody walking as a cloud around zero, first away from the sensor and then towards it, and a fan as a band on both sides that doesn't end](../images/card-radar-doppler.png)
 
+![From the side: one person as a cloud close to the sensor, another one walking further away, both below the height of the sensor](../images/card-radar-side.png)
+
 ![Sources: the places with the most echoes, numbered, with how often there was one and whether it moved](../images/card-radar-sources.png)
 
 ### Log view
