@@ -306,6 +306,8 @@ YAML and listens only while its switch is on.
   take a comma-separated list of `targets`, `events`, `raw`, `accel`,
   `text` or `all`. `STATUS` and `HELP` always work; `TX <hex>`, `MODE RAW`,
   `MODE NORMAL`, `RESET RADAR` and `REBOOT ESP` need `commands: true`.
+  A line is cut off after 512 characters, so send at most 254 bytes with one
+  `TX`, without spaces between them.
 - **Backpressure.** The device never blocks its main loop: a client more than
   16 KB behind is dropped.
 - **Dead clients.** An idle client may stay. The device sends TCP keepalives

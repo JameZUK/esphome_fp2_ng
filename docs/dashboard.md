@@ -565,6 +565,8 @@ points, signal strength, distance and speed over the last minute. A bar shows
 how much of its two seconds a new track has used, or how close somebody
 without points is to being dropped. Tap the track again to stop.
 
+![Following one person: their path on the map, and their echoes, signal, distance and speed over the last minute](../images/card-radar-follow.png)
+
 ### Timeline
 
 ![The timeline: a bar for each track with its gaps, the tracks that weren't accepted, and under them the room, the people count and the zones](../images/card-radar-timeline.png)
@@ -601,6 +603,8 @@ get up and move about half a metre.
 
 ### Coverage
 
+![The coverage map after a walk around the room: a strong signal near the sensor, a weaker one further away, and a corner with strokes where there were often no echoes](../images/card-radar-coverage.png)
+
 Walk slowly around the room with this view open, on your phone for example.
 The map fills in with the signal strength at every place the radar followed you
 to, and marks where it found and lost people. A stroke through a cell means you
@@ -613,6 +617,8 @@ often gave no echoes there.
 **Start again** clears it. It is also gone when you close the card.
 
 ### Log view
+
+![The log: the radar's lines with time and frame, with a dropped track and a new one highlighted](../images/card-radar-log.png)
 
 Every line the radar prints, with its time and radar frame.
 
