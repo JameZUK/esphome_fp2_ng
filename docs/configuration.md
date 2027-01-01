@@ -211,7 +211,8 @@ How the two auto-detections work (FW1, the Zone Detection radar image):
     and rightmost columns.
   - So one person walks to the far wall and along both side walls, into the
     corners, and everyone else stays out.
-  - An empty result means the radar followed nobody.
+  - An empty result means the radar followed nobody. The sensor keeps the
+    current boundaries and reports `Room boundaries: done, nobody tracked`.
   - **A result that excludes the whole room is never applied.** The radar
     looks for the leftmost point only in the left half of its grid (columns
     0–7). If the person never goes there, it marks every cell, and the same

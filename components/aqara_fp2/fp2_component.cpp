@@ -239,11 +239,7 @@ void FP2Component::publish_mode_scoped_sensor_reset_(uint8_t scene_mode) {
     // No presence/motion/counting/posture in Sleep mode — FW3 doesn't
     // emit 0x0103/0x0115/0x0154/0x0155/0x0174/0x0175 for zones.
     for (auto &z : zones_) {
-      z->publish_presence(false);
-      z->publish_motion(false);
-      z->publish_approach(false);
-      if (z->posture_sensor != nullptr)          z->posture_sensor->publish_state("none");
-      if (z->zone_people_count_sensor != nullptr) z->zone_people_count_sensor->publish_state(0);
+      z->publish_empty();
     }
     if (global_motion_sensor_ != nullptr)     global_motion_sensor_->publish_state(false);
     if (people_count_sensor_ != nullptr)      people_count_sensor_->publish_state(0);
@@ -936,10 +932,21 @@ void FP2Component::calibration_result_(CalibKind kind, const GridMap &grid) {
   c.cells = cells;
   c.cells_total = total;
   c.reason = nullptr;
-  // Room boundaries exclude every row from the furthest one the person reached
-  // (FW1 0x13c44), so an empty result means the radar followed nobody.
   ESP_LOGI(TAG, "%s auto-detection done: %u cells in view, %u in all", kind == CalibKind::EDGE ? "Room boundary" : "Interference",
            (unsigned) cells, (unsigned) total);
+  publish_calibration_status_();
+}
+
+// The radar's room-boundary result had no cell set. The furthest row the person
+// reached is always excluded (FW1 0x13c44), so the radar followed nobody. Its
+// own edge grid (cfg+0xa8) is as before the run: nothing to send back.
+void FP2Component::edge_result_empty_() {
+  CalibrationRun &c = calibrations_[(int) CalibKind::EDGE];
+  c.state = CalibState::NO_RESULT;
+  c.finished_ms = millis();
+  c.nobody = true;
+  c.reason = "the radar followed nobody. The room boundaries were kept";
+  ESP_LOGW(TAG, "Room boundary auto-detection: the radar followed nobody. Kept the current boundaries");
   publish_calibration_status_();
 }
 
@@ -1041,14 +1048,12 @@ void FP2Component::publish_calibration_status_() {
         }
         break;
       case CalibState::DONE:
-        if (show == 0 && c.cells_total == 0) {
-          snprintf(buf, sizeof(buf), "%s: done, nobody tracked", NAMES[show]);
-        } else {
-          snprintf(buf, sizeof(buf), "%s: done, %u cells", NAMES[show], (unsigned) c.cells);
-        }
+        snprintf(buf, sizeof(buf), "%s: done, %u cells", NAMES[show], (unsigned) c.cells);
         break;
       default:
-        snprintf(buf, sizeof(buf), c.rejected ? "%s: no usable result" : "%s: no result", NAMES[show]);
+        snprintf(buf, sizeof(buf),
+                 c.nobody ? "%s: done, nobody tracked" : (c.rejected ? "%s: no usable result" : "%s: no result"),
+                 NAMES[show]);
         break;
     }
     text = buf;
@@ -2966,6 +2971,12 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
                     edge_result_rejected_();
                     break;
                 }
+                // Nobody was followed: an empty grid would only erase the
+                // boundaries (Clear Room Boundaries is for that).
+                if (std::all_of(payload.begin() + 5, payload.begin() + 45, [](uint8_t b) { return b == 0; })) {
+                    edge_result_empty_();
+                    break;
+                }
                 std::copy(payload.begin() + 5, payload.begin() + 45, edge_grid_.begin());
                 has_edge_grid_ = true;
                 calibration_result_(CalibKind::EDGE, edge_grid_);
@@ -4186,6 +4197,10 @@ void FP2Component::send_zone_(FP2Zone *zone, bool send_activation) {
       enqueue_command_(OpCode::WRITE, AttrId::ZONE_CLOSE_AWAY_ENABLE, close_away);
     }
   }
+  // The radar forgets the zone without a last report (0x0202, or an empty
+  // grid: FW1 FUN_0000ca10), also when somebody is in it.
+  if (std::all_of(zone->grid.begin(), zone->grid.end(), [](uint8_t b) { return b == 0; }))
+    zone->publish_empty();
   zone->publish_map(grid_to_hex_card_format(zone->grid));
 }
 
