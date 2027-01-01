@@ -1102,7 +1102,9 @@ void FP2ResetAbsenceButton::press_action() {
 
 void FP2Component::trigger_reset_absence() {
   // 0x0113 RESET_ABSENT_STATUS (BOOL): FW1 FUN_00029180 forces the radar's
-  // presence state to "room empty". Use it to clear a stuck occupancy.
+  // presence state to "room empty". Only for an empty room: for the next 12 s
+  // the radar learns what it sees as background and saves it, and it ignores
+  // somebody who was there from then on (docs/firmware.md).
   ESP_LOGI(TAG, "Forcing radar presence state to empty (0x0113)");
   enqueue_command_(OpCode::WRITE, AttrId::RESET_ABSENT_STATUS, true);
 }

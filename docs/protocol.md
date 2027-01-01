@@ -56,8 +56,9 @@ that lost bytes has swallowed the start of the next one.
 Each side counts its own WRITE, READ_REQUEST and REPORT frames. The ESP
 echoes the received frame's seq in its ACK and READ_RESPONSE (stock `send_ack`
 `0x400de7f4`, frame builder `0x400e7e20`; the component does the same). The
-radar does **not** echo the ESP's seq in its ACKs (CONFIRMED on a device), so
-match ACKs by SubID, as the component does.
+radar does **not** echo the ESP's seq in its ACKs, and its READ_RESPONSEs
+always carry seq 4 (`0x19658`; both CONFIRMED on a device), so match them by
+SubID, as the component does.
 
 ## Opcodes
 
@@ -70,9 +71,11 @@ match ACKs by SubID, as the component does.
 | 0x05 | REPORT | radar | `[SubID][Type][Value]` | `0x400de8c8` |
 
 Stock's opcode table is at DROM `0x3f40a6cc`. Only WRITE and REPORT expect an
-ACK. Some data arrives as a READ_RESPONSE (the learned 0x0109 grid, 0x0111
-after 0x0163). The component uses 0x0109 and 0x0128 from a READ_RESPONSE like
-a REPORT, and only logs the others (`[READBACK]`).
+ACK. The radar does nothing with the ACK of a REPORT (`0x12242` is empty) and
+keeps no copy, so a lost REPORT is never sent again (CONFIRMED). Some data
+arrives as a READ_RESPONSE (the learned 0x0109 grid, 0x0111 after 0x0163). The
+component uses 0x0109 and 0x0128 from a READ_RESPONSE like a REPORT, and only
+logs the others (`[READBACK]`).
 
 ## ACKs
 
@@ -88,6 +91,10 @@ a REPORT, and only logs the others (`[READBACK]`).
 - No protocol-level retries: stock only spaces WRITEs ≥ 50 ms apart
   (`0x400e76c0`, timer `0x400e7544`), and the radar's TX path (FW1 `0x19638`)
   doesn't retry.
+- **A missing ACK doesn't mean a failed WRITE.** The radar acts first and
+  answers after. If its frame task is sending at that moment, the UART driver
+  refuses the ACK or READ_RESPONSE, and nothing checks for that (`0x229f8`,
+  `0x29300`). Send it again.
 - Component policy: one WRITE in flight, 500 ms ACK timeout, 3 attempts. ACKs
   and READ_RESPONSEs are sent at once, outside the queue.
 
@@ -131,7 +138,7 @@ asks for 0x0120 again, so tilt compensation stays 0 if that first read goes
 unanswered (CONFIRMED). It turns the elevation of every point by 90° minus the
 answer (FW1 `0x25c74`), so an answer of 0 would tip a wall-mounted sensor's
 view over by 90° until the next radar start. Without a reading the component
-answers 90.
+answers 90. What the tilt does to positions: [Coordinates](#coordinates).
 
 Orientation values: 0 UP, 1 UP_TILT, 2 UP_TILT_REV, 3 SIDE, 4 SIDE_REV,
 5 DOWN, 6 DOWN_TILT, 7 DOWN_TILT_REV, 8 INVALID. A wall mount should read
@@ -153,9 +160,9 @@ the stock cloud writer.
 | 0x0102 | RADAR_SW_VERSION | UINT8 | R→E | Firmware build number; also the heartbeat | FW1 sends it every 8 frames (`0x7fa8`), FW2 every 10, FW3 every 15 whatever the bed state (`0x6d66`). Not ACKed. Stock resets the radar when none arrives in a 5 s tick (`0x400e6078`); the component after 60 s of silence. |
 | 0x0124 | SOFT_RESET | any | E→R | Restarts the radar | FW1 `0x25e04` ACKs, then writes 0xAD to 0xFFFFE11C; FW2 and FW3 do the same (CONFIRMED). No stock handler. The component doesn't send it. |
 | 0x0127 | OTA_SET_FLAG | BOOL | E→R | Starts a radar firmware update | FW1 `0x1dd18` sets boot-parameter bytes 1 and 5 to 1. Stock writer `0x400e6e8c`. See [radar-ota.md](radar-ota.md). |
-| 0x0201 | DEBUG_LOG | STRING | R→E | Radar debug text | For example `begin uid:… x:… y:… zid:…`, `end uid:…` and `ImportStatus:…`. Logged when `debug_mode` is on, and published to `debug_log` when configured (trailing NUL bytes stripped). |
-| 0x0901 | TRACE_OUTPUT | UINT8 | E→R | Where the radar's debug output goes | FW1 `0x27510` → `0x1d2f4` stores the mode; FW3 `0x2d660` is the same. The radar's `printf` (`0x254c8`) writes nothing for 0, to UART instance 0 for 1 (the ESP link; build 100 prints whole lines between its frames), and to the logging UART (instance 1, opened by `0x1b434`) for 2. Boot (`0xa500`) sets 2. Only at 1, a task (`0x1b818`) also streams point-cloud and target records (magic `0xE1E2E3E4`, `0xEEEEEEEE`) to the logging UART ([how to get them](radar-modding.md#raw-points-from-the-stock-firmware)). Where that UART's TX pin comes out is OPEN. **While it is 1 the radar sends no reports**: no heartbeat, presence, zones or people ([why, and how the component gets both](#radar-debug-text-0x0901)). |
-| 0x0302–0x0306 READ | (production test) | — | E→R | **Never read these on a working unit** | READs of 0x0302, 0x0303 and 0x0305 (flash ID, radar ID, calibration result) set cfg+0x587 = 1 (FW1 `0x25d14`, `0x269ec`, `0x1ea40`; the same in FW3). The radar then stops sending 0x0102 and 0x0128. 0x0306 (`0x1e484`) also sets test mode 2 and forces sensitivity 3 on the DSS. The flag is in the flash-saved config block, so it may survive a reboot (UNVERIFIED). |
+| 0x0201 | DEBUG_LOG | STRING | R→E | Radar debug text | FW1 sends flash errors and `ImportStatus:n`, the state of the entrance grid (cfg+0xbb4) after a WRITE of 0x0109. FW2 also has `begin uid:… x:… y:… zid:…` and `end uid:…`. Logged when `debug_mode` is on, and published to `debug_log` when configured (trailing NUL bytes stripped). |
+| 0x0901 | TRACE_OUTPUT | UINT8 | E→R | Where the radar's debug output goes | FW1 `0x27510` → `0x1d2f4` stores the mode; FW3 `0x2d660` is the same. The radar's `printf` (`0x254c8`) writes nothing for 0, to UART instance 0 for 1 (the ESP link; build 100 prints whole lines between its frames), and to the logging UART (instance 1, opened by `0x1b434`) for 2. Boot (`0xa500`) sets 2. Only at 1, a task (`0x1b818`) also streams point-cloud and target records (magic `0xE1E2E3E4`, `0xEEEEEEEE`) to the logging UART ([how to get them](radar-modding.md#raw-points-from-the-stock-firmware)). Where that UART's TX pin comes out is OPEN. **While it is 1 the radar sends no reports**: no heartbeat, presence, zones or people, and saves nothing to its flash ([why, and how the component gets both](#radar-debug-text-0x0901)). |
+| 0x0302–0x0306 READ | (production test) | — | E→R | **Never read these on a working unit** | READs of 0x0302, 0x0303 and 0x0305 (flash ID, radar ID, calibration result) set cfg+0x587 = 1 (FW1 `0x25d14`, `0x269ec`, `0x1ea40`; the same in FW3). The radar then stops sending 0x0102 and 0x0128. 0x0306 (`0x1e484`) also sets test mode 2 and forces sensitivity 3 on the DSS. The flag is in the flash-saved config block, but the boot code clears it (`0x2924`). |
 | 0x0301–0x030A WRITE | (production test) | — | E→R | **Never send these** | FW1 dispatcher `0x97c0`, FW3 `0x9f28`, the same in both. 0x0301 (`0x26964`, FW3 `0x2c850`) only enters test mode (cfg+0x587 = 1). **0x0304** (`0x19f6c`, FW3 `0x2a87c`) enters test mode, re-measures the RX phase calibration and, if that succeeds, saves it to the radar's flash (`0x21310`); it then reports 0x0305 = 0 and soft-resets. It can overwrite the factory phase calibration. 0x0308 (`0x262f4`) sets the phase-calibration position and saves the config block; 0x0309 (`0x1ef38`) loads six test target positions (int16 ÷ 100); 0x030A (`0x295e4`) enters test mode. 0x0302, 0x0303, 0x0305 and 0x0306 have no WRITE handler. CONFIRMED (code). |
 | 0x0307 | FACTORY_RESET | BOOL | E→R | Radar factory reset | FW1 `0x13424` erases config sectors 0x31000–0x35000 and sets the boot parameters to mode 3, sleep off. Stock sends BOOL 1 from its factory-reset path (`0x400dc468` → `0x400e6244`), LIKELY 10 button presses. |
 
@@ -170,8 +177,8 @@ Stock also registers these with no handler: 0x0118 (REPORT), 0x0119, 0x0126
 |-------|------|------|-----|---------|------------------|
 | 0x0103 | MOTION_DETECT | UINT8 | R→E | Global movement event | FW1 sends 0 when targets appear and 1 when all are gone (`0x268d8`). While targets are present it sends 6 when one comes nearer than the closing distance (3 m minus CLOSING_SETTING, cfg+0xa4) and 7 when it is 1 m beyond that distance again (`0x1c234`). With 0x0105 = 1 it also sends 2 or 4 (someone appeared at x > 0 or x < 0) and 5 or 3 (the last one was lost at x > 0 or x < 0), each followed by the plain 0 or 1. Stock (`0x400e1ff4`) and the component treat {0, 2, 4, 6, 7} as active; `proximity_event` maps them to `present`, `none`, `motion`, `approaching` and `receding`. |
 | 0x0104 | PRESENCE_DETECT | UINT8 | R→E | Global presence: 0 empty, 1 occupied | FW1 `0x26ab8`, on target-count changes. FW1 sends no 0x0117 for an empty room, so the component clears the target list on 0x0104 = 0 (LIKELY). FW1 answers a READ of it, see below. |
-| 0x0115 | DETECT_ZONE_MOTION | UINT16 | R→E | `[zone << 8 \| state]` | Sent with 0x0142 (FW1 `0xf2c0`). Entering: 0x01, 0x0142 = 1, then 0x04. Last person leaving: 0x02, 0x0142 = 0, then 0x08. **0x10 / 0x20 are proximity events, not occupancy:** a target entered or left the zone's approach area, the zone plus a margin of 2 × cfg+0xa4 cells (cfg+0xa4 defaults to 2, so about 2 m), built when the zone is written (`0xfefc`). They fire outside the zone and need 0x0153. CONFIRMED for FW1 on builds 99 and 100: the codes are a `.data` table at `0x08028b28`, decoded from the TI init image ([reverse-engineering.md](reverse-engineering.md#analysis-tips)). FW2 (`0x9048`) is the same code with its own table; its codes are LIKELY the same. Stock (`0x400e1ec8`) forwards the raw value and rejects zone 0. The component treats 0x01 and 0x04 as motion, 0x02 and 0x08 as none, and routes 0x10 / 0x20 to that zone's optional `zone_approach` binary sensor. |
-| 0x0142 | ZONE_PRESENCE | UINT16 | R→E | `[zone << 8 \| 0 or 1]` | FW1 `0xf2c0`. |
+| 0x0115 | DETECT_ZONE_MOTION | UINT16 | R→E | `[zone << 8 \| state]` | Sent with 0x0142 (FW1 `0xf2c0`). Entering: 0x01, 0x0142 = 1, then 0x04 (0x10 comes before them when approach reports are on for the zone). Last person leaving: 0x02, 0x0142 = 0, then 0x08. **0x10 / 0x20 are proximity events, not occupancy:** a target entered or left the zone's approach area, the zone plus a margin of 2 × cfg+0xa4 cells (cfg+0xa4 defaults to 2, so about 2 m), built when the zone is written (`0xfefc`). They fire outside the zone and need 0x0153. CONFIRMED for FW1 on builds 99 and 100: the codes are a `.data` table at `0x08028b28`, decoded from the TI init image ([reverse-engineering.md](reverse-engineering.md#analysis-tips)). FW2 (`0x9048`) is the same code with its own table; its codes are LIKELY the same. Stock (`0x400e1ec8`) forwards the raw value and rejects zone 0. The component treats 0x01 and 0x04 as motion, 0x02 and 0x08 as none, and routes 0x10 / 0x20 to that zone's optional `zone_approach` binary sensor. |
+| 0x0142 | ZONE_PRESENCE | UINT16 | R→E | `[zone << 8 \| 0 or 1]` | FW1 `0xf2c0`, for every zone that contains a person. A zone stays on for at least 8 frames (1.2 s). |
 
 FW1 sends these four once per change and never repeats them, so a frame lost
 on the UART would leave presence wrong until the next change. It answers a
@@ -213,8 +220,8 @@ presence comes from 0x0167, 0x0171 and 0x0159 (CONFIRMED).
 | SubID | Name | Type | Dir | Meaning | Notes / evidence |
 |-------|------|------|-----|---------|------------------|
 | 0x0107 | EDGE_MAP | BLOB2(40) | E→R | Room-edge grid. **Set cells are excluded.** | FW1 copies it to cfg+0xa8 (`0x1e5f4`). See [Edge grid](#edge-grid-0x0107). |
-| 0x0109 | ENTRY_EXIT_MAP | BLOB2(40) | E↔R | Entrances | cfg+0xac (`0x1ad28`). Tracks are created and dropped preferentially here, and tracks born here get zone 0 (`0x4b4c`, `0x14638`). With no user grid, build 99 learns entrances itself (`0xce58`, `0x17a2c`) and sends them as a READ_RESPONSE BLOB2(40); build 100 has no learner, but a grid learned earlier stays in flash. cfg+0xbb4 is `e` for user-set, `f` for learned. An all-zero write is ignored unless the previous grid was user-set. The component shows the learned grid on the card and never writes it back. |
-| 0x0110 | INTERFERENCE_MAP | BLOB2(40) | E→R | Interference sources | cfg+0xb0 (`0x1da08`). |
+| 0x0109 | ENTRY_EXIT_MAP | BLOB2(40) | E↔R | Entrances | cfg+0xac (`0x1ad28`). Tracks are created and dropped preferentially here, and tracks born here get zone 0 (`0x4b4c`, `0x14638`). With no user grid, build 99 learns entrances itself (`0xce58`, `0x17a2c`) and sends them as a READ_RESPONSE BLOB2(40); build 100 has no learner, but a grid learned earlier stays in flash. cfg+0xbb4 is `e` for user-set, `f` for learned. A learned grid is in force before it is sent, and survives a restart. An all-zero write is ignored unless the previous grid was user-set: the radar keeps a learned grid and says `ImportStatus:102` (0x0201). To clear one, write a grid that isn't empty, then an all-zero one, wait 5 s and restart the radar. The component shows the learned grid on the card and never writes it back. |
+| 0x0110 | INTERFERENCE_MAP | BLOB2(40) | E→R | Interference sources | cfg+0xb0 (`0x1da08`). The tracker still uses the points in these cells. It doesn't report a track that starts in one, and writing the grid deletes the tracks that did. |
 | 0x0114 | ZONE_MAP | BLOB2(41) | E→R | `[zone ID][grid 40]`, ID 1–30 | FW1 `0xca10`. ID above 30 gets status 1. **ID 0 deletes every zone and also clears the edge, entrance, interference and fall blind-zone grids.** |
 | 0x0151 | ZONE_SENSITIVITY | UINT16 | E→R | `[zone << 8 \| sensitivity]` | The component sends 1–3. FW1 stores it at cfg+0x5bc+zone (`0x239ec`) and uses it only to decide how long a person who stops giving points stays tracked in that zone: about 12 s at 1, 30 s at 2, a minute or more at 3 ([firmware.md](firmware.md#when-a-track-is-dropped)). Outside zones there is no such keep-alive. |
 | 0x0152 | DETECT_ZONE_TYPE | UINT16 | E→R | `[zone << 8 \| type]` | Stored at cfg+0xae1+ID (FW1 `0x23a5c`). Stock (`0x400e0ad0`) sends `(zone << 8) \| index`, the index of the app's type ID in a 40-entry table at `0x3f40afa0`. See [Zone types](#zone-types-0x0152). FW1 acts only on 39 (Bed). The component sends it per zone (0 without a `type`). |
@@ -225,21 +232,21 @@ presence comes from 0x0167, 0x0171 and 0x0159 (CONFIRMED).
 
 | SubID | Name | Type | Dir | Meaning | Notes / evidence |
 |-------|------|------|-----|---------|------------------|
-| 0x0150 | EDGE_AUTO_ENABLE | BOOL | E→R | Start edge auto-detection | Any value starts it. FW1 `0x25d64` sets cfg+0x5dc = 1 and a 180-frame countdown at cfg+0x5de, and clears the visit buffer at cfg+0x518. Each frame, the loop `0x7fa8` records the cells of one target (`0x19e50`: if another track ID appears it clears the tracks and follows again). At 0 it sends 0x0149 (`0x13c44`). CONFIRMED on a device, 2026-11-30: 27.0 s. |
-| 0x0149 | EDGE_AUTO_SET | BLOB2(40) | R→E | Learned edge grid | Same encoding as 0x0107. From the visited cells' leftmost column (in columns 0–7), rightmost column (8–15) and furthest row: rows from the furthest one are set, and in the rows before it the columns left of the leftmost and from the rightmost. All zero when no cell was visited (CONFIRMED, 2026-11-30: a run with nobody in the room returned all zeros). Radar bug (CONFIRMED in the code of b99 `0x13c44` and b100 `0x13734`; seen on a device, issue #55): the leftmost-column search starts at 0x7FFF, so if no visited cell lies in columns 0–7, every row before the furthest one gets 0x7FFF bits set from its start (the index is masked to 16 bits but never wraps). The whole grid comes back set, and about 4 KB of radar RAM past the 320-byte buffer at cfg+0x518 is ORed with ones. The rightmost search can't overrun: with nothing in columns 8–15 it is skipped. Someone followed only in row 0 also gives a full grid, without the overrun. The component never applies a full grid: it keeps the current one, reports "no usable result" and resets the radar (`edge_result_rejected_`). Walking into columns 0–7 avoids it; with a corner mount in a narrow room they can lie almost outside the room. |
-| 0x0139 | INTERFERENCE_AUTO_ENABLE | BOOL | E→R | Start interference auto-detection | Any value starts it. FW1 `0x26210` (its debug string says "reset unmanned status On") sets cfg+0x51d = 1 and a 50-frame countdown at cfg+0x51c. While it runs, the frame loop skips the rest of its work, location reports and edge counting included, and sends 0x0125 at 0. CONFIRMED on a device, 2026-11-30: 7.4 s. |
+| 0x0150 | EDGE_AUTO_ENABLE | BOOL | E→R | Start edge auto-detection | Any value starts it. FW1 `0x25d64` sets cfg+0x5dc = 1 and a 180-frame countdown at cfg+0x5de, and clears the visit buffer at cfg+0x518. Each frame, the loop `0x7fa8` records the cells of one target (`0x19e50`: if another track ID appears it clears the tracks and follows again). At 0 it sends 0x0149 (`0x13c44`). CONFIRMED on a device, 2026-11-30: 27.0 s. It drops all tracks when it starts: 0x0142 = 0 and 0x0104 = 0 follow, but no 0x0117 with count 0. |
+| 0x0149 | EDGE_AUTO_SET | BLOB2(40) | R→E | Learned edge grid | Same encoding as 0x0107. From the visited cells' leftmost column (in columns 0–7), rightmost column (8–15) and furthest row: rows from the furthest one are set, and in the rows before it the columns left of the leftmost and from the rightmost. All zero when no cell was visited (CONFIRMED, 2026-11-30: a run with nobody in the room returned all zeros). Radar bug (CONFIRMED in the code of b99 `0x13c44` and b100 `0x13734`; seen on a device, issue #55): the leftmost-column search starts at 0x7FFF, so if no visited cell lies in columns 0–7, every row before the furthest one gets 0x7FFF bits set from its start (the index is masked to 16 bits but never wraps). The whole grid comes back set, and about 4 KB of radar RAM past the 320-byte buffer at cfg+0x518 is ORed with ones. In an emulator these include the tracker's own pointers, and the next frame crashes (`0x5dd8`). The rightmost search can't overrun: with nothing in columns 8–15 it is skipped. Someone followed only in row 0 also gives a full grid, without the overrun. The component never applies a full grid: it keeps the current one, reports "no usable result" and resets the radar (`edge_result_rejected_`). Walking into columns 0–7 avoids it; with a corner mount in a narrow room they can lie almost outside the room. |
+| 0x0139 | INTERFERENCE_AUTO_ENABLE | BOOL | E→R | Start interference auto-detection | Any value starts it. FW1 `0x26210` (its debug string says "reset unmanned status On") sets cfg+0x51d = 1 and a 50-frame countdown at cfg+0x51c. While it runs, the frame loop skips the rest of its work, location reports and edge counting included, and sends 0x0125 at 0. CONFIRMED on a device, 2026-11-30: 7.4 s. Then it learns the background for 80 more frames (`0x8486` → `0x26a74`), reports 0x0113 = 1 and saves it. So the room must be empty for 20 s, and the radar must not restart for 25 s. |
 | 0x0125 | INTERFERENCE_AUTO_SET | BLOB2(40) | R→E | Learned interference grid | |
-| 0x0160 | DELETE_FALSE_TARGETS | UINT8 | E→R | Track slot 0–9 to delete | Stock range < 10 (`0x400e272c`). FW1 `0x27aec` → `0x14638` deletes the track in that slot if it is a confirmed, visible person, which is what the radar reports. The component's button sends 0–9 in turn, so it deletes everyone tracked; they are picked up again when they move. |
-| 0x0113 | RESET_ABSENT_STATUS | BOOL | E↔R | Force "room empty" | FW1 `0x29228` → `0x16bbc` drops every track and clears the people lists and counters (it isn't a noise-learning start), and makes the next frame send 0x0103 = 1 and 0x0104 = 0; the radar also reports it back. FW3 `0x2fc60` mutes reports for 200 frames, saves flash and soft-restarts (`0x2b8a8`). Stock writer `0x400e2ee8`. |
+| 0x0160 | DELETE_FALSE_TARGETS | UINT8 | E→R | Track slot 0–9 to delete | Stock range < 10 (`0x400e272c`). FW1 `0x27aec` → `0x14638` deletes the track in that slot if it is a confirmed, visible person, which is what the radar reports. The component's button sends 0–9 in turn, so it deletes everyone tracked. How they come back: [firmware.md](firmware.md#delete-false-targets). |
+| 0x0113 | RESET_ABSENT_STATUS | BOOL | E↔R | Force "room empty", **and learn the background** | FW1 `0x29228` → `0x16bbc` drops every track, clears the people lists and counters, and makes the next frame send 0x0103 = 1 and 0x0104 = 0. **It also starts background learning (`0x16d2e` → `0x26a74`): for 80 frames (12 s) the radar takes everything it sees for background. A person who is there is ignored on that spot from then on, also after a restart** ([firmware.md](firmware.md#still-for-an-hour-the-background-map)). CONFIRMED in the code of build 99, and by running it in an emulator. The 0x0113 = 1 that the radar reports back is the end of learning. FW3 `0x2fc60` mutes reports for 200 frames, saves flash and soft-restarts (`0x2b8a8`). Stock writer `0x400e2ee8`. |
 
 ### Location tracking
 
 | SubID | Name | Type | Dir | Meaning | Notes / evidence |
 |-------|------|------|-----|---------|------------------|
-| 0x0112 | LOCATION_REPORT_ENABLE | BOOL | E→R | Turns the 0x0117 stream on | FW1 cfg+0xb8 (`0x26bc8`); FW3 handler `0x2ca70`. Saved with the config block. Stock writer `0x400e4e7c` turns it off again after 150 s. The component keeps it on, except FALSE in Fall Detection (TRUE in Fall + Positioning). |
+| 0x0112 | LOCATION_REPORT_ENABLE | BOOL | E→R | Turns the 0x0117 stream on | FW1 cfg+0xb8 (`0x26bc8`); FW3 handler `0x2ca70`. Saved with the config block, but FW1 sets it to 0 at every boot (`0x3a10`): write it after each radar restart. Stock writer `0x400e4e7c` turns it off again after 150 s. The component keeps it on, except FALSE in Fall Detection (TRUE in Fall + Positioning). |
 | 0x0117 | LOCATION_TRACKING_DATA | BLOB2 | R→E | Per-target records | See [Target records](#target-records-0x0117). |
 | 0x0120 | ANGLE_SENSOR_DATA | UINT16 | E→R | Tilt angle, in reply to the radar's read | See [Reverse reads](#reverse-reads). Registered as type "any". |
-| 0x0143 | DEVICE_DIRECTION | UINT8 | E→R | Orientation, in reply to the radar's read | See [Reverse reads](#reverse-reads). Registered as type "any". |
+| 0x0143 | DEVICE_DIRECTION | UINT8 | E→R | Orientation, in reply to the radar's read | See [Reverse reads](#reverse-reads). **Never send a READ of it:** FW1 doesn't answer, but stores 0 as the orientation (`0x10688`) until it asks again, up to 36 s later. Registered as type "any". |
 
 ### People counting
 
@@ -262,7 +269,7 @@ sends none of the reports in this table (CONFIRMED: no call of its sender,
 
 | SubID | Name | Type | Dir | Meaning | Notes / evidence |
 |-------|------|------|-----|---------|------------------|
-| 0x0154 | TARGET_POSTURE | UINT16 | R→E | `[track slot << 8 \| posture]`: 2 standing, 1 sitting | Keyed by track slot 0–9, not zone (FW1 b99 `0x22a78`, b100 `0x22418`). Sent only when a track's posture changes, so a track that keeps the starting value never sends one. Stock (`0x400e0798`) forwards the raw value to the cloud. The component logs it and takes zone posture from 0x0117 byte 12 instead. Needs 0x0157. See [Posture classifier](#posture-classifier-fw1). |
+| 0x0154 | TARGET_POSTURE | UINT16 | R→E | `[track slot << 8 \| posture]`: 2 standing, 1 sitting | Keyed by track slot 0–9, not zone (FW1 b99 `0x22a78`, b100 `0x22418`). Sent only when a track's posture changes. FW1 forgets the postures when nobody is tracked, so the first record of a person sends one (2 standing; CONFIRMED on a device). Stock (`0x400e0798`) forwards the raw value to the cloud. The component logs it and takes zone posture from 0x0117 byte 12 instead. Needs 0x0157. See [Posture classifier](#posture-classifier-fw1). |
 | 0x0157 | POSTURE_REPORT_ENABLE | BOOL | E→R | Enables 0x0154 and the posture classifier | See [Report enables](#report-enables). |
 | 0x0172 | DWELL_TIME_ENABLE | BOOL | E→R | Enables the dwell field of 0x0155 | FW1 cfg+0xba0. The component sends UINT8, which the radar accepts. |
 | 0x0173 | WALK_DISTANCE_ENABLE | BOOL | E→R | Enables 0x0174 | FW1 cfg+0xba1. The component sends UINT8, which the radar accepts. |
@@ -413,7 +420,7 @@ behaves as no type, so for them the zone sensitivity is what matters.
 |-------|------|------|-----|---------|------------------|
 | 0x0128 | TEMPERATURE | UINT16 | R→E | Radar chip temperature | FW1 reports it on its own (`0x7fa8` calls `0x1bdbc`) and answers a READ. FW3 only answers a READ. The component publishes the raw value. |
 | 0x0138 | THERMO_EN | BOOL | E→R | Thermograph (heat-map) switch | Not a temperature enable (FW1 `0x26c0c` logs "Thermograph switch"; stock `cloud_thermodynamic_chart_enable`). Not written. |
-| 0x0141 | THERMO_DATA | BLOB2 | R→E | Heat-map data | Report only (stock `0x400e4988`); the FW1 write dispatcher rejects a WRITE. That 0x0138 = 1 starts it is UNVERIFIED. Not decoded. |
+| 0x0141 | THERMO_DATA | BLOB2 | R→E | Heat-map data | Report only (stock `0x400e4988`); the FW1 write dispatcher rejects a WRITE. FW1 build 99 has no code that sends it. Not decoded. |
 
 ## Report enables
 
@@ -430,9 +437,25 @@ proximity check (`0x1c234`). FW1's frame loop (`0x7fa8`) checks the flags.
 | 0x0163 | `0x19164` | cfg+0xb81 | Filter pets and other non-humans: classification in 0x0117 byte 11, byte 12 = 0xFF, non-human tracks dropped before the presence, zone and count logic (`0x20a98`). It also saves 0x0111, forces it to 3 and sends a READ_RESPONSE 0x0111 = 3; FALSE restores the saved value. If 0x0111 is already 3, nothing is saved, so FALSE restores whatever was saved before. | FALSE at boot; `pet_filter_switch` turns it on (0x0111 sent just before TRUE and just after FALSE, and not at init while it is on) |
 
 `disable_extended_reports: true` makes the component send all four FALSE.
-Presence and motion once went quiet with all four TRUE; the LIKELY cause is
-0x0163's sensitivity override. While 0x0163 = 1 in mode 3 the sensitivity is 3
-whatever you send, because 0x0111 other than 3 is refused (CONFIRMED on build
+Presence and motion once went quiet with all four TRUE. The LIKELY cause is the
+pet filter itself. With it on, 0x0104, 0x0142 and the people count leave out
+everyone the radar doesn't take for a person, although 0x0117 still shows them
+(`0x20a98`). It decides by the points of the last ten frames, above all by how
+tall the point cloud is (`0x74ac`, `0xe908`), needs 0.1 m of movement for it,
+and in practice keeps its first verdict. Build 99, run in an emulator with
+made-up points:
+
+| With the pet filter on | 0x0104 and 0x0142 |
+|------------------------|-------------------|
+| Someone walks in | 1 after 11 frames (1.6 s) instead of 2 |
+| Then they sit or lie down | stay 1 |
+| Their track is lost, and found again at the same place | 1 again |
+| Their track is lost, and found again lying 1.5 m away | stay 0 |
+| The radar restarts while they sit or lie | stay 0 |
+
+So leave it off where people sit, lie or sleep.
+
+While 0x0163 = 1 in mode 3 the sensitivity is 3 whatever you send, because 0x0111 other than 3 is refused (CONFIRMED on build
 100: an ACK with status 1). The radar keeps 0x0163 across a reset. Send 0x0111 before
 0x0163 so the radar saves your value and restores it when 0x0163 goes FALSE.
 Outside mode 3 a 0x0111 sent after 0x0163 takes effect.
@@ -443,9 +466,14 @@ FW1 builds 0x0117 in `0x12ff4` from the tracker's whole output (up to 10
 tracks), before the target filter, so its count is the number of people the
 tracker has ([firmware.md](firmware.md#fw1-tracking-zone-detection) explains
 when a second person isn't tracked). It sends it only while 0x0112 = 1, after more
-than 4 frames or when the target count changes (`0x7fa8`). It sends nothing
-for an empty room. The only empty frames come from `0x27c84`: Reset Absence,
-deleting the last false target, and one GTrack free path (LIKELY).
+than 4 frames or when the target count changes (`0x7fa8`). When the last track
+ends it sends one frame with count 0, even with 0x0112 = 0 (`0x282c` →
+`0x27c84`; CONFIRMED on a device), and then nothing while the room is empty.
+Reset Absence and Delete False Targets send that frame too, 0x0150 doesn't.
+
+A track that gets no points keeps its record until the radar drops it: the
+position stays (it may jump once, by up to 0.3 m) and the speed is 0. Nothing
+says why a track ended, or that someone left through an entrance.
 
 The payload is `[01 17][06][Len_H][Len_L][count][14-byte records]`, BLOB2 length
 1 + 14 × count. Multi-byte fields are big-endian; t[n] is byte n of the radar's
@@ -454,14 +482,14 @@ internal 0x21-byte target record.
 | Offset | Field | Type | Meaning |
 |--------|-------|------|---------|
 | 0 | Slot | uint8 | GTrack slot UID 0–9 (t[0]). Slots are reused between people, so it isn't a person ID. Also the key of 0x0154 and the value 0x0160 takes. CONFIRMED |
-| 1–2 | X | int16 | cm (x m × 100) |
+| 1–2 | X | int16 | cm (x m × 100). X and Y stay at the last settled position while the track is within 0.3 m of it, and can be 0.3 m off at a zone's border (`0x160bc`) |
 | 3–4 | Y | int16 | cm. Clamped to ≥ 0 in mode 3; can be negative in mode 8 (FW2 `0xce64`) |
 | 5–6 | Z | — | Always 0 in FW1 |
-| 7–8 | Speed | int16 | cm/s, √(vx² + vy²) × 100: a magnitude, not a signed velocity |
-| 9–10 | (SNR) | uint16 | t[0x19] / 196608: LIKELY the allocation SNR sum |
-| 11 | Status | uint8 | t[0x1f]. 0 normal; non-zero values feed the target filter (`0x20a98`). With 0x0163 = 1 it carries a classification. Meanings UNVERIFIED |
+| 7–8 | Speed | int16 | cm/s, √(vx² + vy²) × 100: a magnitude, not a signed velocity. Exactly 0 when the track got no point in this frame |
+| 9–10 | (SNR) | uint16 | t[0x19] / 196608, cut to a whole number: the summed SNR of the track's points in the last frame that had any. 0 in all 302 records of a person 2 to 4 m away |
+| 11 | Status | uint8 | t[0x1f]. Always 0 with the pet filter off. With 0x0163 = 1: 0 a person, 1 an animal, 0xFF not decided yet (`0x20a98` lets 0xFF pass if the track was a person before) |
 | 12 | Posture | uint8 | t[0x1d], copied from the track's posture (`0xb6e4`), or 0xFF when byte 11 ≠ 0. 2 standing, 1 sitting ([Posture classifier](#posture-classifier-fw1)). Without 0x0157 it stays at the start value, 2, for every track (CONFIRMED) |
-| 13 | Zone | uint8 | t[0x1e], the zone the radar placed the target in; 0 = none. CONFIRMED on a device |
+| 13 | Zone | uint8 | t[0x1e], the first zone in the radar's list that contains X, Y; 0 = none. CONFIRMED on a device. Overlapping zones aren't all named, but 0x0142 is sent for each. The list is in order of zone ID after a radar restart; a zone written with a changed grid goes to its end |
 
 The component counts byte 13 per zone for `zone_people_count`, and with
 byte 12 sets each zone's `posture`: the first person in the zone, `none` when
@@ -486,9 +514,21 @@ area depends on 0x0170 (FW1 `0x28e48`, `0x28a70`, `0x28a50`):
 | 2 left corner | −300 … +400 cm | 0 … 700 cm | 0–13 | 0–13 |
 | 3 right corner | −400 … +300 cm | 0 … 700 cm | 2–15 | 0–13 |
 
-Y is the distance out from the sensor (0 at the sensor). X runs across the
-sensor face; grid column 0 is the X = +400 cm side. Which physical side +X is,
-seen from the sensor, is UNVERIFIED.
+Y is the distance out from the sensor, along the floor (0 at the sensor). X
+runs across the sensor face; grid column 0 is the X = +400 cm side. With
+0x0122 = 0, +X is the sensor's right hand, looking out from it (LIKELY: on one
+device, several walks fit a measured floor plan only that way).
+
+**The radar takes its own tilt out** (CONFIRMED). The reply to 0x0120 is the
+angle between straight down and the way the sensor looks: 90 is level, 59
+looks 31° down. In every frame the tracker first subtracts 90° minus the
+reply from each point's elevation (`0x25c74`, called from `0x5b60`), so a
+position is a place on the floor, and someone standing, someone sitting and a
+child read the same there. The azimuth isn't corrected: far to the side a low
+body reads up to 20 cm too near the middle. Without a reply the radar takes
+the sensor for level, and people close to one that looks down read up to 0.5 m
+too far away. Checked by running build 99 in an emulator with points at known
+places.
 
 **Fall mode shifts rows by 5 m** (code CONFIRMED, effect LIKELY, OPEN). FW2
 `0x420c` adds 5.0 to each target's y before the zone lookup (`0x9048`,

@@ -28,6 +28,32 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
+## Unreleased
+
+**Docs**
+
+- ⚠ **Press Reset Absence only when the room is empty.** The docs said it
+  doesn't start noise learning. It does: for 12 s the radar learns what it sees
+  as background, and a person who is there isn't seen on that spot afterwards,
+  also after a restart. The same goes for Calibrate Interference, which needs
+  the room empty for 25 s, not 8 ([configuration.md](configuration.md),
+  [firmware.md](firmware.md#still-for-an-hour-the-background-map)).
+- **Draw entrances at least 2 m wide and 1 m deep.** One drawn 1 m wide doesn't
+  count for people who are first seen straight in front of the door, and one
+  that is a single cell deep doesn't for the half metre right behind it, so they
+  appear up to 2 s later. And where a door leads into an Excluded area, an
+  entrance has to cover it, or a zone that reaches up to the door keeps whoever
+  has left for a minute or more ([configuration.md](configuration.md#grid-types)).
+- Troubleshooting has "Presence goes off while someone sits still".
+- FW1 build 99 was read again, and parts of it were run in an emulator: when a
+  person is first reported and what an entrance grid changes, what ends a
+  track, what the pet filter does to presence, which READs are harmful
+  (0x0143), the meaning of every byte of a target record, how the radar takes
+  its tilt out of a position, and why someone who has left can seem to stand in
+  the room for minutes
+  ([firmware.md](firmware.md#fw1-tracking-zone-detection),
+  [protocol.md](protocol.md)).
+
 ## 2027-01-01: v2.9.0
 
 Release v2.9.0.

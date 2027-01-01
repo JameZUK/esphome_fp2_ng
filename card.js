@@ -1232,7 +1232,7 @@ class AqaraFP2Card extends HTMLElement {
         h("span", { class: "calib-time", text: left != null && st.state === "running" ? `about ${Math.ceil(left / 1000)} s left` : `${elapsed} s` })));
       kids.push(h("div", { class: "calib-text", text: edge
         ? "One person walks to the far wall and along both side walls, into the corners. Everyone else stays out: the sensor follows one person."
-        : "Leave the room empty and keep fans and curtains as they usually are. People aren't shown while it runs." }));
+        : "Leave the room empty, also for 15 s after it ends, and keep fans and curtains as they usually are. People aren't shown while it runs." }));
       kids.push(h("div", { class: `calib-bar${pct == null ? " indeterminate" : ""}`, role: "progressbar", "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": pct ?? undefined },
         h("div", { class: "calib-fill", style: { width: `${pct ?? 30}%` } })));
       if (c.legacy) kids.push(h("div", { class: "hint small", text: "This sensor's firmware doesn't report progress: the map updates when it sends its result." }));
@@ -1507,7 +1507,7 @@ class AqaraFP2Card extends HTMLElement {
     els.ghost = h("button", {
       class: "icon-btn ghost",
       "aria-label": "Clear ghost targets",
-      title: "Clear ghost targets (Delete False Targets). It clears everyone tracked, real people too; they come back once they move",
+      title: "Clear ghost targets (Delete False Targets). It clears everyone tracked, real people too; someone who sits still may not come back until they move",
       hidden: true,
       onclick: () => {
         const id = this._resolve().roles.delete_false_targets;
@@ -3399,7 +3399,7 @@ class AqaraFP2Card extends HTMLElement {
 
     const calib = {
       edge: ["calibrate_edge", "One person walks to the far wall and along both side walls while it runs (about 30 s)."],
-      interference: ["calibrate_interference", "Leave the room empty while it runs (about 10 s)."],
+      interference: ["calibrate_interference", "Leave the room empty for 25 s: it runs for 8 s, then the radar learns what it sees as background."],
     }[e.layer];
     const calibEnt = calib && this._resolve().roles[calib[0]];
     if (e.layer !== "sensor" && e.layer !== "objects") children.push(h("div", { class: "row tools" },

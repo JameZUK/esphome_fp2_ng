@@ -300,8 +300,8 @@ never needs a radar OTA.
 - **Production-test reads.** Never READ 0x0302–0x0306 on a working unit.
   Their FW1 handlers (`0x25d14` and others) set `cfg+0x587` = 1, which stops
   the 0x0102 heartbeat and 0x0128 temperature. 0x0306 also sets test mode 2
-  and forces DSS sensitivity 3. `cfg+0x587` is in the saved config block, so
-  test mode may survive a reboot (UNVERIFIED).
+  and forces DSS sensitivity 3. `cfg+0x587` is in the saved config block, but
+  the boot code clears it (`0x2924`), so a radar restart ends test mode.
 - **Frames and heartbeat:** FW3 runs 70 ms frames (CONFIRMED,
   `frameCfg 0 2 48 0 70.00` at FW3 MSS `0x3033c`) and FW1 150 ms (LIKELY,
   from a `frameCfg` string and the 0.15 s dwell factor). Every image sends
@@ -340,10 +340,39 @@ from the tracker's full output, before the target filter (`0x20a98`), so a
   within 2 m to the side and 7 m out, outside entrance and interference
   cells). A frame with no still points allocates nothing.
 - **One per frame,** and none on every 10th frame.
+- **The first person in an empty room needs no proof:** the next frame with a
+  point confirms them (`0x774`), unless they are in an excluded cell, or an
+  entrance grid is in force and they weren't first seen at an entrance.
+  Everyone else does:
 - **Proof in 15 frames (about 2.2 s, `0x14250`):** points in at least 3
   frames (7 once it is 8 frames old), and a move of at least 0.5 m from where
   it started, unless it starts at a spot remembered from an earlier track.
   A new track that fails is deleted at frame 15.
+- **An entrance grid, drawn or learned, sets the proof:** 2 points (3 if
+  someone is tracked) for a track that starts at an entrance, but 5 in 7 frames
+  and a move of 1 m, or 12 and 0.5 m, for one that starts elsewhere.
+- **"At an entrance"** means: the cell where the track starts is an entrance,
+  or one of the four places 1 m to the side **and** 1 m nearer or further is.
+  So an entrance reaches 1 m into the room, but one drawn 1 m wide misses the
+  1 m straight in front of the door, and one that is a single cell (0.5 m) deep
+  misses the 0.5 m right behind it, however wide it is. Drawn 2 m wide and 1 m
+  deep it has no gap.
+
+Frames with points until a person is reported, from running build 99 in an
+emulator with made-up points (a frame is 149 ms):
+
+| Entrance grid | First seen | Walking speed | Alone | Someone else is tracked |
+|---------------|------------|---------------|-------|-------------------------|
+| none | anywhere | 1.2 / 0.7 / 0.3 m/s | 2 | 5–6 / 7–8 / 12–15 |
+| none | anywhere | stands still | 2 | never |
+| set | at an entrance | any | 2 | 4 |
+| set | elsewhere | 1.2 / 0.7 / 0.3 m/s | 7 / 12 / 12–15 | 8 / 13 / 13–15 |
+| set | elsewhere | stands still | never | never |
+
+So entrances that miss the place where people come into view make them appear
+up to 2 s later. Draw them at least 2 m wide, to both sides of the door, and two
+cells (1 m) deep, the doorway and the cell beyond it: cells outside the room
+cost nothing.
 
 ### Which points a track takes (`0x6834`)
 
@@ -370,7 +399,8 @@ build 99 still reported one in the normal track state. That is the
 
 A track that gets no points (dynamic or still) for 50 frames, about 7.5 s,
 is due for deletion when two or more people are tracked, or after 80 frames,
-about 12 s, when it is alone. What saves it:
+about 12 s, when it is alone. In an entrance cell it goes after 21 frames
+(3.1 s), whatever the zone. What saves it elsewhere:
 
 - **Inside a zone,** a keep-alive based on how often it had points over a
   long window, set by the zone's sensitivity (0x0151, cfg+0x5bc). The
@@ -384,13 +414,43 @@ about 12 s, when it is alone. What saves it:
   | 3 high | 400 frames (60 s) | 1% |
 
   A track born in the zone uses its own window (80 frames at the start,
-  growing toward 200, 400 or 2,000 frames by the zone's sensitivity) and
-  10%. With an entrance grid the thresholds shift
-  (0.5% over 2,000 frames at high).
+  growing with movement toward 200, 400 or 2,000 frames by the zone's
+  sensitivity) and 10%. With an entrance grid, a person first seen at an
+  entrance gets 200, 400 or 2,000 frames and 5%, 1% or 0.5%. A window that
+  isn't full yet counts as good, so a young track lasts longer than this. In an
+  emulator, someone who fell silent after 20 s in a zone at high sensitivity
+  was dropped after 86 s, after 70 s in it after 261 s.
 - **Zone type 39 (Bed, 0x0152)** at zone sensitivity 3 keeps a person who
   walked in, whatever the window says.
 - **Outside every zone** nothing saves it, unless another confirmed person
-  in the same zone (zone 0 counts) is within 2 m.
+  in the same zone (zone 0 counts) is within 2 m, or an entrance grid is in
+  force and it had points in 5% of the last 200 frames.
+
+**Walking out into an excluded area** doesn't end a track. The radar goes on
+reporting the last place in front of the excluded cells (`0xb6e4`), usually
+with the speed it had there, and if that
+is in a zone, the zone's keep-alive applies: 60 s at high sensitivity in the
+emulator, and 74 s on a device after someone had left through a door at the end
+of the zone. An entrance ends the track there too, because the two grids may
+overlap: with entrances over the doorway and the first metre of excluded cells
+beyond it, 5 s in the emulator.
+
+**Put back to an old place.** The radar can also move someone who is leaving
+back to where they last stood (`0x10aac`, debug text `Recover Old Position`).
+It takes three things: they had stayed within 0.5 m of that place for a while,
+they are on their way from it, and another track comes within 0.3 m of them for
+3 frames. A track that was never reported will do, such as a door that opens.
+If no points follow, the records repeat the old place with speed 0 for as long
+as the zone keeps it alive: in the emulator 58 s at high sensitivity, and nearly
+5 minutes with an entrance grid. Seen on a device: someone who had left through
+a door stood 1.5 m back in the room for 74 s. A long step back straight after a
+long step, then speed 0, gives it away.
+
+So a person who sits still outside every zone is gone after 12 s when they are
+alone, after 7.5 s when someone else is tracked too, and after up to 28 s with an
+entrance grid in force. Seen on a device on 2026-12-30, in a room without zones
+or entrances: all four tracks ended 13 to 15 s after their last record with a
+speed (records come every 0.75 s). A zone over the whole room prevents it.
 
 On 2026-12-01 every track lost in the living room was outside its one zone
 (Sofa, then at medium) when it went, 7–12 s after the person settled. The
@@ -399,24 +459,33 @@ person tracked in the Sofa zone stayed tracked all evening.
 ### Still for an hour (the background map)
 
 The tracker keeps a background map of 320 cells (`0x5b60`). It is learned
-for 80 frames after Calibrate Interference (`0x26a74`) and saved to flash;
-a cell seen in 64 of those frames becomes background. A point in a background
-cell weaker than the SNR learned there is dropped, and a point in a full
-background cell can't seed a track.
+for 80 frames after Calibrate Interference **and after Reset Absence**
+(`0x26a74`) and saved to flash. Each cell keeps the largest number of points
+it had in a frame, and their SNR; one with points in more than 64 of the frames
+is full. From then on that many points, if no stronger, are dropped there in
+every frame, and a point in a full cell can't seed a track.
 
 A track that stays within 0.15 m for 24,000 frames (about an hour) is treated
 as a ghost: it is deleted, unless another confirmed person in the same zone
 is within 2 m, and, when nobody is within 1 m of it, its cell is added to the
-background map. A Bed zone (type 39) is exempt. So run Calibrate Interference
-with the room empty, and expect a person who sat perfectly still for an hour
-to drop out.
+background map until the radar restarts. A Bed zone (type 39) is exempt. So
+expect a person who sat perfectly still for an hour to drop out.
+
+**Run Calibrate Interference and Reset Absence only with the room empty.** A
+person who is there is learned as background, and the radar doesn't see them on
+that spot any more, also after a restart. In an emulator, someone who stayed on
+their chair was lost for good 24 s after Reset Absence. No WRITE clears the map.
+Learning it again does, with the room empty for 12 s and no radar restart for
+17 s.
 
 ### Delete False Targets
 
 0x0160 with a track slot deletes that track if it is a confirmed, visible
 person (`0x14638`). The component's button sends every slot, so it removes
-everyone tracked, real people included. They are picked up again when they
-move.
+everyone tracked, real people included. Without an entrance grid, drawn or
+learned, they are back as soon as one frame has enough points of them, sitting
+or not. With one, or while someone else is tracked, they must move 0.5 to 1 m
+first.
 
 ## FW3 sleep and vital signs
 
@@ -567,11 +636,10 @@ fallback and the component's repair tool are in [radar-ota.md](radar-ota.md).
 | FW3 0x0171 polarity | LIKELY inverted | Forced to 1 when no target; the component still treats 1 as "in" |
 | The radar's update receiver | OPEN | Not in any program of the update file; LIKELY in the flash below it ([radar-ota.md](radar-ota.md#transfer)) |
 | `emulate_stock` | OPEN | Stock sends a startup burst too; re-test Sleep Monitoring without the option |
-| 0x0163 and silent presence | LIKELY | 0x0163's sensitivity override is the suspected cause of presence going quiet with all report-enables on; the component keeps it FALSE |
+| 0x0163 and silent presence | LIKELY | With the pet filter on, people first seen sitting or lying don't count for presence ([protocol.md](protocol.md#report-enables)); the component keeps it FALSE at boot |
 | Report-enable gating in FW2/FW3 | OPEN | Traced in FW1 only |
 | Work mode 5 | LIKELY | Ceiling-mount variant of FW1 |
 | FW3 learning trigger | OPEN | Not needed for vitals |
-| Production-test mode after reboot | UNVERIFIED | `cfg+0x587` is in the saved block |
 
 ## Other ways to get the data
 
