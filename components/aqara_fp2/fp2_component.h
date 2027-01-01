@@ -15,6 +15,7 @@
 
 #include "../aqara_fp2_accel/aqara_fp2_accel.h"
 #include "debug_server.h"
+#include "fp2_listener.h"
 #include "ghost_tracks.h"
 #include "radar_points.h"
 #include "radar_text.h"
@@ -651,6 +652,27 @@ public:
   }
   void set_radar_debug_sensor(text_sensor::TextSensor *sensor) { radar_debug_sensor_ = sensor; }
   void set_radar_debug_points(bool points) { radar_points_wanted_ = points; }
+
+  // For other components (fp2_listener.h).
+  // points: call its on_points() too, for which the radar has to send them.
+  void add_listener(FP2Listener *listener, bool points = false);
+  uint8_t get_mounting_position() const { return mounting_position_; }  // 1 wall, 2 left corner, 3 right corner
+  bool get_left_right_reverse() const { return left_right_reverse_; }
+  // As in the map: 16 x 20 cells. nullptr: there is none.
+  const GridMap *get_edge_grid() const { return has_edge_grid_ ? &edge_grid_ : nullptr; }
+  const GridMap *get_interference_grid() const { return has_interference_grid_ ? &interference_grid_ : nullptr; }
+  // The user's, or else (learned) those the radar learned
+  const GridMap *get_entry_exit_grid(bool learned = true) const {
+    return has_exit_grid_ ? &exit_grid_ : learned && has_learned_exit_grid_ ? &learned_exit_grid_ : nullptr;
+  }
+  const std::vector<FP2Zone *> &get_zones() const { return zones_; }
+  bool get_presence() const { return global_presence_active_; }  // what the radar says, false after it restarted
+  uint32_t get_radar_heard_ms() const { return last_radar_frame_millis_; }  // millis() when it last sent anything
+  bool sends_targets() const { return !fall_only_mode_active_ && !sleep_mode_active_; }  // in this operating mode
+  // A line of JSON for the debug port (DEBUG_CH_*). Ask first: building it takes time.
+  bool debug_port_wants(uint8_t channel) const { return debug_wants_(channel); }
+  void debug_port_send(uint8_t channel, const std::string &line) { debug_emit_(channel, line.c_str(), line.size()); }
+
   void set_operating_mode_select(FP2OperatingModeSelect *sel) {
     operating_mode_select_ = sel;
     sel->set_parent(this);
@@ -702,6 +724,12 @@ public:
   void trigger_interference_calibration();
   void clear_edge_calibration();
   GridMap default_edge_grid_() const;
+  void tracks_deleted() {  // tells the listeners
+#ifdef USE_FP2_TARGET_LISTENER
+    for (auto *listener : listeners_)
+      listener->on_tracks_deleted();
+#endif
+  }
   void trigger_delete_false_targets();
   void trigger_reset_absence();
   void clear_interference_calibration();
@@ -880,6 +908,9 @@ protected:
   void handle_report_(AttrId attr_id, const std::vector<uint8_t> &payload);
   void handle_location_tracking_report_(const std::vector<uint8_t> &payload);
   void check_people_count_(const std::vector<uint8_t> &targets);
+#ifdef USE_FP2_TARGET_LISTENER
+  void tell_targets_(const std::vector<uint8_t> &payload);  // the listeners
+#endif
   void handle_temperature_report_(const std::vector<uint8_t> &payload);
   void handle_response_(AttrId attr_id, const std::vector<uint8_t> &payload);
   void handle_reverse_read_request_(AttrId attr_id);
@@ -1021,19 +1052,34 @@ protected:
   void radar_text_publish_();
   bool radar_points_wanted_{false};  // radar_debug_points
   RadarPoints radar_points_;
+  std::vector<FP2Listener *> listeners_;
+  std::vector<FP2Listener *> point_listeners_;  // those of them that want the points
+  bool radar_points_off_{false};                // given up: no more points until the ESP32 restarts
+  uint8_t radar_points_failures_{0};            // within an hour...
+  uint32_t radar_points_failed_ms_{0};          // ...of this one
+  uint32_t radar_points_ms_{0};                 // the last frame's, or when they were asked for
+  bool listeners_want_points_() const {
+    return !point_listeners_.empty() && !radar_points_off_ && text_route_obstacle_() == nullptr;
+  }
+  void radar_points_failed_(const char *why);
   void radar_text_emit_(const std::string &line);  // to the debug port
   enum class TextRoute : uint8_t { NONE, MOVING, READY };
   TextRoute text_route_{TextRoute::NONE};  // since the radar's last start
   uint8_t text_route_step_{0};             // steps it has confirmed
   uint32_t text_route_started_ms_{0};
-  bool radar_text_sent_{false};            // the command that turns it on
+  // 0x0901, which says what the radar sends: 2 its text, and the points if the
+  // route has them, 3 only the points, 0 nothing
+  enum class RadarOutput : uint8_t { NOTHING = 0, TEXT = 2, POINTS = 3, UNKNOWN = 0xFF };
+  RadarOutput radar_output_{RadarOutput::UNKNOWN};  // as last told, since its last start
   uint32_t radar_text_asked_ms_{0};        // waiting for the first line since
   uint8_t radar_build_{0};                 // from its heartbeat
+  const char *text_route_obstacle_() const;  // why this radar can't send them; nullptr: it can
   void radar_text_loop_();
   void radar_text_refuse_(const char *why);
   void text_route_send_();
   void text_route_acked_(bool ok);
   void text_route_done_(bool points);
+  bool text_route_wants_points_() const { return radar_points_wanted_ || listeners_want_points_(); }
   void text_route_failed_();
   bool radar_text_log_frame_{false};     // this radar frame's tracks go to the log
   uint32_t radar_text_logged_ms_{0};
@@ -1361,6 +1407,7 @@ protected:
   uint8_t work_mode_repairs_{0};           // times in a row the selected mode was sent again
   void check_work_mode_(uint8_t work_mode);
   uint32_t init_burst_started_millis_{0};
+  uint32_t init_burst_done_millis_{0};
   std::vector<uint16_t> init_burst_dropped_;  // SubIDs the radar never ACKed
   void pop_command_();                     // pop the queue front; notices the end of the burst
   void init_burst_done_();

@@ -10,11 +10,13 @@ then **Configuration** and **Dashboard**. The rest is reference.
 | [install.md](install.md) | Back up the stock firmware, flash ESPHome, install the card, recover a bricked unit |
 | [ota-migration.md](ota-migration.md) | Move a stock FP2 to ESPHome over the air, without opening the case, and back to stock the same way (`fp2-migrate`, with a spare ESP32 board from macOS, Windows or Linux, or a Linux Wi-Fi adapter) |
 | [configuration.md](configuration.md) | Look up a YAML option or entity, set up zones and grids, pick an operating mode, set up sleep monitoring |
+| [room-occupancy.md](room-occupancy.md) | Keep the light on over somebody who sits still, and turn it off soon after they have left (experimental) |
 | [light-check.md](light-check.md) | Switch the light on again when the room stays dark although somebody has come in, with an FP2 or other sensors |
 | [dashboard.md](dashboard.md) | Use the Lovelace card and its map editor, set up live tracking and choose if positions are recorded, see what the radar sees in the radar viewer, build a dashboard, call the map API |
+| [people-tracker.md](people-tracker.md) | Count several people who are near each other (experimental) |
 | [naming.md](naming.md) | Choose a unit's names, have Home Assistant connect by name rather than IP, rename a unit that is in use |
 | [factory-data.md](factory-data.md) | Check or restore the per-unit calibration (`fctry` partition) |
-| [home-assistant.md](home-assistant.md) | Install the Aqara FP2 integration (it includes the card), keep long heat-map history, keep live positions out of the database, fetch radar firmware from your Aqara account |
+| [home-assistant.md](home-assistant.md) | Install the Aqara FP2 integration (it includes the card), have a light follow the room, keep long heat-map history, keep live positions out of the database, fetch radar firmware from your Aqara account |
 | [radar-ota.md](radar-ota.md) | Update or repair the radar's own firmware |
 | [troubleshooting.md](troubleshooting.md) | Fix a symptom, or check the known limitations |
 

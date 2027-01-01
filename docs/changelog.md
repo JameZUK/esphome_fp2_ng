@@ -58,15 +58,30 @@ Compared with upstream it:
 - `light_check`, a component of its own: notices that the light didn't come on
   when somebody walked in, and switches it on again. It works with any presence
   sensor and light sensor ([light-check.md](light-check.md)).
+- **Room Occupancy** (experimental): `aqara_fp2_room_occupancy` says whether
+  somebody is in the room, also when the radar has lost them because they sit
+  still. Whoever walks out counts for one minute more, whoever fades inside for
+  the hold time of that place. `staying` tells who has stopped from who only
+  passes through. It is a component of its own, and nothing changes without it
+  ([room-occupancy.md](room-occupancy.md)).
 - `fine_zones`: zones of any shape, given by their corners in cm, for places
   that the radar's 50 cm cells can't tell apart, such as a toilet and the sink
   beside it ([configuration.md](configuration.md#fine-zones)).
+- **People tracker** (experimental): `aqara_fp2_people_tracker` is a second
+  tracker, on the ESP32, which keeps several people apart better than the
+  radar's own. It reports how many are in the room and where, next to the
+  radar's values. It is a component of its own, and nothing changes without it
+  ([people-tracker.md](people-tracker.md)).
 - Card: **Suggest zones** in the map editor adds draft zones where the heat map
   shows that people stay, each with a name, a sensitivity and the reason. Check
   them, then save. It needs `occupancy_heatmap` and 3 days of data. Days from
   before the sensor's mount, mirror or position changed don't count; the
   integration's heat-map history notes the first two
   ([dashboard.md](dashboard.md#suggest-zones)).
+- For developers: a component of its own can
+  [follow the radar](development.md#a-component-that-follows-the-radar). It
+  gets every single point and everybody the radar follows, and learns when the
+  radar restarts.
 
 **Fixed**
 

@@ -47,6 +47,9 @@ forgets somebody who keeps still after 3 s.
 - **The radar has learned them as background.** That happens when Reset
   Absence or Calibrate Interference runs while someone is in the room. Press
   **Reset Absence** again with the room empty, and leave it empty for 17 s.
+- **A light can follow [Room Occupancy](room-occupancy.md) instead**
+  (experimental). It goes on counting people whom the radar has lost, and
+  notices when they walk out.
 
 ### Room boundaries: "no usable result"
 Calibrate Room Boundaries (the editor's **Auto-detect** for Excluded) ended
