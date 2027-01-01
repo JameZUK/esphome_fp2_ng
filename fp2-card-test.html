@@ -12,8 +12,10 @@
       It stubs the Home Assistant elements the card uses, and fakes the sensor:
       entities, two people walking around, and the get/set_map_config actions.
       It also answers the Aqara FP2 integration's commands; add ?standalone to
-      the URL for the card on its own, without the integration, and ?radar for
-      the radar viewer with a fake radar.
+      the URL for the card on its own, without the integration, ?radar for the
+      radar viewer with a fake radar, ?history=1 for a heat map that started 1
+      day ago, and ?moved=12 for a sensor that hung in a corner until 12 days
+      ago, when everything was on the other side of the map.
       Like the sensor, it keeps full 20-row grids (the room here ends at 9 m,
       with an entrance at 8 m) and reports them as *_full; set
       window.__noFull = true in the console for a sensor that leaves them out.
@@ -47,6 +49,7 @@
       <button data-mode="Sleep Monitoring">Sleep mode</button>
       <button id="pause">Pause people</button>
       <button id="nosave">Toggle set_map_config</button>
+      <button id="heatmap">Toggle heat map</button>
       <button id="archive">Toggle heat-map archive</button>
       <button id="record">Toggle position recording</button>
     </div>
@@ -217,6 +220,21 @@
         "cloth_drying_area", "green_plant_area", "leisure_area", "dressing_table", "closet", "desk", "deck_chair", "wardrobe", "bed",
         "dining_table", "refrigerator", "wine_cabinet", "shower_area", "bathtub_area", "toilet_area", "wash_basin", "cooking_area",
         "conference_table", "negotiation_area", "office_cubicle", "rest_area", "stairs", "corridor", "intersection"];
+      // When the mount or the mirror last changed: the integration knows both,
+      // the recorder has the history of the Mounting Position entity.
+      const movedDays = Number(new URLSearchParams(location.search).get("moved"));
+      let moved = movedDays ? Date.now() - movedDays * 86400e3 : 0;
+      const mountRow = (s, t) => ({ s, lu: t / 1000 });
+      const mountHistory = movedDays
+        ? [mountRow("left_upper_corner", moved - 86400e3), mountRow("wall", moved), mountRow("unavailable", Date.now() - 3600e3), mountRow("wall", Date.now() - 3540e3)]
+        : [mountRow("wall", Date.now() - 86400e3)];
+      function hang(mount, lr) {
+        if (mount === fw.mount && lr === fw.lr) return;
+        Object.assign(fw, { mount, lr });
+        moved = Date.now();
+        mountHistory.push(mountRow(MOUNT_NAMES[mount], moved));
+        set("sensor.fp2_bedroom_mounting_position", MOUNT_NAMES[mount]);
+      }
       // Mirrors FP2Component::apply_map_json_.
       function setMap(cfgStr) {
         let cfg;
@@ -227,7 +245,7 @@
           fw.zoneOverride = fw.yamlLabels.map(() => false);
           fw.labels = fw.yamlLabels.map(() => null);
           fw.types = [...fw.yamlTypes];
-          fw.mount = "wall"; fw.lr = false;
+          hang("wall", false);
           fw.settings = JSON.parse(JSON.stringify(fw.yamlSettings));
           return { success: true, map: mapJson() };
         }
@@ -235,8 +253,7 @@
         const keepFar = (v, cur) => (v.length === 80 ? v.toLowerCase() : v.toLowerCase() + cur.slice(56));
         if ("mounting_position" in cfg && !MOUNT_NAMES[cfg.mounting_position]) return { success: false, error: "mounting_position must be wall, left_corner or right_corner" };
         if ("left_right_reverse" in cfg && typeof cfg.left_right_reverse !== "boolean") return { success: false, error: "left_right_reverse must be true or false" };
-        if ("mounting_position" in cfg) fw.mount = cfg.mounting_position.replace("_upper", "");
-        if ("left_right_reverse" in cfg) fw.lr = cfg.left_right_reverse;
+        hang(cfg.mounting_position?.replace("_upper", "") ?? fw.mount, cfg.left_right_reverse ?? fw.lr);
         const RANGES = { presence_sensitivity: [1, 3], fall_detection_sensitivity: [0, 3], sleep_mount_position: [0, 3], sleep_bed_height: [1, 150], overhead_height: [150, 400] };
         for (const [k, v] of Object.entries(cfg.settings || {})) {
           if (k === "sleep_zone_size") {
@@ -286,6 +303,7 @@
         "sensor.fp2_bedroom_bed_people_count": "Bed People Count", "sensor.fp2_bedroom_bed_posture": "Bed Posture",
         "binary_sensor.fp2_bedroom_desk_presence": "Desk Presence",
         "sensor.fp2_bedroom_occupancy_heatmap": "Occupancy Heatmap",
+        "sensor.fp2_bedroom_mounting_position": "Mounting Position", "button.fp2_bedroom_confirm_position": "Confirm Position",
         "update.fp2_bedroom_radar_firmware": "Radar Firmware",
       };
       const states = {};
@@ -338,6 +356,8 @@
       set("sensor.fp2_bedroom_bed_posture", "none");
       set("binary_sensor.fp2_bedroom_desk_presence", "off");
       set("sensor.fp2_bedroom_occupancy_heatmap", "AQAAPA==");
+      set("sensor.fp2_bedroom_mounting_position", "wall");
+      set("button.fp2_bedroom_confirm_position", "unknown");
       set("update.fp2_bedroom_radar_firmware", "off", { installed_version: "100", latest_version: "100", in_progress: false, title: "Aqara FP2 radar firmware" });
 
       // ---- heat-map history: minute summaries in the device's format ----
@@ -368,12 +388,14 @@
         [DOOR, [295, 445], [270, 410]],                // door to chair
         [[20, 150], [-60, 85]],                        // bed to wardrobe
       ];
+      const historyDays = Number(new URLSearchParams(location.search).get("history")) || Infinity;
       function heatHistory(startMs, endMs) {
+        startMs = Math.max(startMs, Date.now() - historyDays * 86400e3);
         const rows = [];
-        let seq = 0, rnd = 12345;
+        let seq = 0, rnd = 12345, other = false; // other: on the other side of the map
         const rand = () => ((rnd = (rnd * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
         const g = (mu, sd) => mu + sd * (rand() + rand() + rand() - 1.5) * 1.4;
-        const add = (e, x, y, posture, secs) => { if (y >= 0 && y < 600 && x > -400 && x < 400) e.push([hc(x, y), posture, secs]); };
+        const add = (e, x, y, posture, secs) => { if (y >= 0 && y < 600 && x > -400 && x < 400) e.push([hc(other ? -x : x, y), posture, secs]); };
         const at = (e, [x, y, sx, sy], posture, secs) => add(e, g(x, sx), g(y, sy), posture, secs);
         const walk = (e, path) => {
           const jx = g(0, 4), jy = g(0, 4);
@@ -388,6 +410,7 @@
           const wake = lieIn ? 8.5 : 7, bed = lateNight ? 24 : 23.25;
           const asleep = h < wake || h >= bed;  // Friday and Saturday: bed at midnight
           const e = [];
+          other = t < moved;
           if (asleep) {
             at(e, SPOTS.bedA, LIE, 52 + Math.floor(rand() * 8));
             if (rand() < 0.9) at(e, SPOTS.bedB, LIE, 50 + Math.floor(rand() * 10));
@@ -587,7 +610,13 @@
                 profile: [...profile].map(([k, v]) => [...k.split(",").map(Number), v]),
               };
             }
+            if (msg.type === "aqara_fp2/mount_since") {
+              // Mirrors the integration, which notices a change at most an hour later.
+              if (!archiveEnabled || window.__noMountSince) throw { code: "unknown_command", message: "Unknown command." };
+              return { entity_id: msg.entity_id, since: moved ? new Date(Math.ceil(moved / 3600e3) * 3600e3).toISOString() : null };
+            }
             if (msg.type !== "history/history_during_period") throw { code: "unknown_command", message: "Unknown command." };
+            if (msg.entity_ids[0] === "sensor.fp2_bedroom_mounting_position") return { [msg.entity_ids[0]]: mountHistory };
             const start = Math.max(Date.parse(msg.start_time), Date.now() - 12 * 86400e3); // pretend the recorder keeps 12 days
             return { [msg.entity_ids[0]]: heatHistory(start, Date.parse(msg.end_time)) };
           },
@@ -655,6 +684,13 @@
       document.getElementById("theme").onclick = () => { document.body.classList.toggle("dark"); document.body.classList.toggle("light"); };
       document.getElementById("width").onclick = () => document.getElementById("host").classList.toggle("narrow");
       document.getElementById("pause").onclick = () => (paused = !paused);
+      document.getElementById("heatmap").onclick = () => {
+        const id = "sensor.fp2_bedroom_occupancy_heatmap";
+        if (ents[id]) { delete ents[id]; delete states[id]; }
+        else { ents[id] = "Occupancy Heatmap"; set(id, "AQAAPA=="); }
+        log(`heat map ${ents[id] ? "on" : "off"}`);
+        push();
+      };
       document.getElementById("archive").onclick = () => { archiveEnabled = !archiveEnabled; log(`heat-map archive ${archiveEnabled ? "on" : "off"}`); push(); };
       document.getElementById("record").onclick = () => setRecorded(!recorded);
       document.getElementById("nosave").onclick = () => { saveEnabled = !saveEnabled; log(`set_map_config ${saveEnabled ? "on" : "off"}`); push(); };

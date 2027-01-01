@@ -10,8 +10,9 @@ keep_days option says (0 keeps everything).
 Storage: one Store per UTC month, `aqara_fp2.heatmap.<entry_id>.<YYYY-MM>`,
 {"hours": {"<epoch hour>": "<base64 of 4-byte big-endian entries
 cell << 22 | posture << 20 | seconds>"}}, plus a meta Store with a summary of
-every month (so coverage needs no month loaded) and the backfill marker. Only
-the months that change are written, after a delay.
+every month (so coverage needs no month loaded), the backfill marker, and the
+sensor's mount with the hour it changed. Only the months that change are
+written, after a delay.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from homeassistant.components import websocket_api
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import CONF_ENTITY_ID, EVENT_HOMEASSISTANT_STOP, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import Event, EventStateChangedData, HomeAssistant, State, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv, entity_registry as er
 from homeassistant.helpers import device as device_helper
 from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
@@ -35,6 +37,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .const import CONF_ENTITY_UUID, CONF_KEEP_DAYS, CONF_KIND, DEFAULT_KEEP_DAYS, DOMAIN, KIND_HEATMAP
+from .map_actions import ESPHOME, map_action_prefix
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -125,6 +128,10 @@ class HeatmapArchive:
         # sends the current summary again with a new last_updated; the text is
         # the same, so it isn't counted twice. Saved with the archive.
         self._last_summary: str | None = None
+        # The mounting position and the mirror the sensor had when last asked,
+        # and the first whole hour since they last changed.
+        self._mount: list[Any] | None = None
+        self.mount_since: int | None = None
         # The history sensor goes on the FP2's own device. Newer Home Assistant
         # links through device_entry; older versions through device_info.
         self.device_entry = None
@@ -217,7 +224,7 @@ class HeatmapArchive:
 
     def _meta_payload(self) -> dict[str, Any]:
         return {"format": FORMAT_VERSION, "months": self._summary, "backfilled_until": self.backfilled_until,
-                "last_summary": self._last_summary}
+                "last_summary": self._last_summary, "mount": self._mount, "mount_since": self.mount_since}
 
     async def async_save_now(self) -> None:
         for month in sorted(self._dirty):
@@ -230,6 +237,8 @@ class HeatmapArchive:
         self._summary = {m: dict(v) for m, v in (meta.get("months") or {}).items()}
         self.backfilled_until = meta.get("backfilled_until")
         self._last_summary = meta.get("last_summary")
+        self._mount = meta.get("mount")
+        self.mount_since = meta.get("mount_since")
         now_hour = int(dt_util.utcnow().timestamp()) // 3600
         await self._ensure_month(month_of_hour(now_hour))
         await self.async_prune()
@@ -277,6 +286,36 @@ class HeatmapArchive:
         new = event.data["new_state"]
         if new is not None:
             self.hass.async_create_task(self.async_add_state(new), eager_start=True)
+
+    # ----- mount -----
+
+    async def async_check_mount(self) -> None:
+        """Ask the sensor for its mount, and note when it isn't the one from before.
+
+        With another mounting position or mirror, the same cell is another place
+        in the room. Neither leaves a trace in the summaries, and the mirror has
+        no entity. Only an answer counts: a sensor that is offline or restarting
+        gives none, and hasn't changed.
+        """
+        entity = er.async_get(self.hass).async_get(self.entity_id or "")
+        prefix = map_action_prefix(self.hass, entity.device_id) if entity and entity.device_id else None
+        if prefix is None:
+            return
+        try:
+            answer = await self.hass.services.async_call(
+                ESPHOME, f"{prefix}_get_map_config", blocking=True, return_response=True
+            )
+        except HomeAssistantError:
+            return
+        if not answer or "mounting_position" not in answer:
+            return
+        mount = [answer["mounting_position"], bool(answer.get("left_right_reverse"))]
+        if mount == self._mount:
+            return
+        if self._mount is not None:  # else it is the first one known, not a change
+            self.mount_since = int(dt_util.utcnow().timestamp()) // 3600 + 1
+        self._mount = mount
+        self._meta_store.async_delay_save(self._meta_payload, SAVE_DELAY)
 
     # ----- backfill -----
 
@@ -475,6 +514,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     archive._unsubs.append(async_track_time_interval(hass, daily, timedelta(days=1)))
 
+    async def hourly(_now) -> None:
+        await archive.async_check_mount()
+
+    archive._unsubs.append(async_track_time_interval(hass, hourly, timedelta(hours=1)))
+    entry.async_create_background_task(hass, archive.async_check_mount(), f"{DOMAIN} mount check")
+
     async def on_stop(_event) -> None:
         await archive.async_save_now()
 
@@ -545,6 +590,20 @@ async def ws_heatmap(hass: HomeAssistant, connection: websocket_api.ActiveConnec
     )
 
 
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/mount_since", vol.Required("entity_id"): cv.entity_id})
+@websocket_api.async_response
+async def ws_mount_since(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Since when the sensor has had its present mount, or None if no change is known."""
+    archive = _find_archive(hass, msg["entity_id"])
+    if archive is None:
+        connection.send_error(msg["id"], "not_found", f"No heat-map history is kept for {msg['entity_id']}")
+        return
+    await archive.async_check_mount()  # it may have changed since the last hourly check
+    since = archive.mount_since
+    connection.send_result(msg["id"], {"entity_id": msg["entity_id"], "since": None if since is None else hour_iso(since)})
+
+
 @callback
 def async_register_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_heatmap)
+    websocket_api.async_register_command(hass, ws_mount_since)

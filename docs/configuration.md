@@ -180,6 +180,8 @@ aqara_fp2_accel:
   you have drawn the map for a new position; saving a map doesn't do it for
   you. It averages ten steady seconds. If there are none within a minute, it
   keeps the old reference and logs a warning. Automations use `button.press`.
+  The card's [Suggest zones](dashboard.md#suggest-zones) leaves out the days
+  before the last press.
 - **Unknown** means that there is no reference yet, or that the accelerometer
   has given no usable reading for a minute.
 

@@ -61,6 +61,12 @@ Compared with upstream it:
 - `fine_zones`: zones of any shape, given by their corners in cm, for places
   that the radar's 50 cm cells can't tell apart, such as a toilet and the sink
   beside it ([configuration.md](configuration.md#fine-zones)).
+- Card: **Suggest zones** in the map editor adds draft zones where the heat map
+  shows that people stay, each with a name, a sensitivity and the reason. Check
+  them, then save. It needs `occupancy_heatmap` and 3 days of data. Days from
+  before the sensor's mount, mirror or position changed don't count; the
+  integration's heat-map history notes the first two
+  ([dashboard.md](dashboard.md#suggest-zones)).
 
 **Fixed**
 

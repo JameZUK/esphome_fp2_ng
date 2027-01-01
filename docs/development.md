@@ -37,6 +37,7 @@ esphome_fp2_ng/
 ├── tests/ghost_tracks/          # tests for still_timeout, interference_timeout and ghost_timeout (g++)
 ├── tests/light_check/           # tests for light_check (g++)
 ├── tests/fine_zones/            # tests for fine_zones (g++)
+├── tests/card/                  # tests for the card's Suggest zones (Node.js)
 ├── .github/workflows/           # CI: hassfest, HACS validation, tests, card copy check
 ├── card.js                      # Lovelace card (HACS frontend plugin, see hacs.json)
 ├── fp2-card-test.html           # card test page with a fake Home Assistant and sensor
@@ -259,6 +260,13 @@ and needs only g++:
 
 ```bash
 python3 -m unittest tests.fine_zones.test_fine_zones
+```
+
+The card's **Suggest zones** has its own tests, on made-up rooms. They need
+only Node.js:
+
+```bash
+python3 -m unittest tests.card.test_suggest_zones
 ```
 
 The integration serves its own copy of the card. After changing `card.js`,
