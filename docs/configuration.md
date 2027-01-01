@@ -903,6 +903,10 @@ a big difference:
   no longer start a track. A `bed` zone is exempt. Calibrate Interference
   relearns that background, so run it with the room empty.
 
+The experimental [people tracker](people-tracker.md) is a component of its own
+that counts people by itself, from every single point the radar sees. It keeps
+people apart who stand or sit near each other.
+
 ### Report enables
 
 The radar sends some reports only when asked. The component asks only for

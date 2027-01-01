@@ -20,6 +20,11 @@ esphome_fp2_ng/
 │   │   │                        # it, without ESPHome includes
 │   │   ├── fine_zones.h         # fine_zones: who is in which, without ESPHome includes
 │   │   └── partitions_fp2.csv   # 16 MB partition table (keeps mcu_ota and fctry)
+│   ├── aqara_fp2_people_tracker/
+│   │   ├── __init__.py          # schema of the people tracker
+│   │   ├── people_tracker.h/.cpp  # finds and follows people; nothing of ESPHome in it
+│   │   ├── people_counter.h     # when the count is known, and when it isn't
+│   │   └── aqara_fp2_people_tracker.h/.cpp  # connects it to aqara_fp2 and the entities
 │   ├── aqara_fp2_accel/
 │   │   ├── __init__.py          # accelerometer and light sensor schema
 │   │   ├── aqara_fp2_accel.h
@@ -35,6 +40,7 @@ esphome_fp2_ng/
 ├── firmware/radar/manifest.json # the update entity's default manifest
 ├── tests/aqara_fp2/             # tests for that integration (pytest)
 ├── tests/aqara_fp2_accel/       # tests for the accelerometer logic (g++)
+├── tests/people_tracker/        # tests for the people tracker, on pretend people (g++)
 ├── tests/ghost_tracks/          # tests for still_timeout, interference_timeout and ghost_timeout (g++)
 ├── tests/light_check/           # tests for light_check (g++)
 ├── tests/fine_zones/            # tests for fine_zones (g++)
@@ -374,6 +380,8 @@ YAML and listens only while its switch is on.
   - `targets`: `targets` is a list of `{slot,x,y,z,spd,snr,st,pos,z_id}`
     (the 0x0117 fields; see [protocol.md](protocol.md#target-records-0x0117));
     in Sleep Monitoring, `mode:"sleep"` and `{slot,x,y}`.
+  - `tracked_people`, on the channel `targets`: what the
+    [people tracker](people-tracker.md#what-it-reports) sees.
   - events: `presence`, `motion`, `zone_presence`, `zone_motion`, `people`,
     `posture`, `vitals`, `temp`, `debug`.
   - `rx` / `tx`: `hex`, the bytes as upper-case hex with no separators. An

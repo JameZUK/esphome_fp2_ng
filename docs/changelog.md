@@ -61,6 +61,11 @@ Compared with upstream it:
 - `fine_zones`: zones of any shape, given by their corners in cm, for places
   that the radar's 50 cm cells can't tell apart, such as a toilet and the sink
   beside it ([configuration.md](configuration.md#fine-zones)).
+- **People tracker** (experimental): `aqara_fp2_people_tracker` is a second
+  tracker, on the ESP32, which keeps several people apart better than the
+  radar's own. It reports how many are in the room and where, next to the
+  radar's values. It is a component of its own, and nothing changes without it
+  ([people-tracker.md](people-tracker.md)).
 - Card: **Suggest zones** in the map editor adds draft zones where the heat map
   shows that people stay, each with a name, a sensitivity and the reason. Check
   them, then save. It needs `occupancy_heatmap` and 3 days of data. Days from
