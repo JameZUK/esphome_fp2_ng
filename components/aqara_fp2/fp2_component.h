@@ -15,6 +15,7 @@
 
 #include "../aqara_fp2_accel/aqara_fp2_accel.h"
 #include "debug_server.h"
+#include "radar_points.h"
 #include "radar_text.h"
 
 #ifdef USE_FP2_RADAR_UPDATE
@@ -621,6 +622,7 @@ public:
     sw->set_parent(this);
   }
   void set_radar_debug_sensor(text_sensor::TextSensor *sensor) { radar_debug_sensor_ = sensor; }
+  void set_radar_debug_points(bool points) { radar_points_wanted_ = points; }
   void set_operating_mode_select(FP2OperatingModeSelect *sel) {
     operating_mode_select_ = sel;
     sel->set_parent(this);
@@ -988,6 +990,9 @@ protected:
   text_sensor::TextSensor *radar_debug_sensor_{nullptr};  // every line, for the card's radar viewer
   RadarTextBatch radar_text_batch_;
   void radar_text_publish_();
+  bool radar_points_wanted_{false};  // radar_debug_points
+  RadarPoints radar_points_;
+  void radar_text_emit_(const std::string &line);  // to the debug port
   enum class TextRoute : uint8_t { NONE, MOVING, READY };
   TextRoute text_route_{TextRoute::NONE};  // since the radar's last start
   uint8_t text_route_step_{0};             // steps it has confirmed
@@ -999,6 +1004,7 @@ protected:
   void radar_text_refuse_(const char *why);
   void text_route_send_();
   void text_route_acked_(bool ok);
+  void text_route_done_(bool points);
   void text_route_failed_();
   bool radar_text_log_frame_{false};     // this radar frame's tracks go to the log
   uint32_t radar_text_logged_ms_{0};

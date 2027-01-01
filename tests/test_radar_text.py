@@ -22,7 +22,7 @@ int main(int argc, char **argv) {
   RadarText text;
   int c;
   if (argc > 1 && std::string(argv[1]) == "route") {
-    for (uint8_t i = 0; i < RadarTextRoute::STEPS; i++) {
+    for (uint8_t i = 0; i < (argc > 2 ? RadarTextRoute::STEPS_WITH_POINTS : RadarTextRoute::STEPS); i++) {
       const auto step = RadarTextRoute::step(i);
       printf("%04x %04x\n", step.attr, step.value);
     }
@@ -71,8 +71,8 @@ def decode(tmp_path_factory: pytest.TempPathFactory):
         out = subprocess.run([folder / "main", str(gap)], input=data, capture_output=True, check=True).stdout.decode("ascii")
         return [(int(at), text) for at, text in (state.split("|", 1) for state in out.split("\x1e")[:-1])]
 
-    def route() -> tuple[list[tuple[int, int]], int]:
-        out = subprocess.run([folder / "main", "route"], capture_output=True, text=True, check=False)
+    def route(*points: str) -> tuple[list[tuple[int, int]], int]:
+        out = subprocess.run([folder / "main", "route", *points], capture_output=True, text=True, check=False)
         return [tuple(int(v, 16) for v in line.split()) for line in out.stdout.splitlines()], out.returncode
 
     run.states = states
@@ -80,9 +80,20 @@ def decode(tmp_path_factory: pytest.TempPathFactory):
     return run
 
 
-def test_route_changes_two_bytes(decode) -> None:
+TEXT_BYTES = [(0x000083EF, 0xE0), (0x0802D96C, 0x28)]
+
+
+@pytest.mark.parametrize(
+    ("option", "expected"),
+    [
+        ([], TEXT_BYTES),
+        # The task must be changed before the last byte wakes it.
+        (["points"], [*TEXT_BYTES, (0x0001B246, 0xD5), (0x0001B247, 0xE7), (0x000187A3, 0xD0)]),
+    ],
+)
+def test_route_changes_only_these_bytes(decode, option: list[str], expected: list[tuple[int, int]]) -> None:
     """The commands against what the radar's handlers do with them (docs/protocol.md)."""
-    commands, save_blocked = decode.route()
+    commands, save_blocked = decode.route(*option)
     pointer = bytearray(b"\xff" * 4)  # as found on a sensor: anything
     written = []
     for attr, value in commands:
@@ -93,7 +104,7 @@ def test_route_changes_two_bytes(decode) -> None:
         else:
             assert attr == 0x0203 and value <= 0xFF
             written.append((int.from_bytes(pointer, "little") + 7, value))
-    assert written == [(0x000083EF, 0xE0), (0x0802D96C, 0x28)]
+    assert written == expected
     # The save is blocked by the first write, straight after the pointer is set.
     assert [attr for attr, _ in commands[:save_blocked]] == [0x0152] * 4 + [0x0203]
 
@@ -144,8 +155,9 @@ def test_other_text(decode) -> None:
     assert decode(b"a\xc4\xe3\x01b\n") == [(EVENT, r"a\xC4\xE3\x01b")]
 
 
-def test_noise_at_a_radar_restart_is_dropped(decode) -> None:
-    assert decode(b"\xff\nPose:2\n") == [(EVENT, "Pose:2")]
+def test_noise_is_dropped(decode) -> None:
+    assert decode(b"\xff\nPose:2\n") == [(EVENT, "Pose:2")]  # a radar restart
+    assert decode(b"U\x00\x10\x3e\x12abc\nPose:2\n") == [(EVENT, "Pose:2")]  # the rest of a damaged frame
 
 
 def test_a_line_without_an_end_is_cut(decode) -> None:
