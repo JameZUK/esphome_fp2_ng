@@ -15,6 +15,7 @@ esphome_fp2_ng/
 │   │   ├── fp2_component.cpp    # UART protocol, init, report handlers, map API,
 │   │   │                        # radar OTA, debug-port glue
 │   │   ├── debug_server.cpp/.h  # the encrypted debug port (Noise, channels, commands)
+│   │   ├── fp2_listener.h       # for other components that follow the radar
 │   │   ├── ghost_tracks.h       # still_timeout, interference_timeout, ghost_timeout: which track has nobody in
 │   │   │                        # it, without ESPHome includes
 │   │   ├── fine_zones.h         # fine_zones: who is in which, without ESPHome includes
@@ -186,6 +187,44 @@ Then document the SubID in [protocol.md](protocol.md) and the change in
   uint16_t row_val = (grid[row * 2] << 8) | grid[row * 2 + 1];
   bool active = (row_val & (1 << (15 - col))) != 0;   // col 0–15, row 0–19
   ```
+
+## A component that follows the radar
+
+Logic that works with what the radar sends can be a component of its own. It
+then changes without touching `aqara_fp2`. It implements `FP2Listener`
+(`fp2_listener.h`) and registers itself before `setup()`:
+
+```cpp
+class MyComponent : public Component, public aqara_fp2::FP2Listener {
+ public:
+  void set_parent(aqara_fp2::FP2Component *parent) {
+    parent_ = parent;
+    parent->add_listener(this, true);  // true: on_points() too
+  }
+  void on_points(const aqara_fp2::RadarPointFrame &frame) override;
+  void on_radar_lost() override;
+  // ...
+};
+```
+
+- **`on_points()`** gets the points of every radar frame, every 150 ms and also
+  when there are none, in metres and radians. They are gone after the call. The
+  radar only sends them if a listener asks for them (or `radar_debug_points`
+  does), in Zone Detection with radar build 99 or 100. They start about 8 s
+  after the radar's settings. If they stop, the component restarts the radar to
+  start them again. The third time within an hour it gives up: that restart
+  brings the radar back without them, until the ESP32 restarts.
+- **`on_radar_lost()`**: the radar restarts, changes its operating mode, or its
+  points stopped coming. Forget what it said about the room.
+- **The map:** `get_edge_grid()`, `get_interference_grid()` and
+  `get_entry_exit_grid()` return the grids as they are now, or `nullptr`.
+  `get_mounting_position()` and `get_left_right_reverse()` say how the sensor
+  hangs. The card can change all of them while the sensor runs.
+- **The debug port:** `debug_port_wants(channel)` and `debug_port_send(channel,
+  line)` put a line of JSON on one of its channels.
+
+Everything happens in the main loop. A call that takes longer than a few
+milliseconds delays the radar's reports.
 
 ## I2C bus sharing
 

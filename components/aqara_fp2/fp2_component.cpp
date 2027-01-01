@@ -416,14 +416,11 @@ bool FP2Component::set_radar_debug(bool enabled) {
     return false;
   }
   radar_debug_ = enabled;
+  radar_points_.want_line(enabled && radar_points_wanted_);
   radar_text_.clear();
-  radar_points_.clear();
   radar_text_batch_.clear();
   radar_text_asked_ms_ = 0;
-  radar_text_sent_ = false;
-  if (!enabled && text_route_ == TextRoute::READY)
-    enqueue_command_(OpCode::WRITE, AttrId::RADAR_TEXT_OUTPUT, (uint8_t) 0);
-  return true;  // radar_text_loop_() turns it on
+  return true;  // radar_text_loop_() tells the radar
 }
 
 void FP2Component::radar_text_refuse_(const char *why) {
@@ -433,8 +430,45 @@ void FP2Component::radar_text_refuse_(const char *why) {
   radar_debug_switch_->publish_state(false);
 }
 
-// Gets the text started once the radar runs with its settings, and again after
-// each radar restart.
+void FP2Component::add_listener(FP2Listener *listener, bool points) {
+  listeners_.push_back(listener);
+  if (points) {
+    point_listeners_.push_back(listener);
+    radar_points_.want_frames();
+  }
+}
+
+const char *FP2Component::text_route_obstacle_() const {
+  if (reset_pin_ == nullptr)
+    return "it needs the radar's reset_pin";
+  if (active_scene_mode_ != 3)
+    return "it needs the Zone Detection operating mode";
+  if (!RadarTextRoute::knows(radar_build_))
+    return "it needs radar firmware build 99 or 100";
+  return nullptr;
+}
+
+// The points a listener needs stopped, or never came. The radar can only start
+// them afresh after a restart, and that costs presence a few seconds. So not for
+// ever: presence matters more.
+void FP2Component::radar_points_failed_(const char *why) {
+  const uint32_t now = millis();
+  if (radar_points_failures_ == 0 || now - radar_points_failed_ms_ > 3600000UL) {
+    radar_points_failures_ = 0;
+    radar_points_failed_ms_ = now;
+  }
+  if (++radar_points_failures_ < 3) {
+    ESP_LOGW(TAG, "Radar points: %s. Restarting the radar", why);
+  } else {
+    radar_points_off_ = true;
+    ESP_LOGE(TAG, "Radar points: %s, for the third time within an hour. Off until the ESP32 restarts", why);
+  }
+  pulse_radar_reset_();
+  reset_protocol_state_();
+}
+
+// Gets the text and the points started once the radar runs with its settings,
+// and again after each radar restart.
 void FP2Component::radar_text_loop_() {
   const uint32_t now = millis();
   if (text_route_ == TextRoute::MOVING) {
@@ -443,33 +477,47 @@ void FP2Component::radar_text_loop_() {
       text_route_failed_();
     return;
   }
-  if (!radar_debug_ || !init_done_ || init_burst_active_ || !radar_running_() || debug_raw_mode_ ||
-      radar_update_busy_() || !command_queue_.empty() || waiting_for_ack_attr_id_ != AttrId::INVALID)
-    return;
-  if (radar_text_asked_ms_ != 0) {
-    if (now - radar_text_asked_ms_ > 5000) {
-      enqueue_command_(OpCode::WRITE, AttrId::RADAR_TEXT_OUTPUT, (uint8_t) 0);
-      radar_text_refuse_("the radar sent none");
-    }
+  if (debug_raw_mode_ || radar_update_busy_()) {
+    radar_points_ms_ = now;  // somebody else has the line
     return;
   }
-  if (reset_pin_ == nullptr) {
-    radar_text_refuse_("it needs the radar's reset_pin");
-  } else if (active_scene_mode_ != 3) {
-    radar_text_refuse_("it needs the Zone Detection operating mode");
-  } else if (!RadarTextRoute::knows(radar_build_)) {
-    radar_text_refuse_("it needs radar firmware build 99 or 100");
-  } else if (text_route_ == TextRoute::NONE) {
-    if (now - last_command_sent_millis_ < 1000)
+  if (!init_done_ || init_burst_active_ || !radar_running_() || !command_queue_.empty() ||
+      waiting_for_ack_attr_id_ != AttrId::INVALID)
+    return;
+  if (radar_text_asked_ms_ != 0) {
+    if (now - radar_text_asked_ms_ > 5000)
+      radar_text_refuse_("the radar sent none");
+    return;
+  }
+  const char *obstacle = text_route_obstacle_();
+  if (radar_debug_ && obstacle != nullptr)
+    radar_text_refuse_(obstacle);
+  const RadarOutput wanted = radar_debug_              ? RadarOutput::TEXT
+                             : listeners_want_points_() ? RadarOutput::POINTS
+                                                        : RadarOutput::NOTHING;
+  if (text_route_ == TextRoute::NONE) {
+    if (obstacle != nullptr && !point_listeners_.empty() && radar_output_ == RadarOutput::UNKNOWN) {
+      ESP_LOGW(TAG, "Radar points: none for the components that want them, %s", obstacle);
+      radar_output_ = RadarOutput::NOTHING;  // say it once per radar start
+    }
+    if (wanted == RadarOutput::NOTHING || now - last_command_sent_millis_ < 1000)
       return;  // the ACK of a command that was sent twice may still come
+    // With the route in, the radar no longer saves its settings. After each of
+    // its starts it first gets the time to save those from init.
+    if (wanted == RadarOutput::POINTS && now - init_burst_done_millis_ < RadarTextRoute::SETTINGS_SAVED_AFTER_MS)
+      return;
     text_route_ = TextRoute::MOVING;
     text_route_step_ = 0;
     text_route_started_ms_ = now;
     text_route_send_();
-  } else if (!radar_text_sent_) {
-    radar_text_sent_ = true;
-    radar_text_asked_ms_ = now | 1;
-    enqueue_command_(OpCode::WRITE, AttrId::RADAR_TEXT_OUTPUT, (uint8_t) 2);
+  } else if (radar_output_ != wanted) {
+    radar_output_ = wanted;
+    radar_points_ms_ = now;
+    if (wanted == RadarOutput::TEXT)
+      radar_text_asked_ms_ = now | 1;
+    enqueue_command_(OpCode::WRITE, AttrId::RADAR_TEXT_OUTPUT, (uint8_t) wanted);
+  } else if (listeners_want_points_() && now - radar_points_ms_ > 5000) {
+    radar_points_failed_("no more came");
   }
 }
 
@@ -498,23 +546,26 @@ void FP2Component::text_route_acked_(bool ok) {
     return;
   if (!ok) {
     text_route_failed_();
-  } else if (++text_route_step_ < (radar_points_wanted_ ? RadarTextRoute::STEPS_WITH_POINTS : RadarTextRoute::STEPS)) {
+  } else if (++text_route_step_ < (text_route_wants_points_() ? RadarTextRoute::STEPS_WITH_POINTS : RadarTextRoute::STEPS)) {
     text_route_send_();
   } else {
-    text_route_done_(radar_points_wanted_);
+    text_route_done_(text_route_wants_points_());
   }
 }
 
 void FP2Component::text_route_done_(bool points) {
-  ESP_LOGI(TAG, "Radar debug text: ready after %" PRIu32 " ms%s", millis() - text_route_started_ms_,
-           points ? ", with the radar's points" : "");
+  ESP_LOGI(TAG, "Radar debug text%s: ready after %" PRIu32 " ms", points ? " and points" : "",
+           millis() - text_route_started_ms_);
   text_route_ = TextRoute::READY;
-  radar_text_batch_.expect_points(points);
-  if (!radar_debug_)  // turned off meanwhile; the text runs since step 10
-    enqueue_command_(OpCode::WRITE, AttrId::RADAR_TEXT_OUTPUT, (uint8_t) 0);
+  radar_text_batch_.expect_points(points && radar_points_wanted_);
+  // The text runs since step 10. radar_text_loop_() tells the radar what to send.
 }
 
 void FP2Component::text_route_failed_() {
+  if (listeners_want_points_()) {  // with or without the text
+    radar_points_failed_("the radar didn't take the change for them");
+    return;
+  }
   if (text_route_step_ >= RadarTextRoute::STEPS) {
     // The text is there. The points aren't, or only the last ACK got lost.
     ESP_LOGW(TAG, "Radar debug text: the radar didn't take the change for its points");
@@ -551,21 +602,26 @@ void FP2Component::radar_text_publish_() {
     radar_debug_sensor_->publish_state(text);
 }
 
-// A byte of the radar's debug text. Everything goes to the debug port and the
-// radar viewer. The log gets what happened, and the tracks of one radar frame
-// per second.
+// A byte of the radar's debug text or of its points. Everything goes to the
+// debug port and the radar viewer. The log gets what happened, and the tracks of
+// one radar frame per second.
 void FP2Component::radar_text_byte_(uint8_t byte) {
-  if (radar_points_wanted_) {
+  if (text_route_wants_points_()) {
     const auto got = radar_points_.feed(byte);
-    if (got == RadarPoints::Result::LINE) {
-      if (radar_debug_sensor_ != nullptr)
-        radar_text_batch_.add_points(radar_points_.line());
-      radar_text_emit_(radar_points_.line());
+    if (got == RadarPoints::Result::FRAME) {
+      radar_points_ms_ = millis();
+      if (radar_debug_ && radar_points_wanted_) {
+        if (radar_debug_sensor_ != nullptr)
+          radar_text_batch_.add_points(radar_points_.line());
+        radar_text_emit_(radar_points_.line());
+      }
+      for (auto *listener : point_listeners_)
+        listener->on_points(radar_points_.frame());
     }
     if (got != RadarPoints::Result::OTHER)
       return;
   }
-  if (!radar_text_.feed(byte))
+  if (!radar_debug_ || !radar_text_.feed(byte))
     return;
   const std::string &line = radar_text_.line();
   if (radar_debug_sensor_ != nullptr)
@@ -1205,7 +1261,7 @@ void FP2Component::loop() {
   debug_loop_();
 #endif
 
-  if (radar_debug_switch_ != nullptr)
+  if (radar_debug_switch_ != nullptr || !point_listeners_.empty())
     radar_text_loop_();
   if (radar_debug_)
     radar_text_publish_();
@@ -1890,7 +1946,8 @@ void FP2Component::pop_command_() {
 // its retries) and each READ sent.
 void FP2Component::init_burst_done_() {
   init_burst_active_ = false;
-  const uint32_t took = millis() - init_burst_started_millis_;
+  init_burst_done_millis_ = millis();
+  const uint32_t took = init_burst_done_millis_ - init_burst_started_millis_;
   if (init_burst_dropped_.empty()) {
     ESP_LOGI(TAG, "Init burst done in %" PRIu32 " ms: the radar took every setting", took);
   } else {
@@ -1971,7 +2028,7 @@ void FP2Component::send_reverse_response_(AttrId attr_id, uint8_t byte_val) {
 }
 
 void FP2Component::handle_incoming_byte_(uint8_t byte) {
-  if (radar_debug_) {
+  if (text_route_ != TextRoute::NONE) {
     // The radar sends its text and points between whole frames. 0x55 in them (a
     // 'U') looks like the start of a frame, and so does 0x55 0x00 in the
     // points, until the next byte.
@@ -5342,9 +5399,8 @@ void FP2Component::trigger_radar_ota() {
     ESP_LOGW(TAG, "OTA: not started, the radar's debug text is being turned on. Try again in a few seconds");
     return;
   }
-  ota_radar_text_on_ = radar_debug_;
-  for (const auto &cmd : command_queue_)
-    ota_radar_text_on_ |= cmd.attr_id == AttrId::RADAR_TEXT_OUTPUT;
+  ota_radar_text_on_ = text_route_ == TextRoute::READY;
+  radar_output_ = RadarOutput::UNKNOWN;
   if (radar_debug_) {
     radar_debug_ = false;
     radar_debug_switch_->publish_state(false);
@@ -5740,10 +5796,12 @@ void FP2Component::forget_radar_reports_() {
 #endif
   reported_ = {};
   text_route_ = TextRoute::NONE;  // its memory is as new
-  radar_text_sent_ = false;
+  radar_output_ = RadarOutput::UNKNOWN;
   radar_text_asked_ms_ = 0;
   radar_text_.clear();
   radar_points_.clear();
+  for (auto *listener : listeners_)
+    listener->on_radar_lost();
 }
 
 // Forget everything the ESP believes about the radar's state, so init runs

@@ -67,6 +67,9 @@ Compared with upstream it:
   before the sensor's mount, mirror or position changed don't count; the
   integration's heat-map history notes the first two
   ([dashboard.md](dashboard.md#suggest-zones)).
+- For developers: a component of its own can
+  [follow the radar](development.md#a-component-that-follows-the-radar). It
+  gets every single point, and learns when the radar restarts.
 
 **Fixed**
 
