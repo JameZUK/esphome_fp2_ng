@@ -112,6 +112,9 @@ own `reboot_timeout` still restarts a device that has lost the network.
 - **A ghost target.** Press **Delete False Targets**, or, **with the room
   empty**, **Reset Absence**: the radar then also learns the ghost as
   background.
+- **A zone of type `bed`.** There the radar keeps whoever walked in for ever, also
+  when it didn't see them leave. Set
+  [`still_timeout`](configuration.md#people-who-have-left) (experimental).
 - **Sensitivity too high.** Lower `presence_sensitivity` for the room or zone.
 - **The radar is gone.** Radar State says `Lost`. Presence then reads unknown,
   unless you set `presence_when_lost: keep`

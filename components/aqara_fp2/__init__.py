@@ -69,6 +69,7 @@ CONF_MOUNTING_POSITION = "mounting_position"
 CONF_LEFT_RIGHT_REVERSE = "left_right_reverse"
 CONF_INTERFERENCE_GRID = "interference_grid"
 CONF_EXIT_GRID = "exit_grid"
+CONF_STILL_TIMEOUT = "still_timeout"
 CONF_EDGE_GRID = "edge_grid"
 CONF_ZONES = "zones"
 CONF_ZONE_SLOTS = "zone_slots"
@@ -187,6 +188,18 @@ PRESENCE_WHEN_LOST = {
 def _presence_when_lost(value):
     # YAML reads a bare `off` as false.
     return cv.enum(PRESENCE_WHEN_LOST, lower=True)("off" if value is False else value)
+
+
+def _track_timeout(**minimum):
+    """After how long without a sign of life a track is deleted.
+
+    A day at most: longer has no use, and from 50 days on the milliseconds
+    don't fit into 32 bits.
+    """
+    return cv.All(
+        cv.positive_time_period_milliseconds,
+        cv.Range(min=cv.TimePeriod(**minimum), max=cv.TimePeriod(hours=24)),
+    )
 
 
 # The radar's grid is 20 rows x 16 columns of 0.5 m cells, and a target at
@@ -545,6 +558,9 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_INTERFERENCE_GRID): parse_ascii_grid,
             cv.Optional(CONF_EXIT_GRID): parse_ascii_grid,
             cv.Optional(CONF_EDGE_GRID): parse_ascii_grid,
+            # Deletes any track the radar has seen nothing of for this long. In a
+            # zone of type bed the radar keeps somebody for ever.
+            cv.Optional(CONF_STILL_TIMEOUT): _track_timeout(minutes=1),
 
             cv.Optional(CONF_TARGET_TRACKING): text_sensor_.text_sensor_schema(
                 icon="mdi:target-account", entity_category=ENTITY_CATEGORY_DIAGNOSTIC
@@ -1009,6 +1025,9 @@ async def to_code(config):
 
     if CONF_EDGE_GRID in config:
         cg.add(var.set_edge_grid(radar_grid(config[CONF_EDGE_GRID])))
+
+    if CONF_STILL_TIMEOUT in config:
+        cg.add(var.set_still_timeout(config[CONF_STILL_TIMEOUT]))
 
     cg.add(var.set_zones(zones))
 

@@ -40,6 +40,10 @@ Compared with upstream it:
 - The radar's [debug text](configuration.md#radar-debug-text), the
   [radar viewer](dashboard.md#radar-viewer) and its
   [Echoes](dashboard.md#echoes) also work with radar build 99.
+- `still_timeout` (experimental, off by default): deletes any track the radar
+  has seen nothing of for this long, for example 2 h. In a zone of type `bed`
+  at sensitivity high the radar keeps somebody for ever, also when they have
+  left unseen ([configuration.md](configuration.md#people-who-have-left)).
 
 **Fixed**
 
