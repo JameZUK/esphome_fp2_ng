@@ -84,6 +84,14 @@ Forked from [hansihe/esphome_fp2](https://github.com/hansihe/esphome_fp2).
 - Posture per zone (standing, sitting, lying) and walking distance.
 - [Room Occupancy](docs/room-occupancy.md) (experimental): on while somebody is
   in the room, also when the radar has lost them because they sit still.
+- [Timeouts](docs/configuration.md#people-who-have-left) (experimental) for
+  people who have left but whom the radar still shows.
+- [Fine zones](docs/configuration.md#fine-zones) of any shape, for places that
+  the 0.5 m cells can't tell apart.
+- A [light check](docs/light-check.md): switches the light on again when the
+  room stays dark after somebody has come in.
+- [Sensor Moved](docs/configuration.md#sensor-moved): tells you when the sensor
+  was knocked and its map no longer fits.
 - Excluded cells, interference spots and entrances. Excluded cells and
   interference can be auto-detected.
 - Four operating modes: Zone Detection, Fall Detection, Sleep Monitoring and
@@ -98,6 +106,8 @@ Forked from [hansihe/esphome_fp2](https://github.com/hansihe/esphome_fp2).
 - Live positions that Home Assistant needn't record: turn recording off and
   people still show on the card, with
   [nothing stored](docs/dashboard.md#what-it-stores-in-home-assistant).
+- [Zone suggestions](docs/dashboard.md#suggest-zones) from the heat map: where
+  people really stay, each with the reason.
 - The whole map as YAML, to keep in your device config.
 - Fits its column, from half a phone screen to a double-width column.
 
@@ -313,15 +323,17 @@ Each of these made the project better:
   ([#65](https://github.com/JameZUK/esphome_fp2_ng/pull/65)), and the idea
   for live positions that Home Assistant doesn't record
   ([#71](https://github.com/JameZUK/esphome_fp2_ng/issues/71))
-- [s0meguy1](https://github.com/s0meguy1): most of v2.8.0: presence that
-  recovers from lost radar reports and from radar restarts, zone edits that
-  stay with their zone, corner mounts on the map, entrances that are large
-  enough, the right way round for approaching and receding, and sharp bug
-  reports. Also the idea for the radar's
-  [raw points](docs/dashboard.md#echoes)
-  ([#105](https://github.com/JameZUK/esphome_fp2_ng/pull/105))
-  ([#82](https://github.com/JameZUK/esphome_fp2_ng/pull/82)–[#95](https://github.com/JameZUK/esphome_fp2_ng/pull/95),
-  [#107](https://github.com/JameZUK/esphome_fp2_ng/issues/107)–[#117](https://github.com/JameZUK/esphome_fp2_ng/pull/117))
+- [s0meguy1](https://github.com/s0meguy1): most of v2.8.0 and nearly all of
+  v2.10.0. Presence that recovers from lost radar reports and from radar
+  restarts, zone edits that stay with their zone, corner mounts on the map,
+  entrances that are large enough, the right way round for approaching and
+  receding, and the cause of the Delete False Targets hang. Room Occupancy, the
+  people tracker, the light check, fine zones, the timeouts, Sensor Moved and
+  zone suggestions. The idea for the radar's
+  [raw points](docs/dashboard.md#echoes), and sharp bug reports
+  ([#82](https://github.com/JameZUK/esphome_fp2_ng/pull/82)–[#117](https://github.com/JameZUK/esphome_fp2_ng/pull/117),
+  [#126](https://github.com/JameZUK/esphome_fp2_ng/pull/126),
+  [#129](https://github.com/JameZUK/esphome_fp2_ng/pull/129))
 - [Syazvinski](https://github.com/Syazvinski): accelerometer and radar
   telemetry and their streams, per-zone approach, the pet filter switch, the
   light sensor pausing while the LEDs are lit, and full 20 × 16 grids in YAML
