@@ -123,6 +123,17 @@ struct FP2Zone : public Component {
     }
   }
 
+  // Nobody is in the zone, and the radar doesn't say so by itself.
+  void publish_empty() {
+    this->publish_presence(false);
+    this->publish_motion(false);
+    this->publish_approach(false);
+    if (this->posture_sensor != nullptr)
+      this->posture_sensor->publish_state("none");
+    if (this->zone_people_count_sensor != nullptr)
+      this->zone_people_count_sensor->publish_state(0);
+  }
+
   void publish_map(const std::string &map_hex) {
     if (this->map_sensor != nullptr) {
       this->map_sensor->publish_state(map_hex);
@@ -1127,9 +1138,10 @@ protected:
     uint32_t finished_ms{0};
     uint16_t frames_done{0};  // radar frames since the start, from heartbeats
     uint16_t cells{0};        // cells set in the result, in the 14 x 14 view
-    uint16_t cells_total{0};  // in the whole 20 x 16 grid: 0 for room boundaries = nobody tracked
+    uint16_t cells_total{0};  // in the whole 20 x 16 grid
     const char *reason{nullptr};  // why there was no result
     bool rejected{false};         // the radar answered, with a grid that can't be a room
+    bool nobody{false};           // the radar answered: it followed nobody (room boundaries)
   };
   CalibrationRun calibrations_[2];
   uint8_t active_scene_mode_{3};     // 3 FW1, 8 FW2, 9 FW3
@@ -1141,6 +1153,7 @@ protected:
   void calibration_cancel_(const char *reason);
   void calibration_heartbeat_();
   void calibration_result_(CalibKind kind, const GridMap &grid);
+  void edge_result_empty_();
   void edge_result_rejected_();
   void calibration_check_();
   void publish_calibration_status_();
@@ -1284,6 +1297,7 @@ protected:
   static const uint8_t OTA_TRIGGER_TRIES = 3;
   static const uint32_t OTA_TRIGGER_RETRY_MS = 3000;
   static const uint32_t OTA_TRIGGER_RESET_MS = 10;
+  static const uint32_t OTA_SILENT_MS = 5000;  // a running radar sends its heartbeat every 1-2 s
   // Validates the image in mcu_ota (MSTR header, `www.aqara.com` trailer at
   // the end of the data, trailer CRC32 over everything before it) and returns
   // the XMODEM transfer size, or 0 if there is no complete, intact image.

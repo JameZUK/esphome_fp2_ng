@@ -68,7 +68,7 @@ The full block is in [install.md](install.md#5-write-a-first-config).
 | `zone_slots` | 0–30 | 4 | Spare zones for the card's **Add zone**: zones added, named and deleted from the card with no YAML. See [Zones added from the card](#zones-added-from-the-card) |
 | `edge_grid` | grid | empty | Cells the radar ignores |
 | `interference_grid` | grid | empty | Spots with moving objects |
-| `exit_grid` | grid | empty | Entrances. Empty lets the radar learn them |
+| `exit_grid` | grid | empty | Entrances. Empty lets the radar learn them. A grid it has learned stays in force until you draw one |
 | `target_tracking_interval` | time | `500ms` | Minimum time between `target_tracking` publishes |
 | `heatmap_interval` | time | `60s` | How often `occupancy_heatmap` publishes a summary (10 s–10 min) |
 | `emulate_stock` | bool | `false` | Skip the init write burst in Sleep Monitoring. See [Sleep Monitoring setup](#sleep-monitoring-setup) |
@@ -92,7 +92,8 @@ accelerometer sample period; until the first tilt is known it samples at least
 every 100 ms, because the radar asks for it early), `pause_lux_on_led` (default `true`, pause
 OPT3001 sampling while any onboard LED on GPIO14/26/27 is lit and for 1.8 s
 afterwards), and the `light_sensor`, `i2c_errors`, `vibration_sensor`,
-`tilt_angle_sensor`, `accel_x`, `accel_y` and `accel_z` entities.
+`tilt_angle_sensor`, `accel_x`, `accel_y`, `accel_z`, `sensor_moved`,
+`moved_angle` and `confirm_position` entities.
 
 ## Entities
 
@@ -119,7 +120,7 @@ entities can have any names.
 | `proximity_event` | text_sensor | 0x0103 | Decoded global movement/proximity event (`present`, `none`, `motion`, `approaching`, `receding`) | — |
 | `target_tracking` | text_sensor (diagnostic) | 0x0117 | Base64 target list for the card, while **Report Targets** is on. Up to 170,000 recorder rows a day if it is left on and people keep moving; see [how to keep it out of the database](dashboard.md#what-it-stores-in-home-assistant) | Targets |
 | `location_report_switch` | switch (configuration) | — | **Report Targets**: publish `target_tracking`. Off at boot. Doesn't affect counting. The card or the Aqara FP2 integration can turn it on just while someone is watching ([Live tracking](dashboard.md#live-tracking)) | Report Targets |
-| `pet_filter_switch` | switch (configuration) | 0x0163 | Pet and non-human target filter. Off at boot. While it is on, presence sensitivity is high whatever `presence_sensitivity` says ([Report enables](#report-enables)) | — |
+| `pet_filter_switch` | switch (configuration) | 0x0163 | Pet and non-human target filter. Off at boot. While it is on, someone first seen sitting or lying may not count as present, and presence sensitivity is high whatever `presence_sensitivity` says ([Report enables](#report-enables)) | — |
 | `radar_debug_switch` | switch (configuration) | 0x0901 | The radar's own debug text, in the log and on the debug port. Off at boot ([Radar debug text](#radar-debug-text)) | — |
 | `radar_debug_sensor` | text_sensor (diagnostic) | 0x0901 | The same text for the [radar viewer](dashboard.md#radar-viewer), one state per radar frame. Needs `radar_debug_switch`. Disabled in Home Assistant, and it should stay so | — |
 | `radar_debug_points` | boolean | — | Experimental: adds the radar's raw points to that text, for the viewer's [Echoes](dashboard.md#echoes) view. Needs `radar_debug_sensor` | `false` |
@@ -130,6 +131,9 @@ entities can have any names.
 | `aqara_fp2_accel.vibration_sensor` | binary_sensor (vibration) | da218B | On while the accelerometer sees vibration, published on change. | — |
 | `aqara_fp2_accel.tilt_angle_sensor` | sensor (°) | da218B | Mounting tilt angle (0° vertical, 90° horizontal), published on a change of 1° or more | — |
 | `aqara_fp2_accel.accel_x`, `accel_y`, `accel_z` | sensor (g) | da218B | Factory-calibrated 3-axis acceleration (~1024 LSB/g), published at most once a second or after 150 ms on a change over 0.03 g. Up to about 260,000 recorder rows a day for the three (about 150,000 on the test unit); exclude them from the recorder if you don't need the history. | — |
+| `aqara_fp2_accel.sensor_moved` | binary_sensor (problem, diagnostic) | da218B | On while the sensor no longer hangs as it did when its map was made. See [Sensor moved](#sensor-moved) | — |
+| `aqara_fp2_accel.moved_angle` | sensor (°, diagnostic) | da218B | How far it is turned from its stored position, published on a change of 0.5° or more | — |
+| `aqara_fp2_accel.confirm_position` | button (configuration) | — | Makes the present position the stored one | — |
 | `orientation_sensor` | text_sensor (diagnostic) | accelerometer | `UP`, `SIDE`, `DOWN` and tilted variants, as reported to the radar (0x0143) | Sensor Orientation |
 
 Raw accelerometer samples at 100 Hz are on the [debug port](#debug-port)'s
@@ -141,6 +145,73 @@ Light uses the unit's factory calibration when `fctry` is intact
 window with the OPT3001, `pause_lux_on_led` (on by default) pauses lux
 sampling while GPIO14, GPIO26 or GPIO27 is lit and for 1.8 s afterwards,
 holding the last clean value until a fresh 800 ms conversion finishes.
+
+### Sensor moved
+
+Zones, entrances and masks fit one position of the sensor. After a knock they
+are silently wrong. `sensor_moved` compares the direction of gravity with a
+stored reference and turns on when the sensor hangs differently:
+
+```yaml
+aqara_fp2_accel:
+  sensor_moved:
+    name: "Sensor Moved"
+    threshold: 5°        # default; 3° to 45°
+  moved_angle:
+    name: "Moved Angle"
+  confirm_position:
+    name: "Confirm Position"
+```
+
+- **On** after ten seconds above `threshold`, **off** after ten seconds below
+  0.6 times that (3°). A slammed door, or a knock after which the sensor hangs
+  as before, doesn't count.
+- **The first reference** is taken without asking, after ten minutes without
+  movement. If the sensor lay on a desk that long before you mounted it, press
+  **Confirm Position** once it is in place.
+- **After that, only Confirm Position changes it.** Restarts, power cuts and
+  updates don't. (Erasing ESPHome's saved settings starts over.) Press it when
+  you have drawn the map for a new position; saving a map doesn't do it for
+  you. It averages ten steady seconds. If there are none within a minute, it
+  keeps the old reference and logs a warning. Automations use `button.press`.
+- **Unknown** means that there is no reference yet, or that the accelerometer
+  has given no usable reading for a minute.
+
+**What gravity can't show.** A turn to the left or right about the vertical
+axis and a slide along the wall leave the sensor just as upright. Both spoil
+the map just as much, and Sensor Moved stays off. On a ceiling, that includes
+every turn that rotates the map.
+
+`vibration_sensor` can hint at such a move: it came on and Sensor Moved stayed
+off, so something shook the sensor and it still hangs level. Then check where
+the card shows people. It proves nothing: a slammed door looks the same, a
+slow push leaves no trace, and at ten samples a second it misses most short
+knocks.
+
+**Why 5°.** The accelerometer's zero point drifts by 0.6 mg/K on each axis
+(da218B datasheet, typical). In the worst direction that is 0.05° per kelvin,
+or 2° over 40 K. Noise adds 0.2° in the one-second averages. So a sensor that
+is back in place reads below 3° at any temperature, and 5° leaves room for a
+part that drifts twice as much.
+
+**The other outputs don't replace it.** This is what they say after a turn
+from upright on a wall:
+
+| Turned by | Sensor Orientation | Tilt angle |
+|-----------|--------------------|------------|
+| 5° up or down | `SIDE` | 85–86° |
+| 20° down | `DOWN_TILT` | 70–71° |
+| 20° up | `SIDE`; `UP_TILT` from 21° | 70–71° |
+| 90° down or up | `DOWN` or `UP` | 0–1° |
+| 5° sideways, like a crooked picture | `SIDE` | 90° |
+| 20° or 90° sideways | keeps `SIDE` | 90° |
+| Any angle to the left or right | `SIDE` | 90° |
+
+Vibration comes on when the turn is quick, about a second for 20°, but not
+for 5°. The radar gets the same orientation and tilt angle. It asks for the
+tilt angle only when it starts ([protocol.md](protocol.md#reverse-reads)), so
+it corrects for a new tilt after its next restart. Sensor Moved changes none
+of this: it uses the samples that are read anyway and sends the radar nothing.
 
 ### Occupancy heat map
 
@@ -195,11 +266,11 @@ aqara_fp2:
 | Key | SubID | What it does | Name |
 |-----|-------|--------------|------|
 | `calibrate_edge` | 0x0150 → 0x0149 | Auto-detects the room boundary into the edge grid (below). About 27 s | Calibrate Room Boundaries |
-| `calibrate_interference` | 0x0139 → 0x0125 | Auto-detects interference into the interference grid. Leave the room empty while it runs. About 8 s | Calibrate Interference |
+| `calibrate_interference` | 0x0139 → 0x0125 | Auto-detects interference into the interference grid. **Leave the room empty for 25 s:** the grid comes after 8 s, then the radar learns the room's background for 12 s and saves it | Calibrate Interference |
 | `clear_edge` | 0x0107 | Sends an empty edge grid | Clear Room Boundaries |
 | `clear_interference` | 0x0110 | Sends an empty interference grid | Clear Interference |
-| `delete_false_targets` | 0x0160 | Deletes every current track (IDs 0–9), real people included. A person comes back once they move about 0.5 m; someone sitting still stays untracked until then | Delete False Targets |
-| `reset_absence` | 0x0113 | Forces the radar's presence state to empty. In Sleep Monitoring the radar also saves and restarts | Reset Absence |
+| `delete_false_targets` | 0x0160 | Deletes every current track (IDs 0–9), real people included. They come back within a second or two; with entrances drawn or learned, or while someone else is tracked, only after they move 0.5 to 1 m | Delete False Targets |
+| `reset_absence` | 0x0113 | **Press it only when the room is empty.** Forces the radar's presence state to empty; for the next 12 s the radar then learns what it sees as background, and ignores it from then on, also after a restart. If someone was there, press it again with the room empty, and leave it empty for 17 s. In Sleep Monitoring the radar also saves and restarts | Reset Absence |
 
 How the two auto-detections work (FW1, the Zone Detection radar image):
 
@@ -211,7 +282,8 @@ How the two auto-detections work (FW1, the Zone Detection radar image):
     and rightmost columns.
   - So one person walks to the far wall and along both side walls, into the
     corners, and everyone else stays out.
-  - An empty result means the radar followed nobody.
+  - An empty result means the radar followed nobody. The sensor keeps the
+    current boundaries and reports `Room boundaries: done, nobody tracked`.
   - **A result that excludes the whole room is never applied.** The radar
     looks for the leftmost point only in the left half of its grid (columns
     0–7). If the person never goes there, it marks every cell, and the same
@@ -223,7 +295,9 @@ How the two auto-detections work (FW1, the Zone Detection radar image):
     along the far side wall, or draw the room in the map editor instead
     ([troubleshooting.md](troubleshooting.md#room-boundaries-no-usable-result)).
 - **Interference** runs for 50 frames, about 8 s. The radar reports no
-  people while it runs.
+  people while it runs. Then it learns what it sees as background for 80
+  frames, about 12 s, so leave the room empty for 25 s
+  ([firmware.md](firmware.md#still-for-an-hour-the-background-map)).
 - **No progress from the radar:** it sends only the result.
   - The component counts the radar's frames from its heartbeats (every 8
     frames), so it knows how far a run is and how long it has left.
@@ -382,6 +456,15 @@ leave less room under 30.
 areas to ignore, such as space beyond a wall. The edge, interference and
 entrance grids are sent at every init, empty if not configured.
 
+**If a door leads into an Excluded area, draw an entrance over it:** over the
+last row of cells in the room and the first row of excluded cells beyond it (the
+grids may overlap). The row in the room is the one that counts. Without it, a
+zone that reaches up to the door keeps whoever has walked out for a minute or
+more. Make an entrance at least 2 m wide, to both sides of the door, and two
+cells (1 m) deep, and in a small room so wide that every place is near it: people
+who are first seen elsewhere have to move up to 1 m before they count
+([firmware.md](firmware.md#a-new-track)).
+
 ### Mounting
 
 For 14 × 14 grids, the 14 columns are placed on the radar's 16-column field
@@ -426,7 +509,8 @@ The offset applies to every 14 × 14 grid. The card draws the sensor and its fie
 view, so check YAML zones there. Zones written for builds before 2026-11-28
 may sit up to two columns off ([changelog.md](changelog.md)). A wall mount
 should read `SIDE` in **Sensor Orientation**; face down (`DOWN`) confuses the
-radar.
+radar. [Sensor Moved](#sensor-moved) tells you when the sensor no longer hangs
+as it did when you drew the map.
 
 ### One source of truth
 
@@ -595,9 +679,9 @@ a big difference:
 
 - **Draw a zone over every seat and bed, at `high` sensitivity** (or with a
   `type` such as `sofa_area` or `bed`). Outside every zone, a still person
-  who gives the radar no points for about 7.5 s (12 s when alone) is
-  dropped. In a zone at `high` they stay tracked while they move now and
-  then (points in 1% of the last minute).
+  who gives the radar no points for about 7.5 s (12 s when alone, up to 28 s
+  with entrances) is dropped. In a zone at `high` they stay tracked while they
+  move now and then (points in 1% of the last minute).
 - **Arrive one at a time, and apart.** A second person is picked up only
   more than about 1.2 m from someone already tracked, and only once they
   have moved 0.5 m within about 2 s. Two people walking in together, or

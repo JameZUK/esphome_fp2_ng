@@ -25,6 +25,29 @@ and open issues. Every option is described in [configuration.md](configuration.m
   `Presence`. After a flash or OTA, presence reports can take 2–5 minutes;
   a power cycle can be faster.
 
+### Someone who sits down right away isn't noticed
+With an entrance grid, drawn or learned, the radar believes in somebody at once
+only if it first sees them at an entrance. Anywhere else they have to walk
+about 1 m first ([firmware.md](firmware.md#a-new-track)). At a
+desk under a wall-mounted sensor, or behind furniture, people can come into view
+only at their seat, and then nobody is there until they get up.
+
+Draw entrance cells 1 m to the side **and** 1 m further from the sensor than
+the seat, beyond the wall or where nobody stands: from there the seat counts as
+"at an entrance". Don't draw the seat itself as one: in an entrance the radar
+forgets somebody who keeps still after 3 s.
+
+### Presence goes off while someone sits still
+- **They sit outside every zone.** There the radar forgets a person 12 s after
+  the last movement it saw, 7.5 s when someone else is in the room, and up to
+  28 s when it has entrances, drawn or learned. Draw a zone over the seats, or
+  one over the whole room, at `high` sensitivity: in it they are kept for minutes
+  ([zones and grids](configuration.md#zones-and-grids)). After everyone has
+  left, presence then also stays on longer, unless the entrances are drawn.
+- **The radar has learned them as background.** That happens when Reset
+  Absence or Calibrate Interference runs while someone is in the room. Press
+  **Reset Absence** again with the room empty, and leave it empty for 17 s.
+
 ### Room boundaries: "no usable result"
 Calibrate Room Boundaries (the editor's **Auto-detect** for Excluded) ended
 with the radar marking every cell as outside the room. That happens when the
@@ -86,8 +109,9 @@ own `reboot_timeout` still restarts a device that has lost the network.
 - **Something moves** (fan, curtain, plant). With the room empty, press
   **Calibrate Interference**, or paint interference cells in the map editor.
 - **Targets beyond a wall or window.** Mark those cells as excluded.
-- **A ghost target.** Press **Delete False Targets**, or **Reset Absence** to
-  force the radar's presence state to empty.
+- **A ghost target.** Press **Delete False Targets**, or, **with the room
+  empty**, **Reset Absence**: the radar then also learns the ghost as
+  background.
 - **Sensitivity too high.** Lower `presence_sensitivity` for the room or zone.
 - **The radar is gone.** Radar State says `Lost`. Presence then reads unknown,
   unless you set `presence_when_lost: keep`
@@ -161,6 +185,10 @@ means the radar tracks only one of them
 - **Zones from a config made before 2026-11-28.** Grids were then placed as
   for a right corner on every mount. On `left_corner` and `wall` mounts, check
   your zones on the card and redraw them.
+- **The sensor was knocked.** Add `sensor_moved` to hear of it next time
+  ([configuration.md](configuration.md#sensor-moved)). It can't see a turn to
+  the left or right: if everybody is shifted to one side on the card, check
+  where the sensor points.
 
 ### Map edits from the card disappeared
 Changing a grid (or a zone's sensitivity) in YAML discards the saved copy of
@@ -240,6 +268,20 @@ readings while the LED is on.
 
 ### Lux uses `stock built-in defaults`, or `Calibration X/Y/Z: 0`
 The factory calibration didn't load. See [factory-data.md](factory-data.md).
+
+### Sensor Moved is on, or stays unknown
+- **On:** the sensor is turned from its stored position. **Moved Angle** and
+  the log say how far. Put it back: ten seconds below 3° turn it off. If the
+  new position is the right one, check the zones on the card, then press
+  **Confirm Position**.
+- **On right after mounting:** the reference was taken before, for example on
+  your desk. Press **Confirm Position**.
+- **Unknown:** there is no reference yet (`Reference: none yet` in the config
+  dump). It takes ten minutes without movement; **Confirm Position** needs ten
+  seconds. If it was known before, the log says `No usable accelerometer
+  readings`: check for lost I2C reads (below).
+- **Confirm Position changed nothing:** the sensor was not steady for ten
+  seconds within a minute. The log says so. Press it again.
 
 ### `I2C bus is still busy` in the log
 `i2c.master: I2C bus is still busy but software timeout detected` means one

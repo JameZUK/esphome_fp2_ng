@@ -1,10 +1,13 @@
 import esphome.codegen as cg
 import esphome.config_validation as cv
-from esphome.components import binary_sensor, esp32, sensor
+from esphome.components import binary_sensor, button, esp32, sensor
 from esphome.const import (
     CONF_ID,
+    CONF_THRESHOLD,
     DEVICE_CLASS_ILLUMINANCE,
+    DEVICE_CLASS_PROBLEM,
     DEVICE_CLASS_VIBRATION,
+    ENTITY_CATEGORY_CONFIG,
     ENTITY_CATEGORY_DIAGNOSTIC,
     STATE_CLASS_MEASUREMENT,
     STATE_CLASS_TOTAL_INCREASING,
@@ -22,14 +25,18 @@ CONF_TILT_ANGLE_SENSOR = "tilt_angle_sensor"
 CONF_ACCEL_X = "accel_x"
 CONF_ACCEL_Y = "accel_y"
 CONF_ACCEL_Z = "accel_z"
+CONF_SENSOR_MOVED = "sensor_moved"
+CONF_MOVED_ANGLE = "moved_angle"
+CONF_CONFIRM_POSITION = "confirm_position"
 CONF_ACCEL_STREAM_PORT = "accel_stream_port"
 
-AUTO_LOAD = ["sensor", "binary_sensor"]
+AUTO_LOAD = ["sensor", "binary_sensor", "button"]
 
 aqara_fp2_accel_ns = cg.esphome_ns.namespace("aqara_fp2_accel")
 AqaraFP2Accel = aqara_fp2_accel_ns.class_(
     "AqaraFP2Accel", cg.Component
 )
+ConfirmPositionButton = aqara_fp2_accel_ns.class_("ConfirmPositionButton", button.Button)
 
 
 CONFIG_SCHEMA = cv.All(
@@ -81,6 +88,31 @@ CONFIG_SCHEMA = cv.All(
                 icon="mdi:axis-z-arrow",
                 accuracy_decimals=3,
                 state_class=STATE_CLASS_MEASUREMENT,
+            ),
+            # On while the sensor is turned away from the position it had when its
+            # map was made (position_watch.h). Drift reaches about 2 degrees.
+            cv.Optional(CONF_SENSOR_MOVED): binary_sensor.binary_sensor_schema(
+                device_class=DEVICE_CLASS_PROBLEM,
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ).extend(
+                {
+                    cv.Optional(CONF_THRESHOLD, default="5°"): cv.All(
+                        cv.angle, cv.Range(min=3.0, max=45.0)
+                    ),
+                }
+            ),
+            cv.Optional(CONF_MOVED_ANGLE): sensor.sensor_schema(
+                unit_of_measurement=UNIT_DEGREES,
+                icon="mdi:angle-acute",
+                accuracy_decimals=1,
+                state_class=STATE_CLASS_MEASUREMENT,
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ),
+            # Makes the present position the reference.
+            cv.Optional(CONF_CONFIRM_POSITION): button.button_schema(
+                ConfirmPositionButton,
+                icon="mdi:map-marker-check",
+                entity_category=ENTITY_CATEGORY_CONFIG,
             ),
             # Replaced by aqara_fp2's debug_port (accel channel).
             cv.Optional(CONF_ACCEL_STREAM_PORT): cv.invalid(
@@ -134,3 +166,19 @@ async def to_code(config):
     if CONF_ACCEL_Z in config:
         sens = await sensor.new_sensor(config[CONF_ACCEL_Z])
         cg.add(var.set_accel_z_sensor(sens))
+
+    if any(key in config for key in (CONF_SENSOR_MOVED, CONF_MOVED_ANGLE, CONF_CONFIRM_POSITION)):
+        cg.add_define("USE_FP2_POSITION_WATCH")
+
+    if CONF_SENSOR_MOVED in config:
+        sens = await binary_sensor.new_binary_sensor(config[CONF_SENSOR_MOVED])
+        cg.add(var.set_sensor_moved_sensor(sens))
+        cg.add(var.set_moved_threshold(config[CONF_SENSOR_MOVED][CONF_THRESHOLD]))
+
+    if CONF_MOVED_ANGLE in config:
+        sens = await sensor.new_sensor(config[CONF_MOVED_ANGLE])
+        cg.add(var.set_moved_angle_sensor(sens))
+
+    if CONF_CONFIRM_POSITION in config:
+        btn = await button.new_button(config[CONF_CONFIRM_POSITION])
+        cg.add(btn.set_parent(var))

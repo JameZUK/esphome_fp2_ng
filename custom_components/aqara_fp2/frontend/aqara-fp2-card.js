@@ -617,13 +617,21 @@ class AqaraFP2Card extends HTMLElement {
     if (!config || (!config.device && !config.entity_prefix && !config.entities?.targets)) {
       throw new Error("Pick the FP2 device (or set entity_prefix)");
     }
+    const differs = (...keys) => keys.some((k) => JSON.stringify(config[k]) !== JSON.stringify(this._config[k]));
     const changed = JSON.stringify(config) !== JSON.stringify(this._config);
+    if (this._edit && differs("device", "entity_prefix", "entities", "service_prefix")) {
+      // Another sensor: this edit isn't for its map. Unsaved changes are kept
+      // for the next time the editor is opened for the old one.
+      this._writeStash();
+      this._edit = null;
+      this._watchWindow(false);
+    }
     this._config = { ...config };
     this._layers.trails = config.show_trails !== false;
     if (HEAT_RANGES.some(([k]) => k === config.heatmap_range)) this._heat.range = config.heatmap_range;
     if (changed) {
       this._resolved = null;
-      this._mapConfig = null;
+      if (!this._edit) this._mapConfig = null; // an open editor needs it, and no new one is fetched meanwhile
       this._mapError = null;
       this._built = false;
       this._liveMuted = false;
@@ -837,7 +845,10 @@ class AqaraFP2Card extends HTMLElement {
       .then((entities) => {
         this._zoneEntities.set(deviceId, { entities, at: Date.now() });
         this._resolved = null;
-        if (this._built) this._update(true);
+        // Draw again with the new entities, but don't rebuild the card: that
+        // would empty an open editor and the field somebody is typing in.
+        this._staticSig = this._panelSig = null;
+        if (this._built) this._update();
       });
   }
 
@@ -1232,7 +1243,7 @@ class AqaraFP2Card extends HTMLElement {
         h("span", { class: "calib-time", text: left != null && st.state === "running" ? `about ${Math.ceil(left / 1000)} s left` : `${elapsed} s` })));
       kids.push(h("div", { class: "calib-text", text: edge
         ? "One person walks to the far wall and along both side walls, into the corners. Everyone else stays out: the sensor follows one person."
-        : "Leave the room empty and keep fans and curtains as they usually are. People aren't shown while it runs." }));
+        : "Leave the room empty, also for 15 s after it ends, and keep fans and curtains as they usually are. People aren't shown while it runs." }));
       kids.push(h("div", { class: `calib-bar${pct == null ? " indeterminate" : ""}`, role: "progressbar", "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": pct ?? undefined },
         h("div", { class: "calib-fill", style: { width: `${pct ?? 30}%` } })));
       if (c.legacy) kids.push(h("div", { class: "hint small", text: "This sensor's firmware doesn't report progress: the map updates when it sends its result." }));
@@ -1437,7 +1448,10 @@ class AqaraFP2Card extends HTMLElement {
   _update(force) {
     this._lastUpdate = Date.now();
     if (!this._hass) return;
-    if (!this._built || force) this._build();
+    if (!this._built || force) {
+      this._build();
+      if (this._edit && this._mapConfig) this._renderEditor();
+    }
     this._maybeRefetchMap();
     if (this._view === "heat") this._maybeRefreshHeat();
     this._renderStatic();
@@ -1507,7 +1521,7 @@ class AqaraFP2Card extends HTMLElement {
     els.ghost = h("button", {
       class: "icon-btn ghost",
       "aria-label": "Clear ghost targets",
-      title: "Clear ghost targets (Delete False Targets). It clears everyone tracked, real people too; they come back once they move",
+      title: "Clear ghost targets (Delete False Targets). It clears everyone tracked, real people too; someone who sits still may not come back until they move",
       hidden: true,
       onclick: () => {
         const id = this._resolve().roles.delete_false_targets;
@@ -3399,7 +3413,7 @@ class AqaraFP2Card extends HTMLElement {
 
     const calib = {
       edge: ["calibrate_edge", "One person walks to the far wall and along both side walls while it runs (about 30 s)."],
-      interference: ["calibrate_interference", "Leave the room empty while it runs (about 10 s)."],
+      interference: ["calibrate_interference", "Leave the room empty for 25 s: it runs for 8 s, then the radar learns what it sees as background."],
     }[e.layer];
     const calibEnt = calib && this._resolve().roles[calib[0]];
     if (e.layer !== "sensor" && e.layer !== "objects") children.push(h("div", { class: "row tools" },

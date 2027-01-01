@@ -30,7 +30,7 @@ Seen directly by this project (CONFIRMED):
 | Radar build | Aqara version | Where it was seen |
 |-------------|---------------|-------------------|
 | 86 | — | First value in the April 2026 stock dump's `mcu_ver` history. The project's test unit (ESPHome) reported it until its update to 100 |
-| 98 | — | Second value in that history |
+| 98 | — | Second value in that history. One stock unit still had it in December 2026: its image is the same as 99's except for the number itself (6 bytes) and the checksums |
 | 99 | `1.3.3_0002.0099` | The April 2026 stock dump: app 1.3.3, `mcu_ver` 99. `backup/radar_firmware.bin` is this image |
 | 100 | `1.3.6_0003.0100` | The Aqara app, November 2026, on two stock units; the image fetched by the Aqara FP2 integration (below). The test unit runs it since 2026-11-29 |
 

@@ -350,16 +350,21 @@ The component's side:
 
 1. Rounds the image up to whole 1 KB blocks (2,425,856 bytes, 2,369 blocks;
    the last block's tail is flash 0xFF).
-2. Drains the UART and sends WRITE 0x0127 = BOOL 1 as stock does: up to 3
-   times, 3 s apart, until the radar ACKs it with status 0. It then pulses
-   NRESET low for 10 ms and waits up to 20 s for two `C` (0x43) bytes 500 ms
-   apart. If two `C` bytes arrive before any ACK, it starts without the reset.
-3. Sends 1029-byte blocks `[STX 0x02][n][~n][1024 data][CRC hi][CRC lo]`, n
+2. Drains the UART. If the radar has been silent for 5 s, it may already be
+   asking for an image: it was reset after 0x0127, and then only the ESP32
+   restarted, or nobody answered. Listens up to 20 s for its `C` (0x43) bytes
+   and starts without a trigger when two arrive 500 ms apart. A frame from a
+   radar that runs ends the wait.
+3. Sends WRITE 0x0127 = BOOL 1 as stock does: up to 3 times, 3 s apart, until
+   the radar ACKs it with status 0. It then pulses NRESET low for 10 ms and
+   waits up to 20 s for two `C` bytes. If they arrive before any ACK, it starts
+   without the reset.
+4. Sends 1029-byte blocks `[STX 0x02][n][~n][1024 data][CRC hi][CRC lo]`, n
    from 1, wrapping after 255. The CRC is CRC-16/XMODEM (poly 0x1021, init 0)
    over the data, not the MODBUS CRC of normal frames. ACK (0x06) moves on; NAK
    (0x15) or 3 s of silence resends, up to 5 tries; CAN (0x18) is logged and
    ignored, as in stock.
-4. Sends EOT (0x04) up to 5 times, 3 s apart. ACK or CAN means success; NAK
+5. Sends EOT (0x04) up to 5 times, 3 s apart. ACK or CAN means success; NAK
    resends EOT.
 
 Stock (CONFIRMED): `radar_ota_start` (`0x400e6f60`) opens `mcu_ota`;
@@ -390,7 +395,9 @@ flash, which no update covers, and was read from a radar on 2027-01-01
 s0meguy1 had worked this out first, from one update on their own sensor that
 ended before its first block: about 8 s of silence after the reset (the erase),
 then `C`, and afterwards the factory backup
-([#107](https://github.com/JameZUK/esphome_fp2_ng/issues/107)).
+([#107](https://github.com/JameZUK/esphome_fp2_ng/issues/107)). That backup was
+build 15, on a radar that had run 99. It answers 0x0127 like any other build,
+and a full transfer from there succeeded.
 
 One note from April 2026 doesn't fit: a radar on an older build answered with
 `C` about 360 ms after 0x0127, without a reset. No program of builds 99 and 100

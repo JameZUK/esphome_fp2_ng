@@ -104,9 +104,9 @@ zones can have any names. The map actions are named after the node name,
   responding, the **zoom** button (once there is an Excluded area: it crops
   the map to the room), **Clear ghost targets** (it presses the sensor's
   **Delete False Targets**, for people shown where nobody is; it clears
-  everyone tracked, real people too, and they come back once they move), the
-  **live tracking** button, the **heat map** button and the **pencil** (map
-  editor).
+  everyone tracked, real people too, and someone who sits still may not come
+  back until they move), the **live tracking** button, the **heat map** button
+  and the **pencil** (map editor).
 - **What an icon does:** hover over it, or press and hold on a phone or
   tablet, and the card names it. Pressing and holding doesn't count as a tap.
   Furniture on the map shows its name the same way.
@@ -344,13 +344,15 @@ most 30 zones.
   - **Room boundaries,** about 27 s: one person walks to the far wall and
     along both side walls, into the corners. Everyone else stays out: the
     sensor follows one person.
-  - **Interference,** about 8 s: leave the room empty. People aren't shown
-    while it runs.
+  - **Interference,** about 8 s: leave the room empty, also for 15 s after it
+    ends, because the radar then learns what it sees as background. People
+    aren't shown while it runs.
   - **The result:** the panel says how many cells were found, highlights the
     new ones on the map, and offers **Undo**. In the editor, Undo puts the
     previous grid back as an unsaved change; elsewhere it puts it back on the
     sensor.
-  - **Nobody tracked:** if the sensor followed nobody, the panel says so.
+  - **Nobody tracked:** if the sensor followed nobody, the panel says so and
+    the room boundaries stay as they were.
   - **No usable result:** if the radar marks every cell, the panel says so
     and the room boundaries stay as they were; the sensor restarts the radar.
     The radar does that when the person stays out of the left half of its
