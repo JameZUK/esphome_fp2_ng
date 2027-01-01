@@ -118,27 +118,34 @@ From s0meguy1's work with the points, on their own sensors:
 What else it could do:
 
 - **Raw points** let you build a tracker outside the radar, as pull request
-  [#106](https://github.com/JameZUK/esphome_fp2_ng/pull/106) does.
-- **The tracker's fixed limits could become settings.** No command changes them,
-  but they are plain values in the tracker's memory, at the same offsets in
-  builds 99 and 100 (CONFIRMED in the code; changing them hasn't been tried):
+  [#106](https://github.com/JameZUK/esphome_fp2_ng/pull/106) does. Build 100 can
+  send them [without modified firmware](#raw-points-from-the-stock-firmware).
+- **The tracker's fixed limits can be changed.** No command does it, but they are
+  plain values in the tracker's memory, at the same offsets in builds 99 and 100.
+  Read from a running radar with build 100 on 2027-01-01, they were as below
+  (CONFIRMED):
 
   | Offset | Type | Value | What it does |
   |--------|------|-------|--------------|
   | +0x64 | float | 1.2 m | No new person starts this close to somebody already tracked |
   | +0x74 to +0x7C | uint16 | 2, 6, 4, 2, 4 | Points needed to start a track |
-  | +0x82, +0x84 | uint16 | 50, 80 frames | How long a person without points is kept: two or more people, one person |
+  | +0x80 | uint16 | 20 frames (3 s) | How long a person without points is kept near an entrance |
+  | +0x82, +0x84 | uint16 | 50, 80 frames | The same elsewhere: two or more people, one person |
   | +0x90 | uint16 | 15 frames | How long a new track has to prove itself |
   | +0x1920 | uint32 | 24,000 frames (1 hour) | When somebody who hasn't moved is dropped |
 
+- **A change was tried with a person.** With the stock values the radar dropped
+  its track after 21 frames without points. With +0x80, +0x82 and +0x84 set to
+  200 it did so after 201 (30 s). A radar reset brought the stock values back.
 - **Two people close together need more than one change.** Besides the 1.2 m,
   the code has its own rule against a new track within 1.0 m of a confirmed
   person, and a tracked person also claims points up to 1 m away
   ([firmware.md](firmware.md#which-points-a-track-takes-0x6834)).
-- **The radar already prints what its tracker does.** See 0x0901 in
-  [protocol.md](protocol.md). The value 1 sends the text over the ESP32's link,
-  through the same UART handle as the radar's frames (CONFIRMED in the code of
-  both builds, not tried). That is a normal command and needs no added code.
+- **The radar already prints what its tracker does.** The command 0x0901 with
+  the value 1 sends that text over the ESP32's link, between the radar's frames
+  (CONFIRMED on a radar with build 100). It needs no added code. Every frame
+  brings the number of points, and every track its position, signal strength,
+  zone and points. The value 2 or a radar reset ends it.
 
 ## Trying a change without flashing
 
@@ -226,6 +233,35 @@ losing any one of the first five messages ended in a reset.
 
 A dump holds Aqara's firmware and your sensor's own settings, so keep it
 private. The sensor reports nothing new while it is being read.
+
+### Raw points from the stock firmware
+
+Build 100 already passes on every frame's points, but to its second UART, which
+the ESP32 can't read. One changed pointer sends them over the ESP32's link
+instead. On 2027-01-01 that gave 100 frames in 15 s with none missing, of which
+97 arrived undamaged (CONFIRMED, one sensor, empty room).
+
+1. Block the delayed save, as [above](#reading-the-radars-flash), so that the
+   changed pointer isn't saved with the settings.
+2. Send 0x0901 = 0, so that nothing uses the pointer while it changes.
+3. Copy the word at `0x0802D970` (the ESP32's UART) to `0x0802D96C` (the second
+   UART). On the sensor that was tried they were `0x0802A928` and `0x0802A934`,
+   so a single byte differed.
+4. Send 0x0901 = 1. The task that sends the points runs only at exactly 1.
+
+Per frame, little-endian:
+
+| Part | Content |
+|------|---------|
+| Header, 20 bytes | `FFFFFFFF`, number of points (uint32), moving and still points (uint16 each), frame number (uint32), `0xE1E2E3E4` |
+| Each point, 20 bytes | Five floats: range (m), two angles (rad), speed (m/s), signal strength. The moving points come first |
+| Targets | `0xEEEEEEEE`, count (uint32), `0xF1F2F3F4`, then x and y (floats) for each |
+
+These are the same five values that #105 sends, before the radar filters out
+fixed echoes. The debug text and the radar's normal frames come over the same
+link, so a reader has to tell the three apart. A radar reset undoes the change,
+so it has to be made again after every radar restart. Longer runs, several
+people and other builds haven't been tried.
 
 ## Getting the radar back
 
