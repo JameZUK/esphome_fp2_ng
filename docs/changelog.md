@@ -52,6 +52,10 @@ Compared with upstream it:
 - **Trigger Radar OTA** no longer sends its trigger into a radar that is
   already asking for an image, as when only the ESP32 has restarted after a
   reset. It listens first and starts when the radar asks.
+- Fetching a radar image (the radar update entity, or **Stage Radar
+  Firmware**) could restart the ESP32 on a busy sensor. Nothing else runs
+  while the flash is being erased, and the pauses in between were too short
+  for the main loop. They are longer now, which takes about 6 seconds more.
 
 **Docs**
 
