@@ -91,6 +91,12 @@ Compared with upstream it:
   is away (`reboot_timeout: 0s`). Add the lines to your own config: a light
   comes on about 0.1 s sooner
   ([troubleshooting.md](troubleshooting.md#the-light-comes-on-late)).
+**Removed**
+
+- **Radar OTA Probe** (`radar_ota_probe`). The radar erases its firmware before
+  it answers the update handshake, so a successful probe left it on its factory
+  backup until a full update. Delete the option from your YAML.
+  **Trigger Radar OTA** starts with the same handshake (issue #107).
 
 ## 2026-12-29: v2.7.1
 

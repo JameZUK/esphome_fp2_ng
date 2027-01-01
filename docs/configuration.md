@@ -256,7 +256,6 @@ copy it with the card editor's **YAML** button.
 | `edge_label_grid_sensor`, `entry_exit_grid_sensor`, `interference_grid_sensor` | text_sensor | The live grids as hex | — |
 | `reset_radar` | button | Pulses the radar reset line (500 ms) and re-runs init | Reset Radar |
 | `reboot_sensor` | button | Clean ESPHome reboot | — |
-| `radar_ota_probe` | button | Radar OTA repair: checks the update handshake, sends no image | — |
 | `radar_fw_stage` | button | Radar OTA repair: downloads `radar_firmware_url` (else the manifest's image) into `mcu_ota` and verifies it | — |
 | `radar_ota` | button | Radar OTA repair: sends the staged image to the radar | — |
 | `radar_firmware_update` | update | Radar firmware update entity: the radar's build against the project's manifest; Install downloads, verifies and sends it. Options `manifest_url`, `check_interval` | Radar Firmware |

@@ -980,7 +980,7 @@ void FP2Component::loop() {
 
   // During OTA, bypass normal protocol. If the dedicated transfer task is
   // running, keep the main loop completely out of the UART — otherwise drive
-  // the probe / recovery state machine from here.
+  // the recovery state machine from here.
   if (ota_transfer_task_running_) {
     return;
   }
@@ -3229,8 +3229,8 @@ void FP2Component::push_command_(FP2Command &&cmd) {
   static const size_t MAX_QUEUE = 160;
   if (ota_state_ != OtaState::IDLE) {
     // The radar is in (or entering) XMODEM; the queue is discarded when the
-    // OTA/probe ends, so say so now instead of dropping it silently later.
-    ESP_LOGW(TAG, "Radar OTA/probe in progress — command 0x%04X not sent", (uint16_t) cmd.attr_id);
+    // OTA ends, so say so now instead of dropping it silently later.
+    ESP_LOGW(TAG, "Radar OTA in progress — command 0x%04X not sent", (uint16_t) cmd.attr_id);
     calibration_dropped_(cmd.attr_id, "a radar update is running");
     return;
   }
@@ -4259,12 +4259,6 @@ void FP2RadarFwStageButton::press_action() {
   }
 }
 
-void FP2RadarOtaProbeButton::press_action() {
-  if (this->parent_ != nullptr) {
-    this->parent_->trigger_radar_ota_probe();
-  }
-}
-
 void FP2ResetRadarButton::press_action() {
   if (this->parent_ != nullptr) {
     this->parent_->trigger_reset_radar();
@@ -4337,7 +4331,7 @@ bool FP2Component::start_fw_stage_(const std::string &url, const std::string &md
     return false;
   }
   if (ota_transfer_task_running_ || ota_state_ != OtaState::IDLE) {
-    ESP_LOGW(TAG, "Stage firmware: radar OTA/probe in progress — staging would erase the image being sent; ignoring");
+    ESP_LOGW(TAG, "Stage firmware: radar OTA in progress — staging would erase the image being sent; ignoring");
     return false;
   }
 #ifdef USE_FP2_RADAR_UPDATE
@@ -4779,33 +4773,11 @@ bool FP2Component::ota_download_firmware_() {
 }
 #endif  // USE_RADAR_FW_HTTP
 
-void FP2Component::trigger_radar_ota_probe() {
-  if (radar_update_busy_()) {
-    ESP_LOGW(TAG, "Radar firmware staging/OTA already in progress, probe skipped");
-    return;
-  }
-
-  ESP_LOGW(TAG, "=== Radar OTA Probe: handshake test, no image data sent ===");
-  ESP_LOGW(TAG, "Sends 0x0127 like stock (up to 3 tries until ACKed), pulses NRESET for 10 ms, waits for 'C', "
-           "then sends CAN x3 and resets the radar");
-
-  ota_probe_only_ = true;
-  ota_firmware_size_ = 0;
-  ota_firmware_offset_ = 0;
-  ota_block_num_ = 1;
-  ota_retry_count_ = 0;
-  ota_can_count_ = 0;
-  if (!ota_spawn_transfer_task_())
-    ota_probe_only_ = false;
-}
-
 void FP2Component::trigger_radar_ota() {
   if (radar_update_busy_()) {
-    ESP_LOGW(TAG, "Radar OTA refused: firmware staging, probe or OTA already in progress");
+    ESP_LOGW(TAG, "Radar OTA refused: firmware staging or OTA already in progress");
     return;
   }
-
-  ota_probe_only_ = false;
 
   ESP_LOGW(TAG, "=== Radar OTA: validating staged firmware ===");
 
@@ -5308,17 +5280,9 @@ void FP2Component::trigger_reboot_sensor() {
 }
 
 void FP2Component::ota_transfer_task_run_() {
-  ESP_LOGI(TAG, "[xfer] %s: sending the 0x0127 trigger", ota_probe_only_ ? "probe" : "radar OTA");
+  ESP_LOGI(TAG, "[xfer] radar OTA: sending the 0x0127 trigger");
   if (!ota_trigger_and_handshake_()) {
-    ESP_LOGE(TAG, ota_probe_only_ ? "=== PROBE RESULT: NO XMODEM HANDSHAKE ===" : "[xfer] handshake failed — aborting");
-    return;
-  }
-
-  if (ota_probe_only_) {
-    ESP_LOGW(TAG, "=== PROBE SUCCESS: XMODEM handshake confirmed; sending CAN x3, no image data ===");
-    uint8_t can_abort[3] = {0x18, 0x18, 0x18};
-    write_array(can_abort, 3);
-    flush();
+    ESP_LOGE(TAG, "[xfer] handshake failed — aborting");
     return;
   }
 
@@ -5568,13 +5532,9 @@ void FP2Component::ota_loop_() {
     }
 
     case OtaState::DONE: {
-      bool success = !ota_probe_only_ && ota_transfer_ok_;
-      if (!ota_probe_only_)
-        last_ota_result_ = success ? 1 : 2;
-      if (ota_probe_only_) {
-        ESP_LOGW(TAG, "=== PROBE DONE: resetting radar to recover from bootloader ===");
-        pulse_radar_reset_();
-      } else if (success) {
+      bool success = ota_transfer_ok_;
+      last_ota_result_ = success ? 1 : 2;
+      if (success) {
         // Don't yank reset right after the EOT ACK: the radar may still be
         // finishing its last flash write or the www.aqara.com marker. Let it
         // restart on its own; reset only if no heartbeat arrives in 60 s.
@@ -5590,7 +5550,6 @@ void FP2Component::ota_loop_() {
       reset_protocol_state_();
       ota_transfer_ok_ = false;
       ota_state_ = OtaState::IDLE;
-      ota_probe_only_ = false;
       break;
     }
 
