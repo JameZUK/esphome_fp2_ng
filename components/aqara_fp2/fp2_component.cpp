@@ -1856,6 +1856,7 @@ void FP2Component::handle_parsed_frame_(uint8_t type, AttrId attr_id,
       // Also route known SubIDs through the publish handlers so sensors
       // populate from the READ response. FW3 (Sleep) doesn't emit
       // unsolicited 0x0128 REPORTs — the READ reply is the only source.
+      // FW1 build 99 sends the entrances it learned this way, unasked.
       switch (attr_id) {
         case AttrId::WORK_MODE:
           if (payload.size() == 4 && payload[2] == 0x00)
@@ -1863,6 +1864,9 @@ void FP2Component::handle_parsed_frame_(uint8_t type, AttrId attr_id,
           break;
         case AttrId::TEMPERATURE:
           handle_temperature_report_(payload);
+          break;
+        case AttrId::ENTRY_EXIT_MAP:
+          handle_report_(attr_id, payload);
           break;
         default:
           break;

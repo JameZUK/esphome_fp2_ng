@@ -67,6 +67,9 @@ Compared with upstream it:
   turns nothing, and the first samples come faster.
 - **Vibration** no longer comes on for 10 seconds after every start on units
   with larger factory corrections of the accelerometer.
+- The entrances that radar build 99 learns by itself show on the card, dashed,
+  while you have drawn none. The radar sends that grid as a read response,
+  and the component only logged those.
 
 ## 2026-12-29: v2.7.1
 

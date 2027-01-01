@@ -71,7 +71,8 @@ match ACKs by SubID, as the component does.
 
 Stock's opcode table is at DROM `0x3f40a6cc`. Only WRITE and REPORT expect an
 ACK. Some data arrives as a READ_RESPONSE (the learned 0x0109 grid, 0x0111
-after 0x0163); the component treats a READ_RESPONSE with data as a REPORT.
+after 0x0163). The component uses 0x0109 and 0x0128 from a READ_RESPONSE like
+a REPORT, and only logs the others (`[READBACK]`).
 
 ## ACKs
 
