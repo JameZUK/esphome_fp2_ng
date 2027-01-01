@@ -91,6 +91,7 @@ struct FP2Zone : public Component {
 
   void publish_presence(bool state) {
     this->presence = state;
+    this->contradicted = false;
     if (this->presence_sensor != nullptr) {
       this->presence_sensor->publish_state(state);
     }
@@ -122,6 +123,8 @@ struct FP2Zone : public Component {
   bool presence{false};
   bool motion{false};
   bool approach{false};
+  bool contradicted{false};        // the target records say otherwise than `presence`,
+  uint32_t contradicted_since{0};  // since this millis()
   esphome::binary_sensor::BinarySensor *presence_sensor{nullptr};
   esphome::binary_sensor::BinarySensor *motion_sensor{nullptr};
   esphome::binary_sensor::BinarySensor *approach_sensor{nullptr};
@@ -1159,6 +1162,7 @@ protected:
   uint32_t last_command_sent_millis_{0};
   static const uint32_t ACK_TIMEOUT_MS = 500;
   static const uint8_t MAX_RETRIES = 3;
+  static const uint32_t ZONE_CONTRADICTION_MS = 3000;  // see check_zone_presence_()
   // Zero bytes sent before a retry, so a WRITE the radar got only part of
   // can't swallow the retry: its parser finishes a frame with whatever bytes
   // follow (from the header's length), then hunts for the next 0x55. 64 is
@@ -1269,6 +1273,11 @@ protected:
     uint32_t new_tracks{0};
   } reported_;
   void forget_radar_reports_();            // the radar restarts and knows nobody
+  // A presence report is sent once. Ask for the room's state, and compare each
+  // zone's with the target records, so that a lost frame can't leave them wrong.
+  bool presence_checkable_() const { return init_done_ && active_scene_mode_ == 3; }  // FW1
+  void handle_presence_answer_(const std::vector<uint8_t> &payload);
+  void check_zone_presence_(FP2Zone *zone, const std::vector<uint8_t> &targets);
   void drop_uart_input_();                 // throw away what the radar sent so far
   // Radar watchdog: any valid frame counts as life.
   uint32_t last_radar_frame_millis_{0};

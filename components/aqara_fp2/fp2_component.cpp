@@ -1834,6 +1834,10 @@ void FP2Component::handle_parsed_frame_(uint8_t type, AttrId attr_id,
       handle_response_(attr_id, payload);
       break;
     case OpCode::READ_RESPONSE:
+      if (attr_id == AttrId::PRESENCE_DETECT) {
+        handle_presence_answer_(payload);
+        break;
+      }
       // Wire opcode 0x04 = radar's response to our opcode-0x01 READ request.
       // Payload: [SubID 2B][dtype 1B][value N bytes].
       // Log the read-back value as a diagnostic so we can verify what the
@@ -1877,6 +1881,72 @@ void FP2Component::handle_parsed_frame_(uint8_t type, AttrId attr_id,
     default:
       ESP_LOGW(TAG, "Unhandled OpCode: %d", type);
       break;
+  }
+}
+
+// The answer to the READ of 0x0104 that follows every heartbeat. Normally it
+// says what the last report said. When it doesn't, that report was lost on the
+// UART: do what FW1's reports for this change would have done (it sends 0x0103
+// before each 0x0104).
+void FP2Component::handle_presence_answer_(const std::vector<uint8_t> &payload) {
+  if (payload.size() != 4 || payload[2] != 0x00 || !presence_checkable_())
+    return;
+  const bool present = payload[3] != 0;
+  if (present == global_presence_active_)
+    return;
+  ESP_LOGW(TAG, "The radar's report that the room is %s was lost; it says so when asked",
+           present ? "occupied" : "empty");
+  handle_report_(AttrId::MOTION_DETECT, {0x01, 0x03, 0x00, (uint8_t) (present ? 0 : 1)});
+  handle_report_(AttrId::PRESENCE_DETECT, payload);
+}
+
+// What a target record says about a zone, by the test FW1 makes for 0x0142.
+// Byte 13 names only the first of overlapping zones; the position tells about
+// the others. MAYBE where the record can't decide it.
+enum class InZone : uint8_t { NO, MAYBE, YES };
+
+static InZone target_in_zone(const uint8_t *rec, const FP2Zone &zone) {
+  const uint8_t status = rec[11], first_zone = rec[13];
+  if (first_zone == 0 || (status != 0 && status != 0xFF))
+    return InZone::NO;  // in no zone, or an animal: the pet filter drops it before the zones are tested
+  bool in = first_zone == zone.id, also_in = in;
+  if (!in) {
+    // x is cut to whole cm, so on a column's edge it may belong to either side.
+    const int x = (int16_t) (((uint16_t) rec[1] << 8) | rec[2]);
+    const int y = (int16_t) (((uint16_t) rec[3] << 8) | rec[4]);
+    auto grid_has = [&](int from_left) {
+      const int col = from_left / 50, row = y / 50;
+      return from_left >= 0 && col < 16 && y >= 0 && row < 20 && ((zone.grid[row * 2 + col / 8] >> (7 - col % 8)) & 1);
+    };
+    in = grid_has(400 - x);
+    also_in = grid_has(399 - x);
+  }
+  if (!in && !also_in)
+    return InZone::NO;
+  // 0xFF: no class yet. The filter keeps it if it was a person before.
+  return in && also_in && status == 0 ? InZone::YES : InZone::MAYBE;
+}
+
+// 0x0142 can't be read back, but the target records show who is in which zone.
+// The two may differ for 8 frames (1.2 s) after a short visit; longer means
+// that a report was lost.
+void FP2Component::check_zone_presence_(FP2Zone *zone, const std::vector<uint8_t> &targets) {
+  InZone seen = InZone::NO;
+  for (size_t off = 6; off + 14 <= targets.size(); off += 14)
+    seen = std::max(seen, target_in_zone(&targets[off], *zone));
+  const bool occupied = seen == InZone::YES;
+  if (!presence_checkable_() || seen == InZone::MAYBE || occupied == zone->presence) {
+    zone->contradicted = false;
+    return;
+  }
+  if (!zone->contradicted) {
+    zone->contradicted = true;
+    zone->contradicted_since = millis();
+  } else if (millis() - zone->contradicted_since > ZONE_CONTRADICTION_MS) {
+    ESP_LOGW(TAG, "Zone %u: a presence report was lost; the target records say it is %s", zone->id,
+             occupied ? "occupied" : "empty");
+    zone->publish_presence(occupied);
+    zone->publish_motion(occupied);
   }
 }
 
@@ -1986,6 +2056,9 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
       last_heartbeat_millis_ = millis();
       if (heartbeats_this_boot_ > 1) {
         calibration_heartbeat_();
+      }
+      if (presence_checkable_() && command_queue_.empty()) {
+        enqueue_read_(AttrId::PRESENCE_DETECT);
       }
 
       // Stock's heartbeat_config_sync (0x400decd4) sends WRITE 0x0203 only
@@ -2856,6 +2929,8 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
     for (auto *z : zones_) {
       if (z->id >= per_zone.size())
         continue;
+      if (n > 0)  // a count-0 frame is followed by 0x0142 and 0x0104
+        check_zone_presence_(z, payload);
       if (z->zone_people_count_sensor != nullptr) {
         float current = z->zone_people_count_sensor->get_raw_state();
         if (std::isnan(current) || (int) current != per_zone[z->id])
@@ -5160,7 +5235,7 @@ void FP2Component::forget_radar_reports_() {
   if (!sleep_mode_active_)  // the sleeper's presence runs on last_vitals_millis_
     global_presence_active_ = false;
   for (auto *z : zones_)
-    z->presence = z->motion = z->approach = false;
+    z->presence = z->motion = z->approach = z->contradicted = false;
   reported_ = {};
 }
 

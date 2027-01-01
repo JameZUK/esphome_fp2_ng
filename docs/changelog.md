@@ -85,6 +85,11 @@ Compared with upstream it:
   is away (`reboot_timeout: 0s`). Add the lines to your own config: a light
   comes on about 0.1 s sooner
   ([troubleshooting.md](troubleshooting.md#the-light-comes-on-late)).
+- A presence report lost on the UART no longer leaves presence stuck on or off
+  until the next visit. The radar sends each change once. In Zone Detection the
+  component now asks it for the room's state after every heartbeat (1.2 s), and
+  checks each zone against the target records. It logs a warning when it finds
+  a lost report.
 
 ## 2026-12-29: v2.7.1
 
