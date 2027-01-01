@@ -65,7 +65,7 @@ const GUIDE = [
   { key: "name", title: "Name", text: "What is this sensor called? The name is Home Assistant's, shown on every dashboard." },
   { key: "mount", tab: "sensor", title: "Mounting", text: "How is the sensor mounted? Pick the mount, and mirror it if people move the wrong way across the map." },
   { key: "room", tab: "edge", tool: "room", title: "Room", text: "Drag the room's outline with Room, or press Auto-detect: one person walks to the far wall and along both side walls (about 30 s)." },
-  { key: "exit", tab: "exit", tool: "box", title: "Entrances", text: "Box the doorways people come in and out through." },
+  { key: "exit", tab: "exit", tool: "box", title: "Entrances", text: "Box the doorways people come in and out through: at least 4 cells wide and 2 deep, one row of them beyond the wall." },
   { key: "objects", tab: "objects", title: "Furniture", text: "Add the bed, sofa, desk and so on from the row above the map, so the map is easy to read (optional)." },
   { key: "zones", tab: "zones", title: "Zones", text: "Add a zone for each area that needs its own presence, or pick a piece of furniture and use Make a zone from it." },
   { key: "done", title: "Done", text: "Press Save and finish to store it all on the sensor." },
@@ -1246,6 +1246,37 @@ class AqaraFP2Card extends HTMLElement {
         if (ox > 0 && oy > 0 && ox >= need(b.w) && oy >= need(b.h)) cells[y][x] = true;
       }
     return cells;
+  }
+
+  // User cells to mark as the entrance at a door: its own, but at least four
+  // along the wall and two across it, as the radar misses people at a smaller
+  // one. The second row goes to the other side of the wall: where the excluded
+  // area begins (or ends, if the door is drawn in it), else away from the
+  // sensor.
+  _doorCells(o) {
+    const own = this._objCells(o);
+    if (!countCells(own)) return own; // outside the grid
+    const b = this._objBox(o), mx = b.x + b.w / 2, my = b.y + b.h / 2, cols = this._gridCols, rows = this._gridRows;
+    const alongX = b.w === b.h ? !(o.rot % 2) : b.w > b.h;
+    const edge = this._layerCells("edge"), x = Math.floor(mx), y = Math.floor(my);
+    const excluded = (d) => !!(alongX ? edge[y + d]?.[x] : edge[y]?.[x + d]);
+    // The sensor's column. On a corner mount the radar turns its positions by
+    // 45 degrees, which puts the sensor in the grid's corner.
+    const sx = { left_corner: 0, right_corner: cols }[this._mount] ?? 8 - this._off;
+    const after = excluded(1) === excluded(-1) ? alongX || mx > sx : excluded(1) !== excluded(0);
+    // First and last cell in one direction: the door's own, then the next ones
+    // at the end nearer to mid, until there are n.
+    const grow = (at, size, n, max, mid) => {
+      let lo = Math.max(0, Math.floor(at)), hi = Math.min(max, Math.ceil(at + size));
+      while (hi - lo < n) {
+        if (lo > 0 && (hi === max || mid - lo < hi - mid)) lo--;
+        else hi++;
+      }
+      return [lo, hi - 1];
+    };
+    const [x0, x1] = alongX ? grow(b.x, b.w, 4, cols, mx) : grow(b.x, b.w, 2, cols, after ? cols : 0);
+    const [y0, y1] = alongX ? grow(b.y, b.h, 2, rows, after ? rows : 0) : grow(b.y, b.h, 4, rows, my);
+    return rectCells(this._emptyCells(), [x0, y0], [x1, y1], true);
   }
 
   _layerCells(layer) {
@@ -3446,7 +3477,7 @@ class AqaraFP2Card extends HTMLElement {
           if (!o) break;
           this._record();
           const k = b.dataset.act === "obj-exit" ? "exit" : "interference";
-          const add = this._objCells(o);
+          const add = k === "exit" ? this._doorCells(o) : this._objCells(o);
           e.layers[k].forEach((row, y) => row.forEach((v, x) => (row[x] = v || add[y][x])));
           e.layer = k;
           this._layers[k] = true;
