@@ -52,8 +52,9 @@ USB-C 5 V ─► ESP32-SOLO1 (WROOM-32U module, 16 MB flash, U.FL antenna)
 | 35 | Light sensor INT | in | OPT3001 interrupt; input-only pin |
 | 36 (VP) | Button | in | Active low, on the bottom of the device |
 
-GPIOs 2, 4, 5, 12, 15, 17, 21, 22, 23 and 25 aren't mapped. They are probably
-unused or test points (UNVERIFIED; needs probing).
+GPIOs 2, 4, 5, 12, 15, 17, 21, 22, 23 and 25 aren't mapped. The stock app never
+sets them up (CONFIRMED in three builds, from July 2025 to April 2026), so they
+are probably unused or test points (UNVERIFIED; needs probing).
 
 ## ESP32 flash layout
 
@@ -114,6 +115,9 @@ and EN. See [install.md](install.md).
   pin toggling. See [radar-ota.md](radar-ota.md).
 - **P2, an 8-pin test header**, gives direct QSPI access to the radar's
   Winbond flash.
+- **TI's ROM bootloader** listens on a UART if SOP2 is high at reset. Where SOP2
+  can be reached isn't known. See
+  [radar-modding.md](radar-modding.md#getting-the-radar-back).
 - **An unpopulated 10-pin FFC** carries LVDS raw radar data.
 
 ## Accelerometer (da218B)

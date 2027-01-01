@@ -219,6 +219,7 @@ The full guide is in
 | [docs/home-assistant.md](docs/home-assistant.md) | The Aqara FP2 integration: install, heat-map history, live positions, Aqara account |
 | [docs/radar-ota.md](docs/radar-ota.md) | Radar firmware updates: the update entity, staging, OTA and its risks |
 | [docs/radar-firmware-versions.md](docs/radar-firmware-versions.md) | Aqara versions, radar builds and their release notes |
+| [docs/radar-modding.md](docs/radar-modding.md) | For developers: changing the radar's firmware, with or without flashing, and getting a radar back |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Symptom, cause and fix; known limitations and open issues |
 | [docs/hardware.md](docs/hardware.md) | ESP32, radar, accelerometer, light sensor, GPIO map |
 | [docs/protocol.md](docs/protocol.md) | The ESP32 ↔ radar UART protocol and its SubIDs |

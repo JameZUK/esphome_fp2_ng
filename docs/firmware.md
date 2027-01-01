@@ -268,7 +268,8 @@ never needs a radar OTA.
 2. The radar's handler (FW1 `0x13e44`, FW3 `0x16ec0`) saves the mode to the
    boot-parameter table at QSPI 0x30000 and restarts. In FW1, modes 3 and 5
    also clear `sleep_report_enable`; mode 9 does not.
-3. The SBL (main at `0x850`) reads byte 2 of the table and boots 0x460000
+3. The first bootloader starts the update file's SBL. That SBL (main at
+   `0x850`) reads byte 2 of the table and boots 0x460000
    for mode 9, 0x392000 for mode 8, and 0x2D2000 otherwise. If an image fails
    to load, it boots a backup (see [radar-ota.md](radar-ota.md)).
 
@@ -564,8 +565,7 @@ fallback and the component's repair tool are in [radar-ota.md](radar-ota.md).
 |------|--------|---------------|
 | Fall-mode 5 m row offset | CONFIRMED in code, LIKELY in effect | Zones and the card are 10 rows off in mode 8; needs a device test before the component changes |
 | FW3 0x0171 polarity | LIKELY inverted | Forced to 1 when no target; the component still treats 1 as "in" |
-| Radar OTA trigger | CONFIRMED in stock | The component sends 0x0127 once and pulses no reset before waiting for `C` |
-| Radar OTA speed and erase | OPEN | The component takes about 720 ms per block against well under 50 ms for stock; the radar's receiver and erase routine are not located |
+| The radar's update receiver | OPEN | Not in any program of the update file; LIKELY in the flash below it ([radar-ota.md](radar-ota.md#transfer)) |
 | `emulate_stock` | OPEN | Stock sends a startup burst too; re-test Sleep Monitoring without the option |
 | 0x0163 and silent presence | LIKELY | 0x0163's sensitivity override is the suspected cause of presence going quiet with all report-enables on; the component keeps it FALSE |
 | Report-enable gating in FW2/FW3 | OPEN | Traced in FW1 only |

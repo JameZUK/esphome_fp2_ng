@@ -22,9 +22,11 @@ young: four successes are not a track record.
 - **To repair the radar**, after ruling out wiring, power and configuration
   ([troubleshooting.md](troubleshooting.md)). Mode changes don't need it: all
   three images are already on the radar.
-- **There is no undo.** The radar's firmware can't be read back (XMODEM is
-  one-way), there is no rollback beyond the bootloader's backup, and nothing
-  checks that an image suits the radar's hardware revision. Use Aqara's own
+- **There is no undo.** There is no rollback beyond the bootloader's factory
+  backup, which is an old build, and nothing checks that an image suits the
+  radar's hardware revision. Nothing in the component can read the radar's
+  firmware back; it has been done once, with a developer's tool
+  ([radar-modding.md](radar-modding.md#reading-the-radars-flash)). Use Aqara's own
   images: a stock flash dump, or the image the
   [Aqara FP2 integration](#firmware-from-your-aqara-account) fetches from your
   account.
@@ -301,8 +303,11 @@ and the trailer CRC32. Options: `--verify-only`, `-o PATH`,
 ## Safety
 
 - The stream overwrites the three live apps in place; the radar has no staging
-  area. The SBL, boot parameters, config block and factory backups lie outside
-  the write window (0x2C0000–0x510011).
+  area. The first bootloader, boot parameters, config block and factory backups
+  lie outside the erased range (0x2C0000–0x53FFFF).
+- **The apps are gone before the transfer starts.** Once the radar has accepted
+  0x0127, its next reset erases all three, and only then does it ask for the
+  first block ([Transfer](#transfer)).
 - The SBL's "verify" only compares 13 bytes at 0x510000 with `www.aqara.com`;
   no CRC32 or signature covers the whole image. A corrupt app fails its
   segment CRCs at load and the SBL boots a factory backup instead.
@@ -313,10 +318,13 @@ and the trailer CRC32. Options: `--verify-only`, `-o PATH`,
 
 | Scenario | Result | Risk |
 |----------|--------|------|
-| Transfer aborted or power lost | Apps partly overwritten, load fails, SBL boots the factory backup | Medium |
+| 0x0127 never accepted | Nothing has changed, the radar runs on | Safe |
+| 0x0127 accepted, radar reset, no transfer | The apps are erased. After its `C`s and NAKs go unanswered, the radar boots the factory backup | Medium: needs a full update |
+| Transfer aborted or power lost | No marker at the end, so the radar boots the factory backup | Medium: needs a full update |
 | Transfer complete, marker missing | SBL boots the backup | Medium |
 | Transfer complete, marker present | SBL boots the image for the current work mode | Safe |
-| SBL corrupted | Bricked; needs SOP-pin recovery | Very unlikely: OTA never writes there |
+| Image intact, but it crashes at start | The SBL starts it again every time; may need [recovery by hand](radar-modding.md#getting-the-radar-back) | Only with modified images |
+| SBL corrupted | Needs [recovery by hand](radar-modding.md#getting-the-radar-back) | Very unlikely: OTA never writes there |
 
 ## How it works
 
@@ -365,36 +373,67 @@ ignores NAK and CAN during blocks and resends on timeout (5 tries,
 success. Packets come from `0x400e702c`, the CRC from `0x400e6fe4`.
 
 On the radar, FW1's 0x0127 handler (`0x1dd18`) sets boot-parameter bytes 1
-and 5 to 1 without restarting; the running app answers with `C` within about
-360 ms. The SBL has no XMODEM receiver (its parser `0x429c` serves only the
-QSPI loader), so the receiver is LIKELY the app. It writes the stream raw at
-QSPI 0x2C0000 + offset.
+and 5 to 1, whatever value it is sent, and doesn't restart. At the next reset
+the radar's first bootloader takes over. It lies at address 0 of the radar's
+flash, which no update covers, and was read from a radar on 2027-01-01
+(CONFIRMED in its code, main at `0x18d0`). With byte 1 set, it:
+
+1. clears byte 1, so each request is good for one try
+2. erases 40 blocks of 64 KB from 0x2C0000, which is all three live apps
+   (`0x881c`)
+3. sends `C` up to 20 times, then NAK up to 20 times, and after that CAN three
+   times and gives up (`0x3080`, 921,600 baud)
+4. writes what it receives at QSPI 0x2C0000 + offset
+5. boots: the new image if the marker at 0x510000 is there, otherwise a factory
+   backup
+
+s0meguy1 had worked this out first, from one update on their own sensor that
+ended before its first block: about 8 s of silence after the reset (the erase),
+then `C`, and afterwards the factory backup
+([#107](https://github.com/JameZUK/esphome_fp2_ng/issues/107)).
+
+One note from April 2026 doesn't fit: a radar on an older build answered with
+`C` about 360 ms after 0x0127, without a reset. No program of builds 99 and 100
+has a receiver, so that is still OPEN.
 
 ### Radar flash layout
 
 | QSPI address | Contents |
 |--------------|----------|
-| 0x000000 | SBL (the one that boots) |
+| 0x000000 | First bootloader, with the update receiver; no update touches it |
 | 0x030000 | Boot parameters, 16 bytes |
 | 0x031000 | Config block (3000 bytes; sectors 0x31000–0x35000) |
-| 0x040000 | Factory backup (modes 3 and 9) |
-| 0x100000 | Factory backup (mode 8) |
-| 0x2C0000 | OTA window start: the window is the file shifted by 0x2C0000 |
+| 0x040000 | Factory backup, Zone Detection (up to 0x0FFFFF) |
+| 0x100000 | Factory backup, Fall Detection (up to 0x1DFFFF) |
+| 0x1E0000 | Factory backup, Sleep Monitoring (up to 0x2BFFFF) |
+| 0x2C0000 | OTA window start: the window is the file shifted by 0x2C0000. The file's own SBL is here, and the first bootloader starts it |
 | 0x2D2000, 0x392000, 0x460000 | FW1, FW2, FW3 apps |
 | 0x510000 | `www.aqara.com` marker; the window ends at 0x510011 |
 
-Boot parameter bytes: 0 magic 0xAA; 1 set by 0x0127, meaning unknown; 2 work
-mode (`SBL_WORK_MODE_OFFSET`); 4 sleep enable (`SBL_SLEEP_ENABLE_OFFSET`,
-never set by FW3, so only mode 9 selects FW3); 5 OTA pending
-(`SBL_OTA_VERIFY_OFFSET`); 15 end marker 0x55.
+The factory backups on the sensor that was read are all build 86. s0meguy1's
+sensor came back on build 15, so they differ between units.
 
-The SBL (main at `0x850`) first checks the marker at 0x510000 if byte 5 is 1
+Boot parameter bytes: 0 magic 0xAA; 1 set by 0x0127, asks the first bootloader
+for an update; 2 work mode (`SBL_WORK_MODE_OFFSET`); 3 retry count, used only by
+the [first bootloader](radar-modding.md#what-the-first-bootloader-does); 4 sleep
+enable
+(`SBL_SLEEP_ENABLE_OFFSET`, never set by FW3, so only mode 9 selects FW3); 5 OTA
+pending (`SBL_OTA_VERIFY_OFFSET`); 15 end marker 0x55. FW1 clears bytes 1 and 5
+early in each start (`0x2ad6`).
+
+A normal start goes through two bootloaders. The first one checks the marker at
+0x510000 and starts the SBL of the update file at 0x2C0000, or a factory backup
+if the marker is missing or that SBL doesn't load.
+
+That SBL (main at `0x850`) checks the marker again if byte 5 is 1
 (`0xa728`), booting the backup at 0x40000 on a mismatch. It then boots FW3
 for sleep enable or mode 9, FW2 for mode 8, otherwise FW1. It checks each RPRC
 segment's CRC with the TI CRC engine against the image header (`0xd4c`:
 `verify success!` / `verify failure!`) and boots the backup if loading fails:
 0x100000 for FW2, 0x40000 otherwise. This is integrity checking, not signing:
-stock images pass, modified ones fail.
+a modified image passes too once its checksums are worked out again
+([radar-modding.md](radar-modding.md)). Neither bootloader counts failed starts, so
+an intact image that crashes is started again every time.
 
 ## Known issues
 
@@ -407,6 +446,5 @@ stock images pass, modified ones fail.
   when the radar sent CAN. CAN is now ignored as in stock, and every transfer
   since has completed. The component still resends at once on NAK, where
   stock waits for its timeout.
-- **Unknown (OPEN):** where the radar's receiver and QSPI erase routine live;
-  what boot-parameter byte 1 does; whether stock sends the whole partition or
-  a sub-range (the size passed to `0x400e7440` wasn't traced).
+- **Unknown (OPEN):** whether stock sends the whole partition or a sub-range
+  (the size passed to `0x400e7440` wasn't traced).
