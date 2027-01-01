@@ -933,6 +933,7 @@ protected:
   // state entirely once GTrack releases the track, so we need to infer
   // "room empty" from radar silence.
   void check_sleep_quiet_timeout_();
+  void somebody_in_bed_();
   void publish_orientation_if_changed_();
   static constexpr uint32_t SLEEP_QUIET_TIMEOUT_MS_ = 60000U;   // 60 s
 

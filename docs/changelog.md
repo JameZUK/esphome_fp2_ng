@@ -106,6 +106,10 @@ Compared with upstream it:
   can't delete a track it has only just found. The component now deletes only
   what the radar reports, one track with each report
   ([firmware.md](firmware.md#delete-false-targets)).
+- Sleep Monitoring: the bed's in/out flag (0x0171) was read upside down, so
+  **Sleep Presence** could go off when somebody moved back to the middle of the
+  bed, and stay off until they got up. Somebody who comes back to bed and lies
+  awake is noticed too. From the radar's code; not yet tried with a sleeper.
 
 **Docs**
 

@@ -344,8 +344,6 @@ Open items need a device test before the behaviour changes.
   adds 5 m to each target's forward distance before its zone and blind-zone
   checks, so zones and `falldown_blind_zone` are probably 10 rows out in both
   fall modes. Found in the firmware code; not yet tested on a device.
-- **FW3's sleep in/out flag (0x0171) may be inverted (open).** It probably
-  means "out" when 1. The component treats 1 as occupied.
 - **`emulate_stock` rests on a wrong premise (open).** It skips the init burst
   in Sleep Monitoring on the premise that the stock firmware sends none. Stock
   does send one, once per ESP32 boot. Sleep Monitoring needs a re-test without

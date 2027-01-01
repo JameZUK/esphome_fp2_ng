@@ -202,7 +202,7 @@ or 0x0142 (CONFIRMED in the code of build 99; seen on a device for all but
 
 FW3 sends 0x0103, 0x0104 and 0x0128 only in reply to a READ (`0x2c960`,
 `0x1f9e8`, reached only from READ handler `0x11180`). In Sleep Monitoring,
-presence comes from 0x0167, 0x0171 and 0x0159 (CONFIRMED).
+presence comes from 0x0167, 0x0171, 0x0159 and 0x0117 (CONFIRMED).
 
 ### Mode and detection settings
 
@@ -347,7 +347,7 @@ the GTrack allocation rules and [configuration.md](configuration.md) for setup.
 | 0x0159 | SLEEP_DATA | BLOB2(12) | R→E | Heart and breathing rate | The vitals channel. See [Sleep data](#sleep-data-0x0159). |
 | 0x0161 | SLEEP_STATE | UINT8 | R→E | 0 awake, 1 light, 2 deep | No REM value. |
 | 0x0167 | SLEEP_PRESENCE | UINT8 | R→E | Bed-zone presence, 0/1 | |
-| 0x0171 | SLEEP_IN_OUT | UINT8 | R→E | Bed in/out flag | LIKELY inverted (1 = out): FW3 `0x6d2c` forces it to 1 when the target count is 0 or Reset Absence runs, then sends it (`0x2dfc4`). The component treats 1 as "in" (OPEN). |
+| 0x0171 | SLEEP_IN_OUT | UINT8 | R→E | Bed in/out flag: 0 in, 1 out | CONFIRMED in FW3's code: the sleep task (`0x100`) writes 0 where it logs `in value` (`0xafc`) or `leavein` (`0x5ba`), and 1 where it logs `out value` (`0xb66`) or `leaveout` (`0x536`). `0x6d2c` forces it to 1 when the target count is 0 or Reset Absence runs, and sends each change (`0x2dfc4`). `leaveout` is somebody still tracked, 0.25 m or more outside the bed zone. |
 | 0x0176 | SLEEP_EVENT | UINT8 | R→E | Sleep event type | Values UNVERIFIED. Published to `sleep_event` when configured. |
 | 0x0156 | SLEEP_REPORT_ENABLE | BOOL | E→R | Sleep reports enable | A no-op in FW3 (logger-only handler `0x1fca0`). Stock uses `== 1` as one condition for its one-shot 0x0203. The FW1/FW3 READ handlers don't answer it. The component writes it with every mode change (TRUE for Sleep). |
 | 0x0168 | SLEEP_MOUNT_POSITION | UINT8 | E→R | 0 centred; 1/2 shift the bed region ±width/4 along X | FW3 `0x2b808`. FW3's cold init resets values above 3 (`0x39e2`). |
@@ -501,7 +501,17 @@ are cm (literal at `0x7078`). X is first mirrored and shifted ±width/4 per
 SLEEP_MOUNT_POSITION (`0x2b808`). It carries no heart or breathing rate. It
 needs cfg+0xb8 = 1 (0x0112), a frame counter above 15 and a non-zero target
 count. FW3 also sends a count-0 frame when the sleeper leaves the bed
-(`0x2dce8`). The component only logs 0x0117 in Sleep Monitoring.
+(`0x2dce8`).
+
+In Sleep Monitoring the component takes every record as somebody in bed. The
+count is not the tracker's but FW3's own "in bed" flag (`0x802ba24`): it is set
+once a track lies in the bed zone (`0xa10` to `0x84e`), so somebody who walks
+past the bed sends nothing (CONFIRMED in the code). The records are needed:
+after somebody got up before falling asleep, FW3 announces the next
+person with 0x0171 = 0 only, and keeps 0x0167 and 0x0159 back until they
+sleep (`0x6f82`, CONFIRMED in the code). FW3's boot code clears cfg+0xb8
+(`0x3dfe`), so the component writes 0x0112 after every radar start, also with
+`emulate_stock`.
 
 ## Coordinates
 
@@ -816,8 +826,8 @@ these two.
    1. Settings: 0x0105, 0x0122, 0x0111, 0x0106, 0x0123,
       0x0158, 0x0162, 0x0163, 0x0157, 0x0112, 0x0170, 0x0172, 0x0173, then
       0x0168, 0x0169 (UINT32), 0x0179, 0x0177, 0x0178 and 0x0180 when
-      configured. With `emulate_stock: true` this step is skipped in Sleep
-      Monitoring.
+      configured. With `emulate_stock: true` only 0x0112 of these is sent in
+      Sleep Monitoring.
    2. Grids: 0x0110, 0x0109, 0x0107 (empty unless configured).
    3. Per zone 0x0114, 0x0151 and 0x0152, then 0x0202, then 0x0153 per zone.
    4. READs of 0x0102, 0x0116, 0x0128 and 0x0101. If 0x0116 is not the mode

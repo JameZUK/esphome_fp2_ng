@@ -260,7 +260,7 @@ aqara_fp2:
 
 | Key | Type | Source | Reports | Name |
 |-----|------|--------|---------|------|
-| `sleep_presence` | binary_sensor (occupancy) | 0x0167, 0x0171 | Someone in bed | Sleep Presence |
+| `sleep_presence` | binary_sensor (occupancy) | 0x0167, 0x0171, 0x0117 | Someone in bed | Sleep Presence |
 | `sleep_state` | text_sensor | 0x0161 | `none`, `awake`, `light`, `deep` (no REM), or `unknown` for an unexpected value | Sleep State |
 | `heart_rate` | sensor (bpm) | 0x0159 | Heart rate, about every 6 s | Heart Rate |
 | `respiration_rate` | sensor (br/min) | 0x0159 | Breathing rate, about every 6 s | Respiration Rate |
@@ -817,7 +817,7 @@ about 10.5 minutes once asleep. It tracks up to 2 m to each side and 3 m out.
 
 `emulate_stock: true` skips the component's init write burst in Sleep
 Monitoring, so the radar keeps the settings it saved before the switch.
-Grids and zones are still sent. It is under re-test: the stock firmware does
+0x0112, grids and zones are still sent. It is under re-test: the stock firmware does
 send a startup burst, so it may not be needed.
 
 When you get up, the sleep firmware goes silent. After 60 s with no sleep

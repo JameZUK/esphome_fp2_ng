@@ -575,12 +575,16 @@ must move into the bed after FW3 has booted. The setup steps are in
 | 0x0161 / 0x0167 / 0x0171 / 0x0176 | Sleep state (0 awake, 1 light, 2 deep; no REM), sleep presence, in/out, sleep event |
 | 0x0104 / 0x0103 / 0x0128 | **Only in reply to a READ** (`0x2c960`, `0x1f9e8`, reached only from READ handler `0x11180`) |
 
-So sleep-mode presence has to come from 0x0159 / 0x0167 / 0x0171,
+So sleep-mode presence has to come from 0x0159 / 0x0167 / 0x0171 / 0x0117,
 temperature has to be READ, and FW3 goes quiet apart from the heartbeat when
 GTrack drops the track. Field layouts are in [protocol.md](protocol.md).
 
-- **0x0171** is forced to 1 when the target count is 0 or Reset Absence is
-  running (`0x6d2c`), so 1 probably means "out" (LIKELY).
+- **0x0171** is 1 for "out" and 0 for "in" (CONFIRMED in the code,
+  [protocol.md](protocol.md)). It is forced to 1 when the target count is 0 or
+  Reset Absence is running (`0x6d2c`).
+- **Got up while awake.** If somebody leaves before falling asleep, no
+  0x0167 = 0 follows, and a flag (`0x0802c374`+7) stays set. The next person
+  is announced by 0x0171 = 0 and 0x0117 only, until they sleep (`0x6f82`).
 - **0x0113 Reset Absence** (`0x2fc60`) mutes reports for 200 frames, saves
   flash, then soft-restarts the radar (`0x2b8a8`).
 
@@ -654,7 +658,6 @@ fallback and the component's repair tool are in [radar-ota.md](radar-ota.md).
 | Item | Status | What is known |
 |------|--------|---------------|
 | Fall-mode 5 m row offset | CONFIRMED in code, LIKELY in effect | Zones and the card are 10 rows off in mode 8; needs a device test before the component changes |
-| FW3 0x0171 polarity | LIKELY inverted | Forced to 1 when no target; the component still treats 1 as "in" |
 | The radar's update receiver | OPEN | Not in any program of the update file; LIKELY in the flash below it ([radar-ota.md](radar-ota.md#transfer)) |
 | `emulate_stock` | OPEN | Stock sends a startup burst too; re-test Sleep Monitoring without the option |
 | 0x0163 and silent presence | LIKELY | With the pet filter on, people first seen sitting or lying don't count for presence ([protocol.md](protocol.md#report-enables)); the component keeps it FALSE at boot |
