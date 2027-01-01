@@ -73,12 +73,13 @@ struct ZoneTypeInfo {
   const char *key;
   uint8_t sensitivity;
 };
+static const uint8_t ZONE_TYPE_BED = 39;
 static const ZoneTypeInfo ZONE_TYPES[] = {
     {2, "television_area", 1},   {3, "sofa_area", 3},         {4, "fitness_area", 2},
     {5, "entertainment_area", 2}, {6, "reading_area", 3},     {7, "storage_area", 1},
     {9, "cloth_drying_area", 1}, {10, "green_plant_area", 1}, {11, "leisure_area", 1},
     {13, "dressing_table", 3},   {14, "closet", 1},           {15, "desk", 3},
-    {16, "deck_chair", 3},       {17, "wardrobe", 1},         {39, "bed", 3},
+    {16, "deck_chair", 3},       {17, "wardrobe", 1},         {ZONE_TYPE_BED, "bed", 3},
     {19, "dining_table", 3},     {20, "refrigerator", 2},     {21, "wine_cabinet", 2},
     {23, "shower_area", 2},      {24, "bathtub_area", 3},     {25, "toilet_area", 3},
     {27, "wash_basin", 2},       {28, "cooking_area", 1},     {30, "conference_table", 3},
@@ -2248,10 +2249,10 @@ void FP2Component::check_zone_presence_(FP2Zone *zone, const std::vector<uint8_t
   }
 }
 
-// For each 0x0117 frame: deletes a track without a sign of life for
-// still_timeout. Only in Zone Detection, and only when the radar itself says it
-// runs that: the fall firmware would delete everybody, also somebody who lies
-// on the floor.
+// For each 0x0117 frame: deletes a track that has nobody in it any more
+// (still_timeout, interference_timeout). Only in Zone Detection, and only when
+// the radar itself says it runs that: the fall firmware would delete everybody,
+// also somebody who lies on the floor.
 void FP2Component::delete_ghosts_(const std::vector<uint8_t> &payload) {
   if (!ghosts_.enabled() || active_scene_mode_ != 3)
     return;
@@ -2261,9 +2262,13 @@ void FP2Component::delete_ghosts_(const std::vector<uint8_t> &payload) {
     auto word = [&payload, off](size_t i) {
       return static_cast<int16_t>((static_cast<uint16_t>(payload[off + i]) << 8) | payload[off + i + 1]);
     };
-    targets[count++] = {payload[off], word(1), word(3), word(7)};
+    const bool bed = ghosts_.interference_timeout() != 0 &&
+                     std::any_of(zones_.begin(), zones_.end(), [&payload, off](const FP2Zone *zone) {
+                       return zone->type == ZONE_TYPE_BED && target_in_zone(&payload[off], *zone) != InZone::NO;
+                     });
+    targets[count++] = {payload[off], word(1), word(3), word(7), bed};
   }
-  const int ghost = ghosts_.report(targets, count, millis());
+  const int ghost = ghosts_.report(targets, count, interference_grid_.data(), millis());
   if (ghost < 0)
     return;
   if (radar_mode_ == 0) {
@@ -3680,6 +3685,11 @@ void FP2Component::dump_config() {
   ESP_LOGCONFIG(TAG, "  Zones: %d", zones_.size());
   if (ghosts_.still_timeout() != 0)
     ESP_LOGCONFIG(TAG, "  Still Timeout: %" PRIu32 " s", ghosts_.still_timeout() / 1000);
+  if (ghosts_.interference_timeout() != 0) {
+    const bool drawn = std::any_of(interference_grid_.begin(), interference_grid_.end(), [](uint8_t b) { return b != 0; });
+    ESP_LOGCONFIG(TAG, "  Interference Timeout: %" PRIu32 " s%s", ghosts_.interference_timeout() / 1000,
+                  drawn ? "" : " (no effect: no interference is drawn)");
+  }
 #ifdef USE_FP2_DEBUG_PORT
   {
     ESP_LOGCONFIG(TAG, "  Debug Port: %u (Noise with the pre-shared key; commands %s; %s)",

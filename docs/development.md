@@ -15,7 +15,8 @@ esphome_fp2_ng/
 │   │   ├── fp2_component.cpp    # UART protocol, init, report handlers, map API,
 │   │   │                        # radar OTA, debug-port glue
 │   │   ├── debug_server.cpp/.h  # the encrypted debug port (Noise, channels, commands)
-│   │   ├── ghost_tracks.h       # still_timeout: which track has nobody in it, without ESPHome includes
+│   │   ├── ghost_tracks.h       # still_timeout, interference_timeout: which track has nobody in it, without
+│   │   │                        # ESPHome includes
 │   │   └── partitions_fp2.csv   # 16 MB partition table (keeps mcu_ota and fctry)
 │   └── aqara_fp2_accel/
 │       ├── __init__.py          # accelerometer and light sensor schema
@@ -28,7 +29,7 @@ esphome_fp2_ng/
 ├── firmware/radar/manifest.json # the update entity's default manifest
 ├── tests/aqara_fp2/             # tests for that integration (pytest)
 ├── tests/aqara_fp2_accel/       # tests for the accelerometer logic (g++)
-├── tests/ghost_tracks/          # tests for still_timeout (g++)
+├── tests/ghost_tracks/          # tests for still_timeout and interference_timeout (g++)
 ├── .github/workflows/           # CI: hassfest, HACS validation, tests, card copy check
 ├── card.js                      # Lovelace card (HACS frontend plugin, see hacs.json)
 ├── fp2-card-test.html           # card test page with a fake Home Assistant and sensor
@@ -230,9 +231,9 @@ pip install pytest-homeassistant-custom-component
 pytest tests/aqara_fp2
 ```
 
-The accelerometer's Sensor Moved logic and the rule behind
-[`still_timeout`](configuration.md#people-who-have-left) are tested on the PC
-and need only g++:
+The accelerometer's Sensor Moved logic and the rules behind [`still_timeout` and
+`interference_timeout`](configuration.md#people-who-have-left) are tested on the
+PC and need only g++:
 
 ```bash
 python3 -m unittest tests.aqara_fp2_accel.test_position_watch

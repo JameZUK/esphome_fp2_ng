@@ -70,6 +70,7 @@ CONF_LEFT_RIGHT_REVERSE = "left_right_reverse"
 CONF_INTERFERENCE_GRID = "interference_grid"
 CONF_EXIT_GRID = "exit_grid"
 CONF_STILL_TIMEOUT = "still_timeout"
+CONF_INTERFERENCE_TIMEOUT = "interference_timeout"
 CONF_EDGE_GRID = "edge_grid"
 CONF_ZONES = "zones"
 CONF_ZONE_SLOTS = "zone_slots"
@@ -561,6 +562,10 @@ CONFIG_SCHEMA = cv.All(
             # Deletes any track the radar has seen nothing of for this long. In a
             # zone of type bed the radar keeps somebody for ever.
             cv.Optional(CONF_STILL_TIMEOUT): _track_timeout(minutes=1),
+            # Deletes a track that only what moves in the interference cells, such
+            # as a fan, has kept for this long. Shorter, and it would delete people
+            # who do something to it.
+            cv.Optional(CONF_INTERFERENCE_TIMEOUT): _track_timeout(minutes=1),
 
             cv.Optional(CONF_TARGET_TRACKING): text_sensor_.text_sensor_schema(
                 icon="mdi:target-account", entity_category=ENTITY_CATEGORY_DIAGNOSTIC
@@ -1028,6 +1033,8 @@ async def to_code(config):
 
     if CONF_STILL_TIMEOUT in config:
         cg.add(var.set_still_timeout(config[CONF_STILL_TIMEOUT]))
+    if CONF_INTERFERENCE_TIMEOUT in config:
+        cg.add(var.set_interference_timeout(config[CONF_INTERFERENCE_TIMEOUT]))
 
     cg.add(var.set_zones(zones))
 

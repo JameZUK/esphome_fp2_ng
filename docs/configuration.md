@@ -70,6 +70,7 @@ The full block is in [install.md](install.md#5-write-a-first-config).
 | `interference_grid` | grid | empty | Spots with moving objects |
 | `exit_grid` | grid | empty | Entrances. Empty lets the radar learn them. A grid it has learned stays in force until you draw one |
 | `still_timeout` | time, 1 min–24 h | — (off) | Experimental. Deletes any track the radar has seen nothing of for this long. For zones of type `bed`. See [People who have left](#people-who-have-left) |
+| `interference_timeout` | time, 1 min–24 h | — (off) | Experimental. Deletes a track that only what moves in the interference cells, such as a fan, has kept for this long. See [People who have left](#people-who-have-left) |
 | `target_tracking_interval` | time | `500ms` | Minimum time between `target_tracking` publishes |
 | `heatmap_interval` | time | `60s` | How often `occupancy_heatmap` publishes a summary (10 s–10 min) |
 | `emulate_stock` | bool | `false` | Skip the init write burst in Sleep Monitoring. See [Sleep Monitoring setup](#sleep-monitoring-setup) |
@@ -496,10 +497,39 @@ this long. Every sign of life starts the time again.
   that can last until they get up.
 - **Zone Detection only.** The other modes ignore it.
 
-Each time it deletes a track, the log says so (tag `aqara_fp2`):
+**Fans, 3D printers and other things that keep moving.** Interference cells stop
+such a thing from becoming a person by itself. But when somebody has been near it
+and walks away, their track can stay behind, either on the thing or where they
+were last seen beside it. It then keeps the track, and presence, for as long as
+it runs. `interference_timeout` ends that:
+
+```yaml
+aqara_fp2:
+  interference_timeout: 1h
+```
+
+It deletes a track that for this long has been nowhere but in interference cells,
+or within 1.5 m of them without a sign of life.
+
+- **Experimental,** off by default, and for Zone Detection only, as above.
+- **Mark only the thing that moves.** The component can't tell somebody who works
+  on the printer from the printer. Up to 25 cm beside a marked cell counts as in
+  it.
+- **What `1h` means for people.** Somebody 40 cm from a fan with a sign of life
+  every 5 minutes, or 1 m from it with one every 13 minutes, was never deleted in
+  8 simulated hours. Only somebody in the marked cells for the whole hour, or
+  within 1.5 m of them without any sign of life, was. Whoever is deleted there is
+  mostly found again only when they walk away.
+- **It needs interference cells.** Press **Calibrate Interference** while the
+  thing is running and the room is empty, or paint them in the card.
+- **A zone of type `bed` is left alone:** somebody may sleep beside a fan. There
+  `still_timeout` is the limit.
+
+Each time one of the two deletes a track, the log says so (tag `aqara_fp2`):
 
 ```
 Track 1: nobody seen for 7200 s, last here (x 110, y 240 cm). Deleting it
+Track 0: nothing but interference for 3600 s, last here (x 30, y 280 cm). Deleting it
 ```
 
 ### Mounting

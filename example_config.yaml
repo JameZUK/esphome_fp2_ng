@@ -124,6 +124,9 @@ aqara_fp2:
   # when it didn't see them leave. This deletes whoever it has seen nothing of
   # for this long (docs/configuration.md#people-who-have-left).
   # still_timeout: 2h
+  # Experimental. The same for whoever a running fan or 3D printer keeps, once
+  # its spot is marked as interference.
+  # interference_timeout: 1h
 
   global_zone:
     presence_sensitivity: medium

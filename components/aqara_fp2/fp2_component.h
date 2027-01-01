@@ -619,6 +619,9 @@ public:
   // Deletes a track after this long without a sign of life (0 = never). Zone
   // Detection only.
   void set_still_timeout(uint32_t ms) { ghosts_.set_still_timeout(ms); }
+  // Deletes a track that has been in interference cells, or near them without a
+  // sign of life, for this long (0 = never). Zone Detection only.
+  void set_interference_timeout(uint32_t ms) { ghosts_.set_interference_timeout(ms); }
   void set_target_tracking_sensor(text_sensor::TextSensor *sensor) {
     target_tracking_sensor_ = sensor;
   }
