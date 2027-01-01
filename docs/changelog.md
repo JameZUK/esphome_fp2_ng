@@ -30,6 +30,20 @@ Compared with upstream it:
 
 ## Unreleased
 
+**Fixed**
+
+- Presence no longer stays off when someone is moving while the sensor
+  starts. The radar can report them up to two seconds before the component
+  sends its settings, and it reports a state only when it changes. The
+  component then published "empty" over it, for the whole room, for zones,
+  for motion and for the people count, until the room had been empty once. It
+  now publishes what the radar has said since it started
+  ([#80](https://github.com/JameZUK/esphome_fp2_ng/issues/80)).
+- Reset Radar and the radar watchdog drop what is left of the old radar's
+  output, so a report from before the reset can't be taken for a new one.
+- `radar_state` reads `Presence`, not `Ready`, when someone is there as the
+  settings go out.
+
 ## 2026-12-29: v2.7.1
 
 Release v2.7.1.

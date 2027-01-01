@@ -90,18 +90,21 @@ struct FP2Zone : public Component {
   }
 
   void publish_presence(bool state) {
+    this->presence = state;
     if (this->presence_sensor != nullptr) {
       this->presence_sensor->publish_state(state);
     }
   }
 
   void publish_motion(bool state) {
+    this->motion = state;
     if (this->motion_sensor != nullptr) {
       this->motion_sensor->publish_state(state);
     }
   }
 
   void publish_approach(bool state) {
+    this->approach = state;
     if (this->approach_sensor != nullptr) {
       this->approach_sensor->publish_state(state);
     }
@@ -115,6 +118,10 @@ struct FP2Zone : public Component {
 
   uint8_t id;
   uint8_t slot{0};
+  // The radar's last word on this zone since it started; false until then.
+  bool presence{false};
+  bool motion{false};
+  bool approach{false};
   esphome::binary_sensor::BinarySensor *presence_sensor{nullptr};
   esphome::binary_sensor::BinarySensor *motion_sensor{nullptr};
   esphome::binary_sensor::BinarySensor *approach_sensor{nullptr};
@@ -1239,7 +1246,20 @@ protected:
   void pop_command_();                     // pop the queue front; notices the end of the burst
   void init_burst_done_();
   bool awaiting_mode_restart_{false};      // WORK_MODE queued; ignore old-firmware heartbeats
-  bool boot_states_published_{false};      // "no occupancy" states published for this boot
+  bool boot_states_published_{false};      // the first states of this boot are published
+  // What the radar has reported since it started, with global_presence_active_
+  // and each zone's presence, motion and approach. It sends these only when
+  // they change, so init publishes them instead of assuming an empty room.
+  struct RadarReports {
+    bool motion{false};
+    bool targets{false};                   // a 0x0117 frame came: positions, zone counts and postures are live
+    uint8_t motion_code{1};                // last 0x0103; 1 = nobody
+    uint32_t people{0};
+    uint32_t peak_people{0};
+    uint32_t new_tracks{0};
+  } reported_;
+  void forget_radar_reports_();            // the radar restarts and knows nobody
+  void drop_uart_input_();                 // throw away what the radar sent so far
   // Radar watchdog: any valid frame counts as life.
   uint32_t last_radar_frame_millis_{0};
   uint8_t watchdog_resets_{0};             // consecutive resets without hearing back

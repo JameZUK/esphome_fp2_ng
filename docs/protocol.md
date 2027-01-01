@@ -689,7 +689,9 @@ for it. The component doesn't send it.
    2. Grids: 0x0110, 0x0109, 0x0107 (empty unless configured).
    3. Per zone 0x0114, 0x0151 and 0x0152, then 0x0202, then 0x0153 per zone.
    4. READs of 0x0102, 0x0116, 0x0128 and 0x0101.
-4. Publish "no occupancy" states, once per radar boot.
+4. Publish the first states, once per radar boot: what the radar has reported
+   since it started, and "no occupancy" for the rest. It can find someone who
+   moves before init runs, and reports that only once.
 5. When every command of the burst is done, log how long it took and set
    `radar_state` from "Init sent" to "Ready". A command is done once its ACK
    arrives (WRITE), it is sent (READ), or it is dropped after 3 tries. Any
