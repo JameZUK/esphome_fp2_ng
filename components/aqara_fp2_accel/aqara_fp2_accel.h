@@ -54,7 +54,7 @@ struct AccelState {
   uint8_t deb_invalid{0};
   uint8_t deb_side{0};
   uint8_t deb_side_rev{0};
-  int32_t last_acc_sum{0};
+  int32_t last_acc_sum{-1};  // none yet
   uint8_t vib_high_cnt{0};
   uint8_t vib_low_cnt{0};
   bool is_vibrating{false};
@@ -119,10 +119,12 @@ class AqaraFP2Accel : public Component {
   // I2C low level functions (using ESP-IDF driver directly)
   bool i2c_read_accel_xyz(int16_t *x, int16_t *y, int16_t *z);
   bool i2c_write_reg(uint8_t reg, uint8_t value);
+  esp_err_t i2c_transmit_(i2c_master_dev_handle_t device, const uint8_t *data, size_t len);
   void i2c_init_acc();
 
   // OPT3001 light sensor
   bool opt3001_init_();
+  bool opt3001_configure_();
   bool opt3001_read_lux_(float *lux);
   bool opt3001_write_reg_(uint8_t reg, uint16_t value);
   bool opt3001_read_reg_(uint8_t reg, uint16_t *value);
@@ -179,7 +181,10 @@ class AqaraFP2Accel : public Component {
 
   // OPT3001 light sensor
   i2c_master_dev_handle_t opt3001_handle_{nullptr};
-  bool opt3001_initialized_{false};
+  std::atomic<bool> opt3001_initialized_{false};  // configured and answering; the task clears and sets it
+  uint8_t opt3001_misses_{0};
+  static constexpr uint8_t OPT3001_MAX_MISSES = 30;  // reads, one a second
+  static constexpr uint32_t OPT3001_RETRY_MS = 60000;
   float lux_value_{0.0f};
   bool lux_valid_{false};
   bool pause_lux_on_led_{true};

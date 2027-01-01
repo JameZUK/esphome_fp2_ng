@@ -47,7 +47,9 @@ header                   payload      CRC     (examples)
 ```
 
 The component's parser resyncs on the next `0x55` after a bad version and
-drops a partial frame after 50 ms of silence.
+gives up a partial frame after 50 ms of silence. When it gives up a frame, or
+HCheck or CRC is wrong, it parses the bytes behind that header again: a frame
+that lost bytes has swallowed the start of the next one.
 
 ### Sequence numbers
 
@@ -69,7 +71,8 @@ match ACKs by SubID, as the component does.
 
 Stock's opcode table is at DROM `0x3f40a6cc`. Only WRITE and REPORT expect an
 ACK. Some data arrives as a READ_RESPONSE (the learned 0x0109 grid, 0x0111
-after 0x0163); the component treats a READ_RESPONSE with data as a REPORT.
+after 0x0163). The component uses 0x0109 and 0x0128 from a READ_RESPONSE like
+a REPORT, and only logs the others (`[READBACK]`).
 
 ## ACKs
 
@@ -125,7 +128,10 @@ answers with a READ_RESPONSE that echoes the seq.
 At boot (FW1 `0xa500`) the radar asks once for 0x0120 and once for 0x0143,
 then starts. It asks for 0x0143 again every 240 frames (450 in FW3). It never
 asks for 0x0120 again, so tilt compensation stays 0 if that first read goes
-unanswered (CONFIRMED).
+unanswered (CONFIRMED). It turns the elevation of every point by 90° minus the
+answer (FW1 `0x25c74`), so an answer of 0 would tip a wall-mounted sensor's
+view over by 90° until the next radar start. Without a reading the component
+answers 90.
 
 Orientation values: 0 UP, 1 UP_TILT, 2 UP_TILT_REV, 3 SIDE, 4 SIDE_REV,
 5 DOWN, 6 DOWN_TILT, 7 DOWN_TILT_REV, 8 INVALID. A wall mount should read
@@ -162,10 +168,30 @@ Stock also registers these with no handler: 0x0118 (REPORT), 0x0119, 0x0126
 
 | SubID | Name | Type | Dir | Meaning | Notes / evidence |
 |-------|------|------|-----|---------|------------------|
-| 0x0103 | MOTION_DETECT | UINT8 | R→E | Global movement event | FW1 sends 0 when targets appear and 1 when all are gone (`0x268d8`). While targets are present it sends 7 when one comes within CLOSING_SETTING + 1 m and 6 when it moves back out (`0x1c234`). Stock (`0x400e1ff4`) and the component treat {0, 2, 4, 6, 7} as active; `proximity_event` maps them to `present`, `none`, `motion`, `receding` and `approaching`. 2–5 weren't seen in FW1. |
-| 0x0104 | PRESENCE_DETECT | UINT8 | R→E | Global presence: 0 empty, 1 occupied | FW1 `0x26ab8`, on target-count changes. FW1 sends no 0x0117 for an empty room, so the component clears the target list on 0x0104 = 0 (LIKELY). |
+| 0x0103 | MOTION_DETECT | UINT8 | R→E | Global movement event | FW1 sends 0 when targets appear and 1 when all are gone (`0x268d8`). While targets are present it sends 6 when one comes nearer than the closing distance (3 m minus CLOSING_SETTING, cfg+0xa4) and 7 when it is 1 m beyond that distance again (`0x1c234`). With 0x0105 = 1 it also sends 2 or 4 (someone appeared at x > 0 or x < 0) and 5 or 3 (the last one was lost at x > 0 or x < 0), each followed by the plain 0 or 1. Stock (`0x400e1ff4`) and the component treat {0, 2, 4, 6, 7} as active; `proximity_event` maps them to `present`, `none`, `motion`, `approaching` and `receding`. |
+| 0x0104 | PRESENCE_DETECT | UINT8 | R→E | Global presence: 0 empty, 1 occupied | FW1 `0x26ab8`, on target-count changes. FW1 sends no 0x0117 for an empty room, so the component clears the target list on 0x0104 = 0 (LIKELY). FW1 answers a READ of it, see below. |
 | 0x0115 | DETECT_ZONE_MOTION | UINT16 | R→E | `[zone << 8 \| state]` | Sent with 0x0142 (FW1 `0xf2c0`). Entering: 0x01, 0x0142 = 1, then 0x04. Last person leaving: 0x02, 0x0142 = 0, then 0x08. **0x10 / 0x20 are proximity events, not occupancy:** a target entered or left the zone's approach area, the zone plus a margin of 2 × cfg+0xa4 cells (cfg+0xa4 defaults to 2, so about 2 m), built when the zone is written (`0xfefc`). They fire outside the zone and need 0x0153. CONFIRMED for FW1 on builds 99 and 100: the codes are a `.data` table at `0x08028b28`, decoded from the TI init image ([reverse-engineering.md](reverse-engineering.md#analysis-tips)). FW2 (`0x9048`) is the same code with its own table; its codes are LIKELY the same. Stock (`0x400e1ec8`) forwards the raw value and rejects zone 0. The component treats 0x01 and 0x04 as motion, 0x02 and 0x08 as none, and routes 0x10 / 0x20 to that zone's optional `zone_approach` binary sensor. |
 | 0x0142 | ZONE_PRESENCE | UINT16 | R→E | `[zone << 8 \| 0 or 1]` | FW1 `0xf2c0`. |
+
+FW1 sends these four once per change and never repeats them, so a frame lost
+on the UART would leave presence wrong until the next change. It answers a
+READ of 0x0104 with the live state (`0x104f4` → `0x26ab8`, the variable the
+report carries; sequence number 4) and doesn't answer a READ of 0x0103, 0x0115
+or 0x0142 (CONFIRMED in the code of build 99; seen on a device for all but
+0x0115, 2026-12-30). In Zone Detection the component therefore:
+
+- reads 0x0104 after every heartbeat. When the answer differs from the last
+  report, it does what the lost 0x0103 and 0x0104 would have done, and logs a
+  warning.
+- compares each zone's presence with the [target records](#target-records-0x0117).
+  A person is in a zone when byte 13 names it. Byte 13 holds only the first of
+  overlapping zones, while FW1 sends 0x0142 for each (`0xf2c0` tests the
+  position against every grid, and never reads byte 13), so for the others the
+  record's position is looked up in the zone's grid. FW1 can hold a zone for 8
+  frames after a short visit, so only a contradiction that lasts 3 s counts as
+  a lost 0x0142. With the pet filter on, a target without a class (byte 11 =
+  0xFF) decides nothing: FW1 counts it only if it was a person before
+  (`0x20a98`), and the record doesn't show that.
 
 FW3 sends 0x0103, 0x0104 and 0x0128 only in reply to a READ (`0x2c960`,
 `0x1f9e8`, reached only from READ handler `0x11180`). In Sleep Monitoring,
@@ -217,11 +243,13 @@ presence comes from 0x0167, 0x0171 and 0x0159 (CONFIRMED).
 
 ### People counting
 
-Live counts come from 0x0164 (total) and the 0x0117 zone byte (per zone).
+Live counts come from 0x0164 (total) and the 0x0117 zone byte (per zone). FW2
+sends none of the reports in this table (CONFIRMED: no call of its sender,
+`0x11dd4`, uses their SubIDs).
 
 | SubID | Name | Type | Dir | Meaning | Notes / evidence |
 |-------|------|------|-----|---------|------------------|
-| 0x0164 | REALTIME_PEOPLE | UINT32 | R→E | Live total | FW1 `0x253c0`, on change, at most every 8 frames while 0x0112 = 1. Needs 0x0162. The component's `people_count`. |
+| 0x0164 | REALTIME_PEOPLE | UINT32 | R→E | Live total | FW1 `0x253c0`, on change, at most every 8 frames while 0x0112 = 1. Needs 0x0162. The number of 0x0117 records in the same frame, less those the pet filter drops (`0x20a98`), so the component corrects `people_count` from the records after 3 s. |
 | 0x0165 | ONTIME_PEOPLE_NUMBER | UINT32 | R→E | Most people seen in the last 400 frames (~60 s) | FW1 `0x1f408`, on change (window peak at `0x08028adc`). Needs 0x0162. Published to `peak_people_count` when configured. |
 | 0x0175 | ZONE_PEOPLE_NUMBER | UINT16 | R→E | `[zone << 8 \| count]`, per-zone peak over ~60 s | FW1 `0x1f408`, on change. Needs 0x0162. Stays up for a minute after a zone empties. Logged only. |
 | 0x0166 | REALTIME_COUNT | UINT32 | R→E | New tracks since the last 0x0166 | FW1 `0x1670c` adds 1 per new track; `0x25368` sends the count only when it is non-zero, then zeroes it, so there is no report of 0. Needs 0x0158. Published to `new_tracks_count` when configured. |
@@ -591,7 +619,9 @@ for it. The component doesn't send it.
   from NRESET release):
   - about 0.3 s: one 0x0102 heartbeat, then a 0x0116 work-mode REPORT
     (seen in the debug log), from the boot code (`0x3a4e`, `0x3a54`), while
-    the init task is still running;
+    the init task is still running. Only the boot code of the three images
+    sends 0x0116 as a REPORT (FW2 `0x124e`, FW3 `0x3e42`; an answer to a READ
+    is a READ_RESPONSE), so this frame means "the radar has just started";
   - about 1.45 s: the reverse reads 0x0120 and 0x0143, the end of the init
     task;
   - about 2.8 s: frame 8, the first heartbeat from the per-frame function
@@ -688,8 +718,11 @@ for it. The component doesn't send it.
       Monitoring.
    2. Grids: 0x0110, 0x0109, 0x0107 (empty unless configured).
    3. Per zone 0x0114, 0x0151 and 0x0152, then 0x0202, then 0x0153 per zone.
-   4. READs of 0x0102, 0x0116, 0x0128 and 0x0101.
-4. Publish "no occupancy" states, once per radar boot.
+   4. READs of 0x0102, 0x0116, 0x0128 and 0x0101. If 0x0116 is not the mode
+      saved on the ESP32, the component changes the mode again (5 counts as 3).
+4. Publish the first states, once per radar boot: what the radar has reported
+   since it started, and "no occupancy" for the rest. It can find someone who
+   moves before init runs, and reports that only once.
 5. When every command of the burst is done, log how long it took and set
    `radar_state` from "Init sent" to "Ready". A command is done once its ACK
    arrives (WRITE), it is sent (READ), or it is dropped after 3 tries. Any
@@ -716,6 +749,18 @@ config block before it restarts (FW1 `0x13e44`, FW3 `0x16ec0`), so these
 values persist. Asked for while the radar boots (including during an earlier
 mode change's restart), these wait until it runs; the heartbeat count starts
 again at the WORK_MODE ACK.
+
+A mode the radar already runs is ACKed without a restart (FW1 `0x13e44`, FW2
+`0xd298`, FW3 `0x16ec0`). That happens when the active option is picked again,
+and between the two fall modes, which are both 8. So the component READs
+0x0116 right before the WRITE. If the answer is the wanted mode, it sends the
+init burst after the ACK and leaves every state alone, because the radar
+reports only changes.
+
+**Radar restarts.** A 0x0116 REPORT after init means that the radar restarted
+by itself. The component drops what is queued and sends the init burst again,
+as after a reset. If the REPORT comes while WORK_MODE waits for its ACK, the
+radar took the mode and only the ACK was lost.
 
 ## Stock ESP32 registration table
 

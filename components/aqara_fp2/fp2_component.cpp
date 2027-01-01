@@ -107,8 +107,8 @@ static std::string proximity_event_name(uint8_t state) {
     case 1: return "none";
     case 2:
     case 4: return "motion";
-    case 6: return "receding";
-    case 7: return "approaching";
+    case 6: return "approaching";  // nearer than the closing distance (FW1 0x1c234)
+    case 7: return "receding";     // farther than that distance + 1 m again
     default: return "code_" + std::to_string(state);
   }
 }
@@ -273,6 +273,7 @@ void FP2Component::setup() {
   if (operating_mode_pref_.load(&saved_mode) && saved_mode < 4) {
     sleep_mode_active_ = (saved_mode == 2);       // Sleep Monitoring
     fall_only_mode_active_ = (saved_mode == 1);   // Fall Detection (no 0x0117 stream)
+    active_scene_mode_ = saved_mode == 0 ? 3 : (saved_mode == 2 ? 9 : 8);
     ESP_LOGI(TAG, "Restored operating mode index=%d (sleep=%d fall_only=%d)",
              saved_mode, sleep_mode_active_, fall_only_mode_active_);
   }
@@ -343,14 +344,7 @@ void FP2Component::perform_reset_() {
     reset_pin_->digital_write(true);
     delay(1000);  // Wait 1s for radar to start boot sequence
 
-    // Flush any stale UART data from before the reset
-    int flushed = 0;
-    while (available()) {
-      uint8_t byte;
-      read_byte(&byte);
-      flushed++;
-    }
-    ESP_LOGD(TAG, "Radar reset done, flushed %d stale UART bytes", flushed);
+    drop_uart_input_();
   } else {
     ESP_LOGW(TAG, "No Reset Pin configured!");
   }
@@ -562,7 +556,9 @@ bool FP2Component::set_operating_mode(const std::string &mode) {
                      !fall_only_mode_active_);  // BOOL: 0 for fall-only, 1 for +positioning
   }
 
-  // WORK_MODE write triggers flash save + radar self-restart
+  // WORK_MODE write triggers flash save + radar self-restart, unless the radar
+  // runs that mode already. The answer to the READ tells (handle_ack_()).
+  enqueue_read_(AttrId::WORK_MODE);
   enqueue_command_(OpCode::WRITE, (AttrId) 0x0116, scene_mode);
   bool work_mode_queued = !command_queue_.empty() && (uint16_t) command_queue_.back().attr_id == 0x0116;
   if (!work_mode_queued) {
@@ -587,6 +583,35 @@ bool FP2Component::set_operating_mode(const std::string &mode) {
   // For other modes it follows the location_report_switch setting.
   // The init sequence already sends LOCATION_REPORT_ENABLE=1 always.
   return true;
+}
+
+// The READ of 0x0116 at the end of init says which mode the radar runs. It isn't
+// the selected one when WORK_MODE was lost, or when other firmware changed the
+// radar's own copy. Then select the mode again, twice at most.
+void FP2Component::check_work_mode_(uint8_t work_mode) {
+  static const uint8_t MAX_REPAIRS = 2;
+  if (awaiting_mode_restart_)
+    return;  // a mode change is under way
+  if (work_mode == active_scene_mode_ || (work_mode == 5 && active_scene_mode_ == 3)) {  // 5 runs FW1 too
+    work_mode_repairs_ = 0;
+    return;
+  }
+  uint8_t saved;
+  if (!operating_mode_pref_.load(&saved)) {
+    // Nobody has chosen a mode on this ESP32 yet, so it isn't ours to change.
+    ESP_LOGW(TAG, "The radar runs work mode %u, not Zone Detection. Pick a mode in Operating Mode", work_mode);
+    return;
+  }
+  if (work_mode_repairs_ >= MAX_REPAIRS) {
+    ESP_LOGE(TAG, "The radar still runs work mode %u instead of %u", work_mode, active_scene_mode_);
+    return;
+  }
+  work_mode_repairs_++;
+  ESP_LOGW(TAG, "The radar runs work mode %u instead of %u: selecting it again", work_mode, active_scene_mode_);
+  set_operating_mode(active_scene_mode_ == 9   ? "Sleep Monitoring"
+                     : active_scene_mode_ == 3 ? "Zone Detection"
+                     : fall_only_mode_active_  ? "Fall Detection"
+                                               : "Fall + Positioning");
 }
 
 void FP2Component::trigger_edge_calibration() {
@@ -989,7 +1014,12 @@ void FP2Component::loop() {
   // swallow the start of the next one: drop partial frames after 50 ms of
   // silence. At 890 kbaud a whole 4 KB frame takes ~46 ms.
   if (state_ != SYNC && available() == 0 && millis() - last_rx_byte_millis_ > 50) {
+    if (state_ > H_CHECK)
+      rx_damaged_ = rx_payload_;
+    if (state_ == CRC_H)
+      rx_damaged_.push_back(rx_crc_);
     state_ = SYNC;
+    parse_damaged_();
   }
 
   int bytes_read = 0;
@@ -1371,60 +1401,62 @@ void FP2Component::check_initialization_() {
       }
     }
 
-    // 7. Publish known initial states after reset
-    // After radar reset, we know there is no occupancy/motion detected yet.
+    // 7. Publish the first states of this radar boot
+    // The radar sends presence, motion and counts only when they change, and
+    // it can find someone who moves before init runs: init waits for the
+    // second heartbeat, about 4 s after an ESP restart. That report never
+    // comes again, so publish what the radar has said since it started, and
+    // "empty" only for what it hasn't mentioned (issue 80).
     //
-    // Exception: if we've already seen a sleep-occupancy signal in the
-    // last 30 s (0x0159/0x0167/0x0171), the sleeper is already tracked —
-    // suppress the global/sleep OFF publishes so a radar reset in the night
-    // doesn't flatten that state. Other sensors (zones, motion, people
-    // count, fall) still reset normally.
-    // Once per radar boot: init runs once per boot, and the flag keeps any
-    // later init from publishing "empty" into an occupied room.
+    // Sleep Monitoring: if we've already seen a sleep-occupancy signal in the
+    // last 30 s (0x0159/0x0167/0x0171), the sleeper is already tracked, so a
+    // radar reset in the night doesn't flatten that state.
     if (!boot_states_published_) {
       boot_states_published_ = true;
       const bool have_fresh_vitals =
           sleep_mode_active_ && last_vitals_millis_ != 0 &&
           (millis() - last_vitals_millis_) < 30000U;
+      if (sleep_mode_active_ && !have_fresh_vitals)
+        global_presence_active_ = false;
 
-      ESP_LOGI(TAG, "Publishing initial states (no occupancy after reset)%s",
+      ESP_LOGI(TAG, "Publishing initial states (%s)%s",
+               global_presence_active_ ? "somebody is there already" : "no occupancy after reset",
                have_fresh_vitals ? " — sleep occupancy preserved" : "");
       for (const auto &zone : zones_) {
-        zone->publish_presence(false);
-        zone->publish_motion(false);
-        zone->publish_approach(false);
-        if (zone->posture_sensor != nullptr) {
-          zone->posture_sensor->publish_state("none");
-        }
-        // The count otherwise comes only from 0x0117 frames, which stop
-        // while nobody is tracked: an empty room would stay unknown.
-        if (zone->zone_people_count_sensor != nullptr) {
-          zone->zone_people_count_sensor->publish_state(0);
+        zone->publish_presence(zone->presence);
+        zone->publish_motion(zone->motion);
+        zone->publish_approach(zone->approach);
+        // Posture and count otherwise come only from 0x0117 frames, which
+        // stop while nobody is tracked: an empty room would stay unknown.
+        if (!reported_.targets) {
+          if (zone->posture_sensor != nullptr) {
+            zone->posture_sensor->publish_state("none");
+          }
+          if (zone->zone_people_count_sensor != nullptr) {
+            zone->zone_people_count_sensor->publish_state(0);
+          }
         }
       }
 
-      if (!have_fresh_vitals) {
-        if (global_presence_sensor_ != nullptr) global_presence_sensor_->publish_state(false);
-      }
-      if (global_motion_sensor_ != nullptr) global_motion_sensor_->publish_state(false);
-      if (people_count_sensor_ != nullptr) people_count_sensor_->publish_state(0);
+      if (global_presence_sensor_ != nullptr) global_presence_sensor_->publish_state(global_presence_active_);
+      if (global_motion_sensor_ != nullptr) global_motion_sensor_->publish_state(reported_.motion);
+      if (people_count_sensor_ != nullptr) people_count_sensor_->publish_state((float) reported_.people);
       // 0x0165 and 0x0166 are sent on change, so a room empty since the
       // reset never reports them.
-      if (peak_people_count_sensor_ != nullptr) peak_people_count_sensor_->publish_state(0);
-      if (new_tracks_count_sensor_ != nullptr) new_tracks_count_sensor_->publish_state(0);
-      if (max_target_speed_sensor_ != nullptr) max_target_speed_sensor_->publish_state(0.0f);
-      if (max_target_snr_sensor_ != nullptr) max_target_snr_sensor_->publish_state(0.0f);
-      if (primary_posture_sensor_ != nullptr) primary_posture_sensor_->publish_state("none");
-      if (proximity_event_sensor_ != nullptr) proximity_event_sensor_->publish_state("none");
+      if (peak_people_count_sensor_ != nullptr) peak_people_count_sensor_->publish_state((float) reported_.peak_people);
+      if (new_tracks_count_sensor_ != nullptr) new_tracks_count_sensor_->publish_state((float) reported_.new_tracks);
+      if (proximity_event_sensor_ != nullptr)
+        proximity_event_sensor_->publish_state(proximity_event_name(reported_.motion_code));
+      if (!reported_.targets) {
+        if (max_target_speed_sensor_ != nullptr) max_target_speed_sensor_->publish_state(0.0f);
+        if (max_target_snr_sensor_ != nullptr) max_target_snr_sensor_->publish_state(0.0f);
+        if (primary_posture_sensor_ != nullptr) primary_posture_sensor_->publish_state("none");
+        if (target_tracking_sensor_ != nullptr) target_tracking_sensor_->publish_state(EMPTY_TARGET_FRAME);
+      }
       if (fall_detection_sensor_ != nullptr) fall_detection_sensor_->publish_state(false);
       if (!have_fresh_vitals) {
         if (sleep_state_sensor_ != nullptr) sleep_state_sensor_->publish_state("none");
         if (sleep_presence_sensor_ != nullptr) sleep_presence_sensor_->publish_state(false);
-      }
-
-      // Clear target tracking state - no targets after reset
-      if (target_tracking_sensor_ != nullptr) {
-        target_tracking_sensor_->publish_state(EMPTY_TARGET_FRAME);
       }
     }
 
@@ -1583,7 +1615,7 @@ void FP2Component::init_burst_done_() {
   }
   // "Presence" (a 0x0104 report) or "Sleep" may have replaced it already.
   if (radar_state_sensor_ != nullptr && radar_state_sensor_->state == "Init sent")
-    publish_radar_state_("Ready");
+    publish_radar_state_(global_presence_active_ ? "Presence" : "Ready");
 }
 
 void FP2Component::write_frame_(OpCode op, uint8_t seq, const std::vector<uint8_t> &payload) {
@@ -1648,6 +1680,29 @@ void FP2Component::send_reverse_response_(AttrId attr_id, uint8_t byte_val) {
 }
 
 void FP2Component::handle_incoming_byte_(uint8_t byte) {
+  parse_byte_(byte);
+  if (!rx_damaged_.empty())
+    parse_damaged_();
+}
+
+// A damaged frame has mostly lost some bytes, and then the start of the next
+// frame was taken for its end. The radar never repeats a report, so parse
+// everything behind the damaged header again. Every round is shorter.
+void FP2Component::parse_damaged_() {
+  while (!rx_damaged_.empty()) {
+    std::vector<uint8_t> bytes = std::move(rx_damaged_);
+    rx_damaged_.clear();
+    for (size_t i = 0; i < bytes.size(); i++) {
+      parse_byte_(bytes[i]);
+      if (!rx_damaged_.empty()) {  // damaged as well: its bytes first, then the rest
+        rx_damaged_.insert(rx_damaged_.end(), bytes.begin() + i + 1, bytes.end());
+        break;
+      }
+    }
+  }
+}
+
+void FP2Component::parse_byte_(uint8_t byte) {
   if (state_ == SYNC) {
     if (byte == 0x55) {
       state_ = VER_H;
@@ -1696,18 +1751,16 @@ void FP2Component::handle_incoming_byte_(uint8_t byte) {
 
   case H_CHECK: {
     uint8_t expected = (uint8_t)(~((header_sum_ - 1)));
-    if (byte != expected) {
+    if (byte != expected)
       ESP_LOGW(TAG, "Header Checksum Fail: Exp %02X, Got %02X", expected, byte);
+    if (byte != expected || rx_len_ > 4096) {  // sanity limit, with room for BLOBs
+      rx_damaged_ = {rx_seq_, rx_opcode_, (uint8_t) (rx_len_ >> 8), (uint8_t) rx_len_, byte};
       state_ = SYNC;
+    } else if (rx_len_ == 0) {
+      state_ = CRC_L;
     } else {
-      if (rx_len_ > 4096) { // Sanity check, increased for potential BLOBs
-        state_ = SYNC;
-      } else if (rx_len_ == 0) {
-        state_ = CRC_L;
-      } else {
-        rx_payload_.reserve(rx_len_);
-        state_ = PAYLOAD;
-      }
+      rx_payload_.reserve(rx_len_);
+      state_ = PAYLOAD;
     }
     break;
   }
@@ -1742,6 +1795,9 @@ void FP2Component::handle_incoming_byte_(uint8_t byte) {
       }
     } else {
       ESP_LOGW(TAG, "CRC Fail: Exp %04X, Got %04X", calc, rx_crc_);
+      rx_damaged_ = rx_payload_;
+      rx_damaged_.push_back(rx_crc_ & 0xFF);
+      rx_damaged_.push_back(byte);
     }
     state_ = SYNC;
     break;
@@ -1778,6 +1834,10 @@ void FP2Component::handle_parsed_frame_(uint8_t type, AttrId attr_id,
       handle_response_(attr_id, payload);
       break;
     case OpCode::READ_RESPONSE:
+      if (attr_id == AttrId::PRESENCE_DETECT) {
+        handle_presence_answer_(payload);
+        break;
+      }
       // Wire opcode 0x04 = radar's response to our opcode-0x01 READ request.
       // Payload: [SubID 2B][dtype 1B][value N bytes].
       // Log the read-back value as a diagnostic so we can verify what the
@@ -1800,17 +1860,93 @@ void FP2Component::handle_parsed_frame_(uint8_t type, AttrId attr_id,
       // Also route known SubIDs through the publish handlers so sensors
       // populate from the READ response. FW3 (Sleep) doesn't emit
       // unsolicited 0x0128 REPORTs — the READ reply is the only source.
+      // FW1 build 99 sends the entrances it learned this way, unasked.
       switch (attr_id) {
+        case AttrId::WORK_MODE:
+          if (payload.size() == 4 && payload[2] == 0x00)
+            radar_mode_ = payload[3];
+          break;
         case AttrId::TEMPERATURE:
           handle_temperature_report_(payload);
+          break;
+        case AttrId::ENTRY_EXIT_MAP:
+          handle_report_(attr_id, payload);
           break;
         default:
           break;
       }
+      if (attr_id == AttrId::WORK_MODE && payload.size() == 4 && payload[2] == 0x00)
+        check_work_mode_(payload[3]);
       break;
     default:
       ESP_LOGW(TAG, "Unhandled OpCode: %d", type);
       break;
+  }
+}
+
+// The answer to the READ of 0x0104 that follows every heartbeat. Normally it
+// says what the last report said. When it doesn't, that report was lost on the
+// UART: do what FW1's reports for this change would have done (it sends 0x0103
+// before each 0x0104).
+void FP2Component::handle_presence_answer_(const std::vector<uint8_t> &payload) {
+  if (payload.size() != 4 || payload[2] != 0x00 || !presence_checkable_())
+    return;
+  const bool present = payload[3] != 0;
+  if (present == global_presence_active_)
+    return;
+  ESP_LOGW(TAG, "The radar's report that the room is %s was lost; it says so when asked",
+           present ? "occupied" : "empty");
+  handle_report_(AttrId::MOTION_DETECT, {0x01, 0x03, 0x00, (uint8_t) (present ? 0 : 1)});
+  handle_report_(AttrId::PRESENCE_DETECT, payload);
+}
+
+// What a target record says about a zone, by the test FW1 makes for 0x0142.
+// Byte 13 names only the first of overlapping zones; the position tells about
+// the others. MAYBE where the record can't decide it.
+enum class InZone : uint8_t { NO, MAYBE, YES };
+
+static InZone target_in_zone(const uint8_t *rec, const FP2Zone &zone) {
+  const uint8_t status = rec[11], first_zone = rec[13];
+  if (first_zone == 0 || (status != 0 && status != 0xFF))
+    return InZone::NO;  // in no zone, or an animal: the pet filter drops it before the zones are tested
+  bool in = first_zone == zone.id, also_in = in;
+  if (!in) {
+    // x is cut to whole cm, so on a column's edge it may belong to either side.
+    const int x = (int16_t) (((uint16_t) rec[1] << 8) | rec[2]);
+    const int y = (int16_t) (((uint16_t) rec[3] << 8) | rec[4]);
+    auto grid_has = [&](int from_left) {
+      const int col = from_left / 50, row = y / 50;
+      return from_left >= 0 && col < 16 && y >= 0 && row < 20 && ((zone.grid[row * 2 + col / 8] >> (7 - col % 8)) & 1);
+    };
+    in = grid_has(400 - x);
+    also_in = grid_has(399 - x);
+  }
+  if (!in && !also_in)
+    return InZone::NO;
+  // 0xFF: no class yet. The filter keeps it if it was a person before.
+  return in && also_in && status == 0 ? InZone::YES : InZone::MAYBE;
+}
+
+// 0x0142 can't be read back, but the target records show who is in which zone.
+// The two may differ for 8 frames (1.2 s) after a short visit; longer means
+// that a report was lost.
+void FP2Component::check_zone_presence_(FP2Zone *zone, const std::vector<uint8_t> &targets) {
+  InZone seen = InZone::NO;
+  for (size_t off = 6; off + 14 <= targets.size(); off += 14)
+    seen = std::max(seen, target_in_zone(&targets[off], *zone));
+  const bool occupied = seen == InZone::YES;
+  if (!presence_checkable_() || seen == InZone::MAYBE || occupied == zone->presence) {
+    zone->contradicted = false;
+    return;
+  }
+  if (!zone->contradicted) {
+    zone->contradicted = true;
+    zone->contradicted_since = millis();
+  } else if (millis() - zone->contradicted_since > ZONE_CONTRADICTION_MS) {
+    ESP_LOGW(TAG, "Zone %u: a presence report was lost; the target records say it is %s", zone->id,
+             occupied ? "occupied" : "empty");
+    zone->publish_presence(occupied);
+    zone->publish_motion(occupied);
   }
 }
 
@@ -1826,12 +1962,20 @@ void FP2Component::handle_ack_(AttrId attr_id, const std::vector<uint8_t> &paylo
       ESP_LOGD(TAG, "ACK OK: 0x%04X (queue=%d)", (uint16_t) attr_id, (int)command_queue_.size());
     }
     waiting_for_ack_attr_id_ = AttrId::INVALID;
+    if (awaiting_mode_restart_ && (uint16_t) attr_id == 0x0116 && radar_mode_ == active_scene_mode_) {
+      // It runs this mode already (the same option again, or the other Fall
+      // mode), so it doesn't restart, and it reports only changes: send it
+      // the settings again and leave every state alone.
+      ESP_LOGI(TAG, "The radar already runs work mode %u: no restart", radar_mode_);
+      awaiting_mode_restart_ = false;
+    }
     if (awaiting_mode_restart_ && (uint16_t) attr_id == 0x0116) {
       // The radar accepted WORK_MODE and is restarting into the new image:
       // the next heartbeat starts a fresh boot.
       awaiting_mode_restart_ = false;
       last_heartbeat_millis_ = 0;
       heartbeats_this_boot_ = 0;  // heartbeats from the old firmware don't count
+      forget_radar_reports_();
       boot_states_published_ = false;
       init_done_ = false;
     }
@@ -1855,6 +1999,26 @@ void FP2Component::handle_ack_(AttrId attr_id, const std::vector<uint8_t> &paylo
     ESP_LOGW(TAG, "Unexpected ACK 0x%04X (Waiting for 0x%04X)", (uint16_t) attr_id,
              (uint16_t) waiting_for_ack_attr_id_);
   }
+}
+
+// The radar has just started: only its boot code sends 0x0116 as a report, once,
+// right after the boot heartbeat (FW1 0x3a54, FW2 0x124e, FW3 0x3e42). It knows
+// nobody now, and 0x0112 is off until init runs.
+void FP2Component::radar_started_(uint8_t work_mode) {
+  if (awaiting_mode_restart_ && waiting_for_ack_attr_id_ == AttrId::WORK_MODE && work_mode == active_scene_mode_) {
+    ESP_LOGW(TAG, "The radar took work mode %u, but its ACK was lost", work_mode);
+    radar_mode_ = 0;  // it did restart, whatever it ran before
+    handle_ack_(AttrId::WORK_MODE, {0x01, 0x16, 0x00, 0x00});
+  } else if (init_done_) {
+    ESP_LOGW(TAG, "The radar restarted by itself (work mode %u): sending its settings again", work_mode);
+    reset_protocol_state_();
+  } else {
+    ESP_LOGI(TAG, "Radar started in work mode %u", work_mode);
+  }
+  radar_mode_ = work_mode;
+  heartbeats_this_boot_ = 1;  // the boot heartbeat; init follows the next one
+  forget_radar_reports_();  // also when it restarted during a mode change, before it got the new mode
+  boot_states_published_ = false;
 }
 
 void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &payload) {
@@ -1892,6 +2056,9 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
       last_heartbeat_millis_ = millis();
       if (heartbeats_this_boot_ > 1) {
         calibration_heartbeat_();
+      }
+      if (presence_checkable_() && command_queue_.empty()) {
+        enqueue_read_(AttrId::PRESENCE_DETECT);
       }
 
       // Stock's heartbeat_config_sync (0x400decd4) sends WRITE 0x0203 only
@@ -1958,7 +2125,7 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
 
     case AttrId::WORK_MODE:
         if (payload.size() == 4 && payload[2] == 0x00) {
-            ESP_LOGI(TAG, "Received work mode report: %u", payload[3]);
+            radar_started_(payload[3]);
         }
         break;
 
@@ -2026,12 +2193,14 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
 
     case AttrId::MOTION_DETECT:
         // FW1 (FUN_0001c18c) emits 0 = targets appeared, 1 = all gone,
-        // 7 = a target came within CLOSING_SETTING+1 m, 6 = it moved beyond.
+        // 6 = a target came within the closing distance, 7 = it is 1 m beyond again.
         // Stock radar_motion_detect (0x400e1ff4) treats {0,2,4,6,7} as
-        // active. The old even/odd rule turned motion OFF on 7 (approaching).
+        // active. The old even/odd rule turned motion OFF on 7 (receding).
         if (payload.size() == 4 && payload[2]  == 0x00) {
             uint8_t state = payload[3];
             bool active = state == 0 || state == 2 || state == 4 || state == 6 || state == 7;
+            reported_.motion = active;
+            reported_.motion_code = state;
             if (global_motion_sensor_ != nullptr) {
                 global_motion_sensor_->publish_state(active);
             }
@@ -2103,6 +2272,7 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
                         z->posture_sensor->publish_state("none");
                     }
                 }
+                reported_.people = 0;
                 if (people_count_sensor_ != nullptr) {
                     people_count_sensor_->publish_state(0);
                 }
@@ -2157,6 +2327,7 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
             // The most people seen in the last ~60 s (FW1 keeps a 400-frame
             // window peak), sent on change. Not a live count: 0x0164 is.
             ESP_LOGD(TAG, "People peak over the last minute (0x0165): %u", (unsigned) count);
+            reported_.peak_people = count;
             if (peak_people_count_sensor_ != nullptr) {
                 peak_people_count_sensor_->publish_state((float) count);
             }
@@ -2170,8 +2341,9 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
                 | ((uint32_t) payload[5]) << 8
                 | ((uint32_t) payload[6]);
             ESP_LOGD(TAG, "Received realtime people report: %u", (unsigned) count);
+            reported_.people = count;
             // Live total (FW1 FUN_000253c0, sent on change at most every 8
-            // frames while 0x0112 is on). The only source for people_count.
+            // frames while 0x0112 is on). See check_people_count_().
             if (people_count_sensor_ != nullptr) {
                 people_count_sensor_->publish_state((float) count);
             }
@@ -2192,6 +2364,7 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
                 | ((uint32_t) payload[5]) << 8
                 | ((uint32_t) payload[6]);
             ESP_LOGD(TAG, "Received realtime count report: %" PRIu32 "", count);
+            reported_.new_tracks = count;
             if (new_tracks_count_sensor_ != nullptr) {
                 new_tracks_count_sensor_->publish_state((float) count);
             }
@@ -2589,6 +2762,33 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
   }
 }
 
+// FW1 sends the people total (0x0164) once per change, FW2 never. It is the
+// number of target records in the same frame, less those the pet filter drops
+// (FW1 0x81dc, 0x20a98, 0x834c). So if the records have said something else
+// for three seconds, a report was lost, or this is FW2.
+void FP2Component::check_people_count_(const std::vector<uint8_t> &targets) {
+  static constexpr uint32_t SETTLE_MS = 3000;
+  if (people_count_sensor_ == nullptr)
+    return;
+  uint8_t people = 0;
+  bool known = true;
+  for (size_t off = 6; off + 14 <= targets.size(); off += 14) {
+    const uint8_t status = targets[off + 11];  // pet filter: 1 animal, 0xFF no class yet
+    people += status == 0;
+    known &= status != 0xFF;
+  }
+  if (!known || people == people_count_sensor_->get_raw_state()) {
+    people_contradicted_ = false;
+  } else if (!people_contradicted_) {
+    people_contradicted_ = true;
+    people_contradicted_since_ = millis();
+  } else if (millis() - people_contradicted_since_ > SETTLE_MS) {
+    people_contradicted_ = false;
+    ESP_LOGD(TAG, "People count from the target records: %u", people);
+    people_count_sensor_->publish_state((float) people);
+  }
+}
+
 void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &payload) {
   // Payload: [SubID 2] [Type 0x06(BLOB2)] [Len 2] [data...]
   if (payload.size() < 6 || payload[2] != 0x06) {
@@ -2662,6 +2862,7 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
   // count) and, from byte 12, each zone's posture: the first person in the
   // zone with a posture, "none" when nobody in it has one.
   {
+    reported_.targets = true;
     track_zone_.fill(0);
     std::array<uint8_t, 31> per_zone{};
     std::array<uint8_t, 31> zone_posture{};  // 0 = no posture seen in the zone
@@ -2728,6 +2929,8 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
     for (auto *z : zones_) {
       if (z->id >= per_zone.size())
         continue;
+      if (n > 0)  // a count-0 frame is followed by 0x0142 and 0x0104
+        check_zone_presence_(z, payload);
       if (z->zone_people_count_sensor != nullptr) {
         float current = z->zone_people_count_sensor->get_raw_state();
         if (std::isnan(current) || (int) current != per_zone[z->id])
@@ -2740,6 +2943,8 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
       }
     }
   }
+
+  check_people_count_(payload);
 
   if (heatmap_sensor_ != nullptr)
     heatmap_add_frame_(payload);
@@ -5005,7 +5210,33 @@ void FP2Component::pulse_radar_reset_() {
     return;
   }
   reset_pin_->digital_write(false);
-  this->set_timeout("fp2_radar_reset", 500, [this]() { this->reset_pin_->digital_write(true); });
+  this->set_timeout("fp2_radar_reset", 500, [this]() {
+    // Whatever came in up to now is from before the reset.
+    if (!this->radar_update_busy_())
+      this->drop_uart_input_();
+    this->heartbeats_this_boot_ = 0;
+    this->forget_radar_reports_();
+    this->reset_pin_->digital_write(true);
+  });
+}
+
+void FP2Component::drop_uart_input_() {
+  uint8_t byte;
+  int dropped = 0;
+  while (available() && read_byte(&byte))
+    dropped++;
+  state_ = SYNC;
+  ESP_LOGD(TAG, "Radar reset: dropped %d UART bytes from before it", dropped);
+}
+
+// Clears what the radar reported, without publishing: the entities keep their
+// states until init knows better (step 7).
+void FP2Component::forget_radar_reports_() {
+  if (!sleep_mode_active_)  // the sleeper's presence runs on last_vitals_millis_
+    global_presence_active_ = false;
+  for (auto *z : zones_)
+    z->presence = z->motion = z->approach = z->contradicted = false;
+  reported_ = {};
 }
 
 // Forget everything the ESP believes about the radar's state, so init runs
@@ -5023,6 +5254,7 @@ void FP2Component::reset_protocol_state_() {
   waiting_for_ack_attr_id_ = AttrId::INVALID;
   init_burst_active_ = false;
   heartbeats_this_boot_ = 0;
+  forget_radar_reports_();
   awaiting_mode_restart_ = false;
   boot_states_published_ = false;
   last_radar_frame_millis_ = millis();  // give the restarting radar a full watchdog window
@@ -5517,8 +5749,11 @@ void FP2Component::debug_observe_rx_(uint8_t byte) {
     return;
   if (debug_rx_burst_len_ == 0)
     debug_rx_burst_start_ms_ = millis();
-  if (debug_rx_burst_len_ < sizeof(debug_rx_burst_))
-    debug_rx_burst_[debug_rx_burst_len_++] = byte;
+  debug_rx_burst_[debug_rx_burst_len_++] = byte;
+  // Full: send this part now. A long frame, or what waited while the loop was
+  // blocked, is then several lines instead of one that lacks its end.
+  if (debug_rx_burst_len_ == sizeof(debug_rx_burst_))
+    debug_flush_rx_burst_();
 }
 
 static void append_hex_(char *out, size_t cap, size_t &pos, const uint8_t *data, size_t len) {

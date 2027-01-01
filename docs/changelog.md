@@ -30,6 +30,68 @@ Compared with upstream it:
 
 ## Unreleased
 
+**Fixed**
+
+- Presence no longer stays off when someone is moving while the sensor
+  starts. The radar can report them up to two seconds before the component
+  sends its settings, and it reports a state only when it changes. The
+  component then published "empty" over it, for the whole room, for zones,
+  for motion and for the people count, until the room had been empty once. It
+  now publishes what the radar has said since it started
+  ([#80](https://github.com/JameZUK/esphome_fp2_ng/issues/80)).
+- Reset Radar and the radar watchdog drop what is left of the old radar's
+  output, so a report from before the reset can't be taken for a new one.
+- `radar_state` reads `Presence`, not `Ready`, when someone is there as the
+  settings go out.
+- A radar frame that lost bytes on the wire no longer takes the next one with
+  it. The radar sends each presence change only once, so the second loss could
+  leave presence or a zone wrong until the next visit.
+- A presence report lost on the UART no longer leaves presence stuck on or off
+  until the next visit. The radar sends each change once. In Zone Detection the
+  component now asks it for the room's state after every heartbeat (1.2 s), and
+  checks each zone against the target records. It logs a warning when it finds
+  a lost report.
+- **Total People** corrects itself within a few seconds when a report was lost,
+  and works in **Fall + Positioning**, whose radar firmware never sends the
+  total.
+- Picking the **Operating Mode** that is already active, or going from one fall
+  mode to the other, no longer marks an occupied room as empty. The radar does
+  not restart then, and reports presence only when it changes.
+- A radar that restarts by itself is noticed at once and gets its settings
+  again. Until now presence kept its old state and the target stream stayed
+  off.
+- When the radar runs another mode than the one selected (after a spell on
+  stock firmware, or three lost messages in a row), the component selects it
+  again, at the latest after the next restart. It only logged the difference.
+- The light sensor is set up again after a failed start, and reads unknown
+  instead of its last value when it stops answering. One failed transfer at
+  boot used to leave it without readings until the next restart.
+- With a slow `update_interval` (200 ms or more), or an accelerometer that does
+  not answer, the radar was told a tilt of 0° when it asked, and turned
+  everything it sees by 90° until its next reset. It is now told 90°, which
+  turns nothing, and the first samples come faster.
+- **Vibration** no longer comes on for 10 seconds after every start on units
+  with larger factory corrections of the accelerometer.
+- The entrances that radar build 99 learns by itself show on the card, dashed,
+  while you have drawn none. The radar sends that grid as a read response,
+  and the component only logged those.
+- ⚠ `proximity_event` had `approaching` and `receding` the wrong way round. The
+  radar sends 6 when someone comes nearer than the closing distance and 7 when
+  they are 1 m beyond it again. Swap the two in automations that use them.
+- The debug port's `raw` channel no longer drops what follows the first 256
+  bytes read in one loop, as with long frames or after a blocked loop.
+- `fp2-migrate` tries up to five times to join the FP2's hotspots. One failed
+  try stopped the run, although ESPHome was already on the FP2 and only its
+  Wi-Fi was missing.
+
+**Docs**
+
+- The example configs send states at once (`batch_delay: 0ms`), keep the Wi-Fi
+  radio awake (`power_save_mode: none`), and don't restart while Home Assistant
+  is away (`reboot_timeout: 0s`). Add the lines to your own config: a light
+  comes on about 0.1 s sooner
+  ([troubleshooting.md](troubleshooting.md#the-light-comes-on-late)).
+
 ## 2026-12-29: v2.7.1
 
 Release v2.7.1.

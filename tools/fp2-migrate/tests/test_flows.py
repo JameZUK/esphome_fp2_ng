@@ -35,6 +35,52 @@ class BootstrapHotspotTest(unittest.TestCase):
                           bootstrap=True)
 
 
+class JoinTest(unittest.TestCase):
+    """Joining one of the FP2's hotspots is tried again: one failed try says little."""
+
+    def session(self, wifi, d):
+        self.said = []
+        return flows.Session(wifi, SharedKeys(bytes(16), bytes(16), "test"), Path(d), say=self.said.append, join_pause=0)
+
+    def bootstrap(self, wifi):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(flows.Session, "deliver"):
+            self.session(wifi, d).migrate(make_image([(0x3F400020, app_desc(b"esphome"))]), "fp2-bootstrap.bin",
+                                          "home", "secret", bootstrap=True)
+
+    def test_bootstrap_joined_at_the_fourth_try(self):
+        wifi = mock.MagicMock()
+        wifi.join.side_effect = [NetError("ESP_FAIL")] * 3 + [("10.0.0.2", "10.0.0.1")]
+        wifi.http_connection.return_value.getresponse.return_value.status = 200
+        wifi.fresh_scan.return_value = [("home", 1, 60)]
+        self.bootstrap(wifi)
+        self.assertEqual(wifi.join.call_count, 4)
+        self.assertEqual(sum("trying again" in s for s in self.said), 3)
+        self.assertIn("The FP2 joined home (its setup hotspot closed).", self.said)
+
+    def test_bootstrap_never_joined_says_what_is_left(self):
+        wifi = mock.MagicMock()
+        wifi.join.side_effect = NetError("ESP_FAIL")
+        with self.assertRaisesRegex(flows.FlowError, "only the Wi-Fi step is left: join fp2-migrate-setup from a phone"):
+            self.bootstrap(wifi)
+        self.assertEqual(wifi.join.call_count, flows.JOIN_TRIES)
+        wifi.http_connection.assert_not_called()
+
+    def test_setup_hotspot_joined_at_the_second_try(self):
+        wifi = mock.MagicMock()
+        wifi.join.side_effect = [NetError("ESP_FAIL"), ("10.0.0.2", "10.0.0.1")]
+        reply = {"result": "ok", "model": "m", "mac": "a"}
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(flows, "send_pairing", return_value=reply):
+            self.session(wifi, d).pair("lumi-motion-agl001_miapAAAA")
+        self.assertEqual(wifi.join.call_count, 2)
+
+    def test_setup_hotspot_never_joined(self):
+        wifi = mock.MagicMock()
+        wifi.join.side_effect = NetError("ESP_FAIL")
+        with tempfile.TemporaryDirectory() as d, self.assertRaisesRegex(flows.FlowError, "couldn't join lumi"):
+            self.session(wifi, d).pair("lumi-motion-agl001_miapAAAA")
+        self.assertEqual(wifi.join.call_count, flows.JOIN_TRIES)
+
+
 class LeaveHotspotTest(unittest.TestCase):
     """deliver() waits for the FP2 to leave the hotspot after the download."""
 

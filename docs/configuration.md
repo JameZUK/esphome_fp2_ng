@@ -87,7 +87,8 @@ The full block is in [install.md](install.md#5-write-a-first-config).
 
 Options marked "not sent" are written to the radar only when set; zero counts
 as unset. `aqara_fp2_accel` takes `update_interval` (default `100ms`, the
-accelerometer sample period), `pause_lux_on_led` (default `true`, pause
+accelerometer sample period; until the first tilt is known it samples at least
+every 100 ms, because the radar asks for it early), `pause_lux_on_led` (default `true`, pause
 OPT3001 sampling while any onboard LED on GPIO14/26/27 is lit and for 1.8 s
 afterwards), and the `light_sensor`, `i2c_errors`, `vibration_sensor`,
 `tilt_angle_sensor`, `accel_x`, `accel_y` and `accel_z` entities.
@@ -105,7 +106,7 @@ entities can have any names.
 |-----|------|--------|---------|------|
 | `global_zone.presence` | binary_sensor (occupancy) | 0x0104 | Anyone in the room. 1 s settle filter | Global Presence |
 | `global_zone.motion` | binary_sensor (motion) | 0x0103 | Motion in the room (states 0, 2, 4, 6, 7 are active) | Global Motion |
-| `people_count` | sensor | 0x0164 | People in the room now | Total People |
+| `people_count` | sensor | 0x0164, 0x0117 | People in the room now | Total People |
 | `peak_people_count` | sensor | 0x0165 | Highest people count seen in the last ~60 s. Configuring it turns on 0x0162 | — |
 | `new_tracks_count` | sensor | 0x0166 | New tracks since the radar's last 0x0166. The radar never sends 0, so the value stays at the last report. Configuring it turns on 0x0158 | — |
 | `people_entries` | sensor | 0x0155 | New tracks in the whole room (zone 0) over the radar's ~30-minute period. Sent only when not zero, so it holds the last report. Configuring it turns on 0x0158 | — |
@@ -120,7 +121,7 @@ entities can have any names.
 | `pet_filter_switch` | switch (configuration) | 0x0163 | Pet and non-human target filter. Off at boot. While it is on, presence sensitivity is high whatever `presence_sensitivity` says ([Report enables](#report-enables)) | — |
 | `occupancy_heatmap` | text_sensor (diagnostic) | 0x0117 | Per-minute summary of where people were and in which posture, for the card's [heat map](#occupancy-heat-map) | Occupancy Heatmap |
 | `operating_mode` | select | 0x0116 | Zone Detection, Fall Detection, Sleep Monitoring, Fall + Positioning | Operating Mode |
-| `aqara_fp2_accel.light_sensor` | sensor (lx) | OPT3001 | Ambient light, read about once a second, published on a change over 5% | Ambient Light |
+| `aqara_fp2_accel.light_sensor` | sensor (lx) | OPT3001 | Ambient light, read about once a second, published on a change over 5%. Unknown after 30 reads in a row without an answer | Ambient Light |
 | `aqara_fp2_accel.i2c_errors` | sensor (diagnostic) | I2C bus | Failed I2C transfers since boot, accelerometer and light sensor together, including ones the retry recovered. Updated at most once a minute ([troubleshooting](troubleshooting.md#i2c-bus-is-still-busy-in-the-log)) | I2C Errors |
 | `aqara_fp2_accel.vibration_sensor` | binary_sensor (vibration) | da218B | On while the accelerometer sees vibration, published on change. | — |
 | `aqara_fp2_accel.tilt_angle_sensor` | sensor (°) | da218B | Mounting tilt angle (0° vertical, 90° horizontal), published on a change of 1° or more | — |
@@ -446,7 +447,7 @@ radar's own flash, so switching never needs a radar firmware update.
 |------|----------------|-------|------------|
 | Zone Detection | FW1 | Wall or corner | Presence, motion, zones, people counts, posture, targets, walking distance |
 | Fall Detection | FW2 | Ceiling | Fall detection, presence. Location reports are off, so no targets, per-zone counts or posture |
-| Fall + Positioning | FW2 | Ceiling | Fall detection plus the target stream |
+| Fall + Positioning | FW2 | Ceiling | Fall detection plus the target stream and people counts |
 | Sleep Monitoring | FW3 | Bedside | Global and sleep presence, sleep state, heart rate, breathing. No zones, motion, counts, posture, targets or walking distance |
 
 In the fall modes, zones and `falldown_blind_zone` may sit 10 rows (5 m)
@@ -459,11 +460,14 @@ goes `Booting` → `Init sent` → `Ready` (`Sleep` in Sleep
 Monitoring). Entities the new mode doesn't produce are cleared: sleep
 entities outside Sleep Monitoring, `fall_detection` outside the fall modes,
 and zone, motion, count, posture and target entities in Sleep Monitoring.
+Picking the active mode again, or the other fall mode, doesn't restart the
+radar: presence and zones keep their states.
 
 The ESP32 saves the mode and restores it at boot; the radar keeps its own
-copy. If they disagree (for example after running stock firmware), select
-another mode, then the one you want. Mode changes are refused while a radar
-firmware update runs.
+copy. If they disagree (for example after a spell on stock firmware), the
+component selects the saved mode again, at the latest after the next restart.
+If no mode has been picked since ESPHome was installed, it only logs which one
+the radar runs. Mode changes are refused while a radar firmware update runs.
 
 ## Sleep Monitoring setup
 
@@ -497,7 +501,10 @@ never appear, see [troubleshooting.md](troubleshooting.md).
 
 ## Presence and people counting
 
-- **`people_count`** is the radar's live total (0x0164).
+- **`people_count`** is the radar's live total (0x0164). If the target records
+  have said another number for 3 s, it takes theirs: after a lost report, and
+  in Fall + Positioning, whose firmware never sends the total. In Fall
+  Detection there are no records, so it stays 0.
 - **`zone_people_count`** counts the target records the radar places in
   each zone (0x0117 zone byte), published on change. It needs the target
   stream, so it works in Zone Detection and Fall + Positioning.
@@ -600,10 +607,9 @@ mode except Fall Detection, whatever **Report Targets** says.
   code, before it is ready. The component sends its settings once, at the
   next heartbeat, once the radar is running (about 3 s after a reset).
   `radar_state` shows `Ready` when the radar has acknowledged them all, under
-  a second later. It publishes "no occupancy" states once per radar boot
+  a second later. Once per radar boot it publishes the first states: what the
+  radar has reported by then, and "no occupancy" for the rest
   ([protocol.md](protocol.md#component)).
-- **After flashing,** target tracking starts at once, but presence reports
-  can take a few minutes.
 - **Watchdog.** If no radar frame arrives for 60 s, the component resets the
   radar (needs `radar_reset_pin`) and re-runs init. After three tries it
   reports `Lost` and retries every 10 minutes. Without a reset pin it only

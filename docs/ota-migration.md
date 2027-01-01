@@ -327,6 +327,10 @@ firmware copy come back with it.
 - **The canary never reports in.** The backup firmware points the boot back
   at stock before it does anything else, so the FP2 runs stock again: run
   the tool again. `canary.log` has what it sent.
+- **"could not join 'fp2-migrate-setup'".** Only the Wi-Fi step is left:
+  ESPHome is running on the FP2. Join that hotspot from a phone and pick your
+  Wi-Fi there. 2.7.1 and earlier tried this once; newer versions try five
+  times.
 - **`fp2-migrate-setup` stays after the Wi-Fi step.** The Wi-Fi name or
   password was wrong, or the network is out of range. Join that hotspot from
   a phone and enter them there.

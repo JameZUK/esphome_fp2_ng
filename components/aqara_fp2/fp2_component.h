@@ -90,18 +90,22 @@ struct FP2Zone : public Component {
   }
 
   void publish_presence(bool state) {
+    this->presence = state;
+    this->contradicted = false;
     if (this->presence_sensor != nullptr) {
       this->presence_sensor->publish_state(state);
     }
   }
 
   void publish_motion(bool state) {
+    this->motion = state;
     if (this->motion_sensor != nullptr) {
       this->motion_sensor->publish_state(state);
     }
   }
 
   void publish_approach(bool state) {
+    this->approach = state;
     if (this->approach_sensor != nullptr) {
       this->approach_sensor->publish_state(state);
     }
@@ -115,6 +119,12 @@ struct FP2Zone : public Component {
 
   uint8_t id;
   uint8_t slot{0};
+  // The radar's last word on this zone since it started; false until then.
+  bool presence{false};
+  bool motion{false};
+  bool approach{false};
+  bool contradicted{false};        // the target records say otherwise than `presence`,
+  uint32_t contradicted_since{0};  // since this millis()
   esphome::binary_sensor::BinarySensor *presence_sensor{nullptr};
   esphome::binary_sensor::BinarySensor *motion_sensor{nullptr};
   esphome::binary_sensor::BinarySensor *approach_sensor{nullptr};
@@ -805,12 +815,15 @@ protected:
   void send_next_command_();
   void push_command_(FP2Command &&cmd);
   void handle_incoming_byte_(uint8_t byte);
+  void parse_byte_(uint8_t byte);
+  void parse_damaged_();
   const char* get_mounting_position_string_();
   void handle_parsed_frame_(uint8_t type, AttrId attr_id,
                             const std::vector<uint8_t> &payload);
   void handle_ack_(AttrId attr_id, const std::vector<uint8_t> &payload);
   void handle_report_(AttrId attr_id, const std::vector<uint8_t> &payload);
   void handle_location_tracking_report_(const std::vector<uint8_t> &payload);
+  void check_people_count_(const std::vector<uint8_t> &targets);
   void handle_temperature_report_(const std::vector<uint8_t> &payload);
   void handle_response_(AttrId attr_id, const std::vector<uint8_t> &payload);
   void handle_reverse_read_request_(AttrId attr_id);
@@ -1083,6 +1096,8 @@ protected:
   static const char *calibration_state_name_(CalibState state);
   sensor::Sensor *radar_temperature_sensor_{nullptr};
   sensor::Sensor *people_count_sensor_{nullptr};
+  bool people_contradicted_{false};        // the target records say another number,
+  uint32_t people_contradicted_since_{0};  // since this millis()
   std::array<uint8_t, 10> track_zone_{};  // track ID -> zone ID from the latest 0x0117 frame (0 = none)
   text_sensor::TextSensor *radar_software_sensor_{nullptr};
   binary_sensor::BinarySensor *fall_detection_sensor_{nullptr};
@@ -1135,6 +1150,7 @@ protected:
   uint16_t rx_len_;
   std::vector<uint8_t> rx_payload_;
   uint16_t rx_crc_;
+  std::vector<uint8_t> rx_damaged_;  // what followed the header of a damaged frame, to be parsed again
 
   // Rolling checksum for header
   uint16_t header_sum_{0};
@@ -1146,6 +1162,7 @@ protected:
   uint32_t last_command_sent_millis_{0};
   static const uint32_t ACK_TIMEOUT_MS = 500;
   static const uint8_t MAX_RETRIES = 3;
+  static const uint32_t ZONE_CONTRADICTION_MS = 3000;  // see check_zone_presence_()
   // Zero bytes sent before a retry, so a WRITE the radar got only part of
   // can't swallow the retry: its parser finishes a frame with whatever bytes
   // follow (from the header's length), then hunts for the next 0x55. 64 is
@@ -1234,12 +1251,34 @@ protected:
   // The init burst's commands carry FP2Command::init_burst. Once none is left
   // in the queue (ACKed, sent, or dropped), init_burst_done_() says Ready.
   bool init_burst_active_{false};
+  uint8_t work_mode_repairs_{0};           // times in a row the selected mode was sent again
+  void check_work_mode_(uint8_t work_mode);
   uint32_t init_burst_started_millis_{0};
   std::vector<uint16_t> init_burst_dropped_;  // SubIDs the radar never ACKed
   void pop_command_();                     // pop the queue front; notices the end of the burst
   void init_burst_done_();
+  uint8_t radar_mode_{0};                  // the mode the radar says it runs; 0 = it hasn't said yet
+  void radar_started_(uint8_t work_mode);  // the radar's own word that it has just started
   bool awaiting_mode_restart_{false};      // WORK_MODE queued; ignore old-firmware heartbeats
-  bool boot_states_published_{false};      // "no occupancy" states published for this boot
+  bool boot_states_published_{false};      // the first states of this boot are published
+  // What the radar has reported since it started, with global_presence_active_
+  // and each zone's presence, motion and approach. It sends these only when
+  // they change, so init publishes them instead of assuming an empty room.
+  struct RadarReports {
+    bool motion{false};
+    bool targets{false};                   // a 0x0117 frame came: positions, zone counts and postures are live
+    uint8_t motion_code{1};                // last 0x0103; 1 = nobody
+    uint32_t people{0};
+    uint32_t peak_people{0};
+    uint32_t new_tracks{0};
+  } reported_;
+  void forget_radar_reports_();            // the radar restarts and knows nobody
+  // A presence report is sent once. Ask for the room's state, and compare each
+  // zone's with the target records, so that a lost frame can't leave them wrong.
+  bool presence_checkable_() const { return init_done_ && active_scene_mode_ == 3; }  // FW1
+  void handle_presence_answer_(const std::vector<uint8_t> &payload);
+  void check_zone_presence_(FP2Zone *zone, const std::vector<uint8_t> &targets);
+  void drop_uart_input_();                 // throw away what the radar sent so far
   // Radar watchdog: any valid frame counts as life.
   uint32_t last_radar_frame_millis_{0};
   uint8_t watchdog_resets_{0};             // consecutive resets without hearing back
