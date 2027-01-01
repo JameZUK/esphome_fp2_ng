@@ -114,6 +114,9 @@ and EN. See [install.md](install.md).
   pin toggling. See [radar-ota.md](radar-ota.md).
 - **P2, an 8-pin test header**, gives direct QSPI access to the radar's
   Winbond flash.
+- **TI's ROM bootloader** listens on a UART if SOP2 is high at reset. Where SOP2
+  can be reached isn't known. See
+  [radar-modding.md](radar-modding.md#getting-the-radar-back).
 - **An unpopulated 10-pin FFC** carries LVDS raw radar data.
 
 ## Accelerometer (da218B)

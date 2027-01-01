@@ -316,7 +316,8 @@ and the trailer CRC32. Options: `--verify-only`, `-o PATH`,
 | Transfer aborted or power lost | Apps partly overwritten, load fails, SBL boots the factory backup | Medium |
 | Transfer complete, marker missing | SBL boots the backup | Medium |
 | Transfer complete, marker present | SBL boots the image for the current work mode | Safe |
-| SBL corrupted | Bricked; needs SOP-pin recovery | Very unlikely: OTA never writes there |
+| Image intact, but it crashes at start | The SBL starts it again every time; may need [recovery by hand](radar-modding.md#getting-the-radar-back) | Only with modified images |
+| SBL corrupted | Needs [recovery by hand](radar-modding.md#getting-the-radar-back) | Very unlikely: OTA never writes there |
 
 ## How it works
 
@@ -365,10 +366,16 @@ ignores NAK and CAN during blocks and resends on timeout (5 tries,
 success. Packets come from `0x400e702c`, the CRC from `0x400e6fe4`.
 
 On the radar, FW1's 0x0127 handler (`0x1dd18`) sets boot-parameter bytes 1
-and 5 to 1 without restarting; the running app answers with `C` within about
-360 ms. The SBL has no XMODEM receiver (its parser `0x429c` serves only the
-QSPI loader), so the receiver is LIKELY the app. It writes the stream raw at
-QSPI 0x2C0000 + offset.
+and 5 to 1, whatever value it is sent, and doesn't restart. The receiver writes
+the stream raw at QSPI 0x2C0000 + offset.
+
+**Where the receiver is, is OPEN.** It isn't in any program of the update file:
+the SBL, FW1, FW2 and FW3 of builds 99 and 100 have no XMODEM code (the SBL's
+parser `0x429c` serves only the QSPI loader). LIKELY it is in the part of the
+flash that the file doesn't cover, and byte 1 starts it at the next reset. That
+fits what s0meguy1 saw: about 8 s of silence after the reset, then `C`. It
+doesn't fit a note from April 2026, when a radar on an older build answered with
+`C` about 360 ms after 0x0127, without a reset.
 
 ### Radar flash layout
 
@@ -383,10 +390,11 @@ QSPI 0x2C0000 + offset.
 | 0x2D2000, 0x392000, 0x460000 | FW1, FW2, FW3 apps |
 | 0x510000 | `www.aqara.com` marker; the window ends at 0x510011 |
 
-Boot parameter bytes: 0 magic 0xAA; 1 set by 0x0127, meaning unknown; 2 work
-mode (`SBL_WORK_MODE_OFFSET`); 4 sleep enable (`SBL_SLEEP_ENABLE_OFFSET`,
-never set by FW3, so only mode 9 selects FW3); 5 OTA pending
-(`SBL_OTA_VERIFY_OFFSET`); 15 end marker 0x55.
+Boot parameter bytes: 0 magic 0xAA; 1 set by 0x0127, LIKELY asks for the
+update receiver; 2 work mode (`SBL_WORK_MODE_OFFSET`); 4 sleep enable
+(`SBL_SLEEP_ENABLE_OFFSET`, never set by FW3, so only mode 9 selects FW3); 5 OTA
+pending (`SBL_OTA_VERIFY_OFFSET`); 15 end marker 0x55. FW1 clears bytes 1 and 5
+early in each start (`0x2ad6`).
 
 The SBL (main at `0x850`) first checks the marker at 0x510000 if byte 5 is 1
 (`0xa728`), booting the backup at 0x40000 on a mismatch. It then boots FW3
@@ -394,7 +402,9 @@ for sleep enable or mode 9, FW2 for mode 8, otherwise FW1. It checks each RPRC
 segment's CRC with the TI CRC engine against the image header (`0xd4c`:
 `verify success!` / `verify failure!`) and boots the backup if loading fails:
 0x100000 for FW2, 0x40000 otherwise. This is integrity checking, not signing:
-stock images pass, modified ones fail.
+a modified image passes too once its checksums are worked out again
+([radar-modding.md](radar-modding.md)). The SBL doesn't count failed starts, so
+an intact image that crashes is started again every time.
 
 ## Known issues
 
@@ -408,5 +418,6 @@ stock images pass, modified ones fail.
   since has completed. The component still resends at once on NAK, where
   stock waits for its timeout.
 - **Unknown (OPEN):** where the radar's receiver and QSPI erase routine live;
-  what boot-parameter byte 1 does; whether stock sends the whole partition or
-  a sub-range (the size passed to `0x400e7440` wasn't traced).
+  whether boot-parameter byte 1 starts that receiver; whether stock sends the
+  whole partition or a sub-range (the size passed to `0x400e7440` wasn't
+  traced).
