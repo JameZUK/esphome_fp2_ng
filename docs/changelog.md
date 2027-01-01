@@ -30,8 +30,15 @@ Compared with upstream it:
 
 ## Unreleased
 
+**Fixed**
+
+- Radar viewer: the distance of the person you follow no longer breaks over two
+  lines.
+
 **Documentation**
 
+- The [radar viewer](dashboard.md#radar-viewer) has pictures of every view, and a
+  place among the features in the README.
 - [Changing the radar's firmware](radar-modding.md), a new page for developers:
   how s0meguy1 added raw points to the radar, the same addresses for build 100,
   how to try a change in the radar's memory without flashing it, and how to get

@@ -5318,7 +5318,7 @@ class AqaraFP2RadarCard extends AqaraFP2Card {
       const num = (v) => Math.round(v).toLocaleString();
       this._followParts = {
         say: h("p", {}), bar: h("span", {}), at: h("span", { class: "rv-followat" }),
-        charts: [chart("points", "Echoes in a frame", num), chart("snr", "Signal", num), chart("dist", "Distance from the sensor", (v) => `${v.toFixed(1)} m`), chart("speed", "Speed", (v) => `${v.toFixed(1)} m/s`)],
+        charts: [chart("points", "Echoes in a frame", num), chart("snr", "Signal", num), chart("dist", "Distance", (v) => `${v.toFixed(1)} m`), chart("speed", "Speed", (v) => `${v.toFixed(1)} m/s`)],
       };
       const p = this._followParts;
       p.meter = h("div", { class: "rv-meter" }, p.bar);
@@ -5794,7 +5794,7 @@ const RADAR_STYLES = `
   .rv-meter { height: 6px; border-radius: 3px; background: var(--fp2-line); overflow: hidden; margin-bottom: 10px; }
   .rv-meter span { display: block; height: 100%; border-radius: 3px; background: var(--primary-color); } .rv-meter.warn span { background: var(--warning-color, #ffa000); }
   .rv-minis { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px 16px; }
-  .rv-mini-head { display: flex; justify-content: space-between; gap: 8px; font-size: 0.78rem; color: var(--fp2-text2); margin-bottom: 4px; } .rv-mini-head b { color: var(--primary-text-color); font-variant-numeric: tabular-nums; }
+  .rv-mini-head { display: flex; justify-content: space-between; gap: 8px; font-size: 0.78rem; color: var(--fp2-text2); margin-bottom: 4px; } .rv-mini-head b { color: var(--primary-text-color); font-variant-numeric: tabular-nums; white-space: nowrap; }
   .rv-plot.mini { height: 40px; padding-left: 0; } .rv-plot.mini path { stroke: var(--rv-moving); }
   .rv-followat { display: block; margin-top: 6px; font-size: 0.75rem; color: var(--fp2-text2); }
   .rv-time, .rv-stepsview { display: flex; flex-direction: column; gap: 12px; padding: 0 4px 6px; }

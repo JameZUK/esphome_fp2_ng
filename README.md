@@ -62,6 +62,14 @@ Forked from [hansihe/esphome_fp2](https://github.com/hansihe/esphome_fp2).
     <td valign="top"><img src="images/card-heatmap.png" alt="The heat map over a week: the bed and the desk glow brightest, an armchair by the door, walking routes between them, time per zone, the busiest spots and a day-by-hour chart"></td>
     <td valign="top"><img src="images/card-editor.png" alt="The map editor: renaming the Desk zone to Main desk, with sensitivity buttons and Save 1 change"></td>
   </tr>
+  <tr>
+    <th>Radar viewer: what the radar sees</th>
+    <th>Radar viewer: where it sees well</th>
+  </tr>
+  <tr>
+    <td valign="top"><img src="images/card-radar-follow.png" alt="The radar viewer following one person: their path on the map, and their echoes, signal, distance and speed over the last minute"></td>
+    <td valign="top"><img src="images/card-radar-coverage.png" alt="The radar viewer's coverage map after a walk around the room: a strong signal near the sensor, a weaker one further away, and a corner that often gives no echoes"></td>
+  </tr>
 </table>
 
 ## Features
@@ -86,10 +94,21 @@ Forked from [hansihe/esphome_fp2](https://github.com/hansihe/esphome_fp2).
 - Live positions that Home Assistant needn't record: turn recording off and
   people still show on the card, with
   [nothing stored](docs/dashboard.md#what-it-stores-in-home-assistant).
-- A radar viewer for when the radar misses or loses somebody: what its tracker
-  sees and why it drops a track, live as a map and as a log
-  ([Radar viewer](docs/dashboard.md#radar-viewer)).
+- The whole map as YAML, to keep in your device config.
 - Fits its column, from half a phone screen to a double-width column.
+
+**Radar viewer**
+- A second card that shows what the radar itself sees, live. It is there for
+  when the radar misses somebody or loses them, and for the curious.
+- **Map:** everybody the radar follows, what it is still unsure about, and why
+  it let somebody go. Tap a person to follow their signal, distance and speed.
+- **Timeline:** why the light went off, or stayed on.
+- **Steps:** from echoes to presence, and the step where you got lost.
+- **Coverage:** walk around, and the map shows where the sensor sees well.
+- **Log:** every line the radar prints, to filter, search and save.
+- Nothing is recorded, and the radar only sends this while the card is open. It
+  needs radar build 100
+  ([set it up](docs/dashboard.md#set-up-the-viewer)).
 
 **History and patterns**
 - An occupancy heat map: where people spent time, standing, sitting or
@@ -213,7 +232,7 @@ The full guide is in
 | [docs/install.md](docs/install.md) | Back up, flash, partition table, first config, card install, recovery |
 | [docs/ota-migration.md](docs/ota-migration.md) | Stock to ESPHome over the air with `fp2-migrate`, no case opening, and back to stock the same way |
 | [docs/configuration.md](docs/configuration.md) | Every YAML option and entity, zones and grids, mounting, modes, sleep setup |
-| [docs/dashboard.md](docs/dashboard.md) | The Lovelace card, live tracking and what it stores, the map editor, an example dashboard, the map API |
+| [docs/dashboard.md](docs/dashboard.md) | The Lovelace card, live tracking and what it stores, the map editor, the radar viewer, an example dashboard, the map API |
 | [docs/naming.md](docs/naming.md) | Naming a unit, connecting Home Assistant by name rather than IP, renaming a unit in use |
 | [docs/factory-data.md](docs/factory-data.md) | The `fctry` partition: check it and restore it from your backup |
 | [docs/home-assistant.md](docs/home-assistant.md) | The Aqara FP2 integration: install, heat-map history, live positions, Aqara account |
@@ -289,7 +308,9 @@ Each of these made the project better:
   recovers from lost radar reports and from radar restarts, zone edits that
   stay with their zone, corner mounts on the map, entrances that are large
   enough, the right way round for approaching and receding, and sharp bug
-  reports
+  reports. Also how to
+  [change the radar's own firmware](docs/radar-modding.md)
+  ([#105](https://github.com/JameZUK/esphome_fp2_ng/pull/105))
   ([#82](https://github.com/JameZUK/esphome_fp2_ng/pull/82)–[#95](https://github.com/JameZUK/esphome_fp2_ng/pull/95),
   [#107](https://github.com/JameZUK/esphome_fp2_ng/issues/107)–[#117](https://github.com/JameZUK/esphome_fp2_ng/pull/117))
 - [Syazvinski](https://github.com/Syazvinski): accelerometer and radar
