@@ -284,6 +284,13 @@ Each of these made the project better:
   ([#65](https://github.com/JameZUK/esphome_fp2_ng/pull/65)), and the idea
   for live positions that Home Assistant doesn't record
   ([#71](https://github.com/JameZUK/esphome_fp2_ng/issues/71))
+- [s0meguy1](https://github.com/s0meguy1): most of v2.8.0: presence that
+  recovers from lost radar reports and from radar restarts, zone edits that
+  stay with their zone, corner mounts on the map, entrances that are large
+  enough, the right way round for approaching and receding, and sharp bug
+  reports
+  ([#82](https://github.com/JameZUK/esphome_fp2_ng/pull/82)–[#95](https://github.com/JameZUK/esphome_fp2_ng/pull/95),
+  [#107](https://github.com/JameZUK/esphome_fp2_ng/issues/107)–[#117](https://github.com/JameZUK/esphome_fp2_ng/pull/117))
 - [Syazvinski](https://github.com/Syazvinski): accelerometer and radar
   telemetry and their streams, per-zone approach, the pet filter switch, the
   light sensor pausing while the LEDs are lit, and full 20 × 16 grids in YAML
@@ -316,6 +323,13 @@ Each of these made the project better:
 - [h3n3b0sch](https://github.com/h3n3b0sch): `fp2-migrate` asking for a
   release that didn't exist yet
   ([#28](https://github.com/JameZUK/esphome_fp2_ng/issues/28))
+- [propi62](https://github.com/propi62): the `fp2-migrate` download loop, with
+  the log that gave the cause away
+  ([#77](https://github.com/JameZUK/esphome_fp2_ng/issues/77))
+- [l0rdsami](https://github.com/l0rdsami): presence that stayed off after a
+  restart ([#80](https://github.com/JameZUK/esphome_fp2_ng/issues/80))
+- [bpepino](https://github.com/bpepino): the corner mount drawn in the wrong
+  place ([#81](https://github.com/JameZUK/esphome_fp2_ng/issues/81))
 
 ## Licence
 

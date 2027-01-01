@@ -28,7 +28,16 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
-## Unreleased
+## 2027-01-01: v2.8.0
+
+Release v2.8.0.
+
+Presence that recovers from lost reports and radar restarts, zone edits that
+stay with their zone, a corner mount drawn in its corner, and a radar viewer
+that shows what the radar sees. Most of the fixes are by s0meguy1. ⚠ Check
+three things before you update the sensor: `proximity_event`,
+`radar_ota_probe` and automations that wait for presence to go `off`, all
+below.
 
 **Added**
 
