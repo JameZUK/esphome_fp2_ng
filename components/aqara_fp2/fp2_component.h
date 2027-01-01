@@ -19,6 +19,9 @@
 #include "radar_points.h"
 #include "radar_text.h"
 
+#ifdef USE_FP2_FINE_ZONES
+#include "fine_zones.h"
+#endif
 #ifdef USE_FP2_RADAR_UPDATE
 #include "esphome/components/update/update_entity.h"
 #endif
@@ -613,6 +616,10 @@ public:
   //void add_zone(uint8_t id, binary_sensor::BinarySensor *sens,
   //              const std::vector<uint8_t> &grid, uint8_t sensitivity);
   void set_zones(const std::vector<FP2Zone*> &zones);
+#ifdef USE_FP2_FINE_ZONES
+  // A zone of any shape. `corners`: x, y, x, y, ... in cm, as in 0x0117.
+  void add_fine_zone(binary_sensor::BinarySensor *sensor, const std::vector<int16_t> &corners);
+#endif
 
   void set_occupancy_heatmap_sensor(text_sensor::TextSensor *sensor) { heatmap_sensor_ = sensor; }
   void set_heatmap_interval(uint32_t ms) { heatmap_interval_ms_ = ms; }
@@ -1186,6 +1193,18 @@ protected:
   uint32_t tracked_millis_{0};        // of the latest 0x0117 frame
   uint16_t tracked_slots_{0};         // ... and its track slots, as bits
   uint16_t delete_slots_{0};          // those the button still has to delete
+#ifdef USE_FP2_FINE_ZONES
+  // 0x0117 comes every 0.75 s while the radar tracks anybody. Without it for
+  // this long nobody is there, or the radar has restarted.
+  static constexpr uint32_t FINE_ZONES_QUIET_MS = 3000;
+  void update_fine_zones_(const std::vector<uint8_t> &payload);
+  void clear_fine_zones_();
+  void publish_fine_zones_(uint32_t occupied);
+  FineZones fine_zones_;
+  std::vector<binary_sensor::BinarySensor *> fine_zone_sensors_;  // in the same order
+  uint32_t fine_zones_occupied_{0};  // as bits
+  uint32_t fine_zones_millis_{0};    // of the latest 0x0117 frame; 0: cleared since
+#endif
   text_sensor::TextSensor *radar_software_sensor_{nullptr};
   binary_sensor::BinarySensor *fall_detection_sensor_{nullptr};
   binary_sensor::BinarySensor *fall_overtime_sensor_{nullptr};

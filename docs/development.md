@@ -17,6 +17,7 @@ esphome_fp2_ng/
 │   │   ├── debug_server.cpp/.h  # the encrypted debug port (Noise, channels, commands)
 │   │   ├── ghost_tracks.h       # still_timeout, interference_timeout, ghost_timeout: which track has nobody in
 │   │   │                        # it, without ESPHome includes
+│   │   ├── fine_zones.h         # fine_zones: who is in which, without ESPHome includes
 │   │   └── partitions_fp2.csv   # 16 MB partition table (keeps mcu_ota and fctry)
 │   ├── aqara_fp2_accel/
 │   │   ├── __init__.py          # accelerometer and light sensor schema
@@ -35,6 +36,7 @@ esphome_fp2_ng/
 ├── tests/aqara_fp2_accel/       # tests for the accelerometer logic (g++)
 ├── tests/ghost_tracks/          # tests for still_timeout, interference_timeout and ghost_timeout (g++)
 ├── tests/light_check/           # tests for light_check (g++)
+├── tests/fine_zones/            # tests for fine_zones (g++)
 ├── .github/workflows/           # CI: hassfest, HACS validation, tests, card copy check
 ├── card.js                      # Lovelace card (HACS frontend plugin, see hacs.json)
 ├── fp2-card-test.html           # card test page with a fake Home Assistant and sensor
@@ -250,6 +252,13 @@ g++:
 
 ```bash
 python3 -m unittest tests.light_check.test_light_check
+```
+
+The logic of [`fine_zones`](configuration.md#fine-zones) is tested on the PC
+and needs only g++:
+
+```bash
+python3 -m unittest tests.fine_zones.test_fine_zones
 ```
 
 The integration serves its own copy of the card. After changing `card.js`,

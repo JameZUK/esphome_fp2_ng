@@ -77,9 +77,12 @@ CONF_LOG_ONLY = "log_only"
 CONF_EDGE_GRID = "edge_grid"
 CONF_ZONES = "zones"
 CONF_ZONE_SLOTS = "zone_slots"
+CONF_FINE_ZONES = "fine_zones"
+CONF_CORNERS = "corners"
 CONF_SLOT = "slot"
 DEFAULT_ZONE_SLOTS = 4
 MAX_ZONES = 30  # zone IDs are 1..N and the radar accepts IDs up to 30 (0x0114)
+MAX_FINE_ZONES = 32  # FineZones::MAX_ZONES in fine_zones.h
 CONF_GRID = "grid"
 CONF_SENSITIVITY = "sensitivity"
 
@@ -367,6 +370,17 @@ ZONE_ENTITIES_SCHEMA = cv.Schema(
 )
 ZONE_BASE_SCHEMA = ZONE_ENTITIES_SCHEMA.extend(
     {cv.Optional(CONF_PRESENCE_SENSITIVITY, default="medium"): cv.enum(SENSITIVITY_LEVELS)}
+)
+
+# Zones of any shape (docs/configuration.md#fine-zones). A corner is [x, y] in
+# cm, as in the radar's target reports (0x0117).
+def _corner(value):
+    x, y = cv.All(cv.ensure_list(cv.int_), cv.Length(min=2, max=2, msg="a corner is [x, y] in cm"))(value)
+    return [cv.int_range(min=-400, max=400)(x), cv.int_range(min=0, max=1000)(y)]
+
+
+FINE_ZONE_SCHEMA = binary_sensor.binary_sensor_schema(device_class=DEVICE_CLASS_OCCUPANCY).extend(
+    {cv.Required(CONF_CORNERS): cv.All([_corner], cv.Length(min=3, max=32))}
 )
 
 ZONE_SCHEMA = cv.All(
@@ -687,6 +701,7 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_ZONES): cv.All(cv.ensure_list(ZONE_SCHEMA), cv.Length(max=MAX_ZONES)),
             # Spare zones for the card's Add zone (see _expand_zone_slots).
             cv.Optional(CONF_ZONE_SLOTS, default=DEFAULT_ZONE_SLOTS): cv.int_range(min=0, max=MAX_ZONES),
+            cv.Optional(CONF_FINE_ZONES): cv.All(cv.ensure_list(FINE_ZONE_SCHEMA), cv.Length(max=MAX_FINE_ZONES)),
 
             cv.Optional(CONF_RADAR_SOFTWARE_VERSION): text_sensor_.text_sensor_schema(
                 entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
@@ -1051,6 +1066,11 @@ async def to_code(config):
             cg.add(setter(config[key][CONF_TIME], config[key][CONF_LOG_ONLY]))
 
     cg.add(var.set_zones(zones))
+    if fine_zones := config.get(CONF_FINE_ZONES):
+        cg.add_define("USE_FP2_FINE_ZONES")
+        for zone_conf in fine_zones:
+            sens = await binary_sensor.new_binary_sensor(zone_conf)
+            cg.add(var.add_fine_zone(sens, [cm for corner in zone_conf[CONF_CORNERS] for cm in corner]))
 
     for key, (new, funcName) in SENSOR_MAP.items():
         if key in config:

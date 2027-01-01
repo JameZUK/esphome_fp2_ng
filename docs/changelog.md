@@ -58,6 +58,9 @@ Compared with upstream it:
 - `light_check`, a component of its own: notices that the light didn't come on
   when somebody walked in, and switches it on again. It works with any presence
   sensor and light sensor ([light-check.md](light-check.md)).
+- `fine_zones`: zones of any shape, given by their corners in cm, for places
+  that the radar's 50 cm cells can't tell apart, such as a toilet and the sink
+  beside it ([configuration.md](configuration.md#fine-zones)).
 
 **Fixed**
 

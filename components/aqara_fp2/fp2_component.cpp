@@ -1306,6 +1306,11 @@ void FP2Component::loop() {
   debug_flush_rx_burst_();
 #endif
 
+#ifdef USE_FP2_FINE_ZONES
+  // Only now: after a loop that was blocked the reports were still waiting.
+  if (fine_zones_millis_ != 0 && millis() - fine_zones_millis_ > FINE_ZONES_QUIET_MS)
+    clear_fine_zones_();
+#endif
 
   if (debug_mode_ && bytes_read > 0) {
     ESP_LOGD(TAG, "[DBG] rd=%d init=%d rdy=%d hb=%" PRIu32 " q=%d ack=%" PRIu32 " drop=%" PRIu32 " init@%" PRIu32,
@@ -1701,6 +1706,9 @@ void FP2Component::check_initialization_() {
           }
         }
       }
+#ifdef USE_FP2_FINE_ZONES
+      publish_fine_zones_(fine_zones_occupied_);
+#endif
 
       if (global_presence_sensor_ != nullptr) global_presence_sensor_->publish_state(global_presence_active_);
       if (global_motion_sensor_ != nullptr) global_motion_sensor_->publish_state(reported_.motion);
@@ -2609,6 +2617,9 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
                     }
                 }
                 reported_.people = 0;
+#ifdef USE_FP2_FINE_ZONES
+                clear_fine_zones_();
+#endif
                 if (people_count_sensor_ != nullptr) {
                     people_count_sensor_->publish_state(0);
                 }
@@ -3200,6 +3211,10 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
 
   delete_tracks_(payload);
   delete_ghosts_(payload);
+#ifdef USE_FP2_FINE_ZONES
+  if (active_scene_mode_ == 3)
+    update_fine_zones_(payload);
+#endif
 
   // Remember which zone the radar placed each track in (byte 13 of each
   // 14-byte target record); 0x0154 log lines use it. The same bytes give the
@@ -3326,6 +3341,45 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
   }
 
 }
+
+#ifdef USE_FP2_FINE_ZONES
+void FP2Component::add_fine_zone(binary_sensor::BinarySensor *sensor, const std::vector<int16_t> &corners) {
+  std::vector<FineZones::Point> points;
+  for (size_t i = 0; i + 1 < corners.size(); i += 2)
+    points.push_back({corners[i], corners[i + 1]});
+  fine_zones_.add(std::move(points));
+  fine_zone_sensors_.push_back(sensor);
+}
+
+void FP2Component::update_fine_zones_(const std::vector<uint8_t> &payload) {
+  FineZones::Target targets[FineZones::MAX_SLOTS];
+  size_t count = 0;
+  for (size_t off = 6; count < payload[5] && count < FineZones::MAX_SLOTS && off + 14 <= payload.size(); off += 14) {
+    auto word = [&payload, off](size_t i) {
+      return static_cast<int16_t>((static_cast<uint16_t>(payload[off + i]) << 8) | payload[off + i + 1]);
+    };
+    targets[count++] = {payload[off], word(1), word(3), word(7), payload[off + 11]};
+  }
+  const uint32_t occupied = fine_zones_.report(targets, count);
+  if (occupied != fine_zones_occupied_) {
+    for (size_t i = 0; i < count; i++)
+      ESP_LOGD(TAG, "Fine zones: track %u at x %d, y %d cm", targets[i].slot, targets[i].x, targets[i].y);
+  }
+  fine_zones_millis_ = millis();
+  publish_fine_zones_(occupied);
+}
+
+void FP2Component::clear_fine_zones_() {
+  fine_zones_millis_ = 0;
+  publish_fine_zones_(fine_zones_.report(nullptr, 0));
+}
+
+void FP2Component::publish_fine_zones_(uint32_t occupied) {
+  fine_zones_occupied_ = occupied;
+  for (size_t i = 0; i < fine_zone_sensors_.size(); i++)
+    fine_zone_sensors_[i]->publish_state((occupied >> i & 1) != 0);  // drops repeats
+}
+#endif  // USE_FP2_FINE_ZONES
 
 bool FP2Component::posture_reports_wanted_() const {
   if (disable_extended_reports_)
@@ -3695,6 +3749,10 @@ void FP2Component::dump_config() {
   log_timeout("Ghost", ghosts_.ghost_timeout(), &exit_grid_, " (no effect: no entrance is drawn)");
   log_timeout("Still", ghosts_.still_timeout(), nullptr, "");
   log_timeout("Interference", ghosts_.interference_timeout(), &interference_grid_, " (no effect: no interference is drawn)");
+#ifdef USE_FP2_FINE_ZONES
+  for (auto *sensor : fine_zone_sensors_)
+    LOG_BINARY_SENSOR("  ", "Fine Zone", sensor);
+#endif
 #ifdef USE_FP2_DEBUG_PORT
   {
     ESP_LOGCONFIG(TAG, "  Debug Port: %u (Noise with the pre-shared key; commands %s; %s)",
@@ -5677,6 +5735,9 @@ void FP2Component::forget_radar_reports_() {
     global_presence_active_ = false;
   for (auto *z : zones_)
     z->presence = z->motion = z->approach = z->contradicted = false;
+#ifdef USE_FP2_FINE_ZONES
+  fine_zones_.report(nullptr, 0);
+#endif
   reported_ = {};
   text_route_ = TextRoute::NONE;  // its memory is as new
   radar_text_sent_ = false;
@@ -5788,6 +5849,10 @@ void FP2Component::publish_nobody_(bool unknown) {
     number(z->zone_people_count_sensor);
     text(z->posture_sensor, "none");
   }
+#ifdef USE_FP2_FINE_ZONES
+  for (auto *sensor : fine_zone_sensors_)
+    binary(sensor);
+#endif
   number(people_count_sensor_);
   number(peak_people_count_sensor_);
   number(new_tracks_count_sensor_);
