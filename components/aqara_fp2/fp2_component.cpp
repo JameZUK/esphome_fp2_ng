@@ -456,8 +456,8 @@ void FP2Component::radar_text_loop_() {
     radar_text_refuse_("it needs the radar's reset_pin");
   } else if (active_scene_mode_ != 3) {
     radar_text_refuse_("it needs the Zone Detection operating mode");
-  } else if (radar_build_ != RadarTextRoute::BUILD) {
-    radar_text_refuse_("it needs radar firmware build 100");
+  } else if (!RadarTextRoute::knows(radar_build_)) {
+    radar_text_refuse_("it needs radar firmware build 99 or 100");
   } else if (text_route_ == TextRoute::NONE) {
     if (now - last_command_sent_millis_ < 1000)
       return;  // the ACK of a command that was sent twice may still come
@@ -475,7 +475,7 @@ void FP2Component::radar_text_loop_() {
 // One command at a time, ahead of the queue: a lost one must not leave the
 // next to write somewhere else.
 void FP2Component::text_route_send_() {
-  const auto step = RadarTextRoute::step(text_route_step_);
+  const auto step = RadarTextRoute::step(radar_build_, text_route_step_);
   FP2Command cmd;
   cmd.type = OpCode::WRITE;
   cmd.attr_id = (AttrId) step.attr;

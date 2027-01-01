@@ -37,6 +37,9 @@ Compared with upstream it:
   seconds, so its map no longer fits. `moved_angle` shows how far it is turned,
   and the `confirm_position` button stores the present position. It can't see a
   turn to the left or right ([configuration.md](configuration.md#sensor-moved)).
+- The radar's [debug text](configuration.md#radar-debug-text), the
+  [radar viewer](dashboard.md#radar-viewer) and its
+  [Echoes](dashboard.md#echoes) also work with radar build 99.
 
 **Fixed**
 
@@ -76,6 +79,9 @@ Compared with upstream it:
   the room for minutes
   ([firmware.md](firmware.md#fw1-tracking-zone-detection),
   [protocol.md](protocol.md)).
+- [Changing the radar's firmware](radar-modding.md): the raw points need no
+  changed radar firmware any more. The page no longer points to a pull request
+  that had one.
 
 ## 2027-01-01: v2.9.0
 
