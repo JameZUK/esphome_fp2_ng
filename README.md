@@ -80,6 +80,8 @@ Forked from [hansihe/esphome_fp2](https://github.com/hansihe/esphome_fp2).
   on a wall mount, 14 × 14 (7 m × 7 m) in a corner.
 - Live people count, in total and per zone.
 - Posture per zone (standing, sitting, lying) and walking distance.
+- [Room Occupancy](docs/room-occupancy.md) (experimental): on while somebody is
+  in the room, also when the radar has lost them because they sit still.
 - Excluded cells, interference spots and entrances. Excluded cells and
   interference can be auto-detected.
 - Four operating modes: Zone Detection, Fall Detection, Sleep Monitoring and
@@ -234,6 +236,7 @@ The full guide is in
 | [docs/install.md](docs/install.md) | Back up, flash, partition table, first config, card install, recovery |
 | [docs/ota-migration.md](docs/ota-migration.md) | Stock to ESPHome over the air with `fp2-migrate`, no case opening, and back to stock the same way |
 | [docs/configuration.md](docs/configuration.md) | Every YAML option and entity, zones and grids, mounting, modes, sleep setup |
+| [docs/room-occupancy.md](docs/room-occupancy.md) | Is somebody in the room, also when they sit still and the radar has lost them (experimental) |
 | [docs/light-check.md](docs/light-check.md) | Switching the light on again when the room stays dark, with an FP2 or other sensors |
 | [docs/dashboard.md](docs/dashboard.md) | The Lovelace card, live tracking and what it stores, the map editor, the radar viewer, an example dashboard, the map API |
 | [docs/naming.md](docs/naming.md) | Naming a unit, connecting Home Assistant by name rather than IP, renaming a unit in use |

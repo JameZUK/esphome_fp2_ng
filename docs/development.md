@@ -24,6 +24,10 @@ esphome_fp2_ng/
 │   │   ├── __init__.py          # accelerometer and light sensor schema
 │   │   ├── aqara_fp2_accel.h
 │   │   └── aqara_fp2_accel.cpp  # da218B and OPT3001 driver, orientation, lux calibration
+│   ├── aqara_fp2_room_occupancy/
+│   │   ├── __init__.py          # schema of Room Occupancy
+│   │   ├── room_occupancy.h     # is somebody in the room; nothing of ESPHome in it
+│   │   └── aqara_fp2_room_occupancy.h/.cpp  # connects it to aqara_fp2 and the entities
 │   └── light_check/             # switch the light on again when the room stays dark
 │       ├── __init__.py          # YAML schema and code generation
 │       ├── light_check.cpp/.h   # reads the two sensors, runs on_dark
@@ -39,6 +43,7 @@ esphome_fp2_ng/
 ├── tests/light_check/           # tests for light_check (g++)
 ├── tests/fine_zones/            # tests for fine_zones (g++)
 ├── tests/card/                  # tests for the card's Suggest zones (Node.js)
+├── tests/room_occupancy/        # tests, a simulator and a replay for Room Occupancy (g++)
 ├── .github/workflows/           # CI: hassfest, HACS validation, tests, card copy check
 ├── card.js                      # Lovelace card (HACS frontend plugin, see hacs.json)
 ├── fp2-card-test.html           # card test page with a fake Home Assistant and sensor
@@ -322,6 +327,14 @@ only Node.js:
 
 ```bash
 python3 -m unittest tests.card.test_suggest_zones
+```
+
+So is the logic of [Room Occupancy](room-occupancy.md). The same folder has a
+simulator and a replay for recordings
+([README](../tests/room_occupancy/README.md)):
+
+```bash
+python3 -m unittest tests.room_occupancy.test_room_occupancy
 ```
 
 The integration serves its own copy of the card. After changing `card.js`,

@@ -438,8 +438,10 @@ beyond it, 5 s in the emulator.
 **Put back to an old place.** The radar can also move someone who is leaving
 back to where they last stood (`0x10aac`, debug text `Recover Old Position`).
 It takes three things: they had stayed within 0.5 m of that place for a while,
-they are on their way from it, and another track comes within 0.3 m of them for
-3 frames. A track that was never reported will do, such as a door that opens.
+they are on their way from it but no more than 1.5 m away, and another track
+comes within 0.3 m of them for 3 frames. A track that was never reported will
+do, such as a door that opens. Farther away, or after 40 frames (6 s), the radar
+lets the old place go.
 If no points follow, the records repeat the old place with speed 0 for as long
 as the zone keeps it alive: in the emulator 58 s at high sensitivity, and nearly
 5 minutes with an entrance grid. Seen on a device: someone who had left through
