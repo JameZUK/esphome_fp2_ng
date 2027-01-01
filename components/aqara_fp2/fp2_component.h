@@ -840,6 +840,7 @@ protected:
   // Internal logic
   void process_command_queue_();
   void send_next_command_();
+  void resend_command_();
   void push_command_(FP2Command &&cmd);
   void handle_incoming_byte_(uint8_t byte);
   void parse_byte_(uint8_t byte);
@@ -1213,6 +1214,7 @@ protected:
   AttrId waiting_for_ack_attr_id_{AttrId::INVALID};
   uint32_t last_command_sent_millis_{0};
   static const uint32_t ACK_TIMEOUT_MS = 500;
+  static const uint32_t TEXT_ROUTE_ACK_MS = 1000;  // the longest seen took 14 ms
   static const uint8_t MAX_RETRIES = 3;
   static const uint32_t ZONE_CONTRADICTION_MS = 3000;  // see check_zone_presence_()
   // Zero bytes sent before a retry, so a WRITE the radar got only part of

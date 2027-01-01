@@ -1726,10 +1726,19 @@ void FP2Component::process_command_queue_() {
       if (!command_queue_.empty()) {
         auto &cmd = command_queue_.front();
         if (cmd.text_route) {
-          // Never sent twice: the second ACK would count for the next step.
-          waiting_for_ack_attr_id_ = AttrId::INVALID;
-          pop_command_();
-          text_route_acked_(false);
+          // Its ACK gets lost when the radar is printing just then. Doing the
+          // step again does no harm, but a second ACK would count for the
+          // next one: wait until the first can't come any more.
+          if (now - last_command_sent_millis_ <= TEXT_ROUTE_ACK_MS)
+            return;
+          if (++cmd.retry_count >= MAX_RETRIES) {
+            waiting_for_ack_attr_id_ = AttrId::INVALID;
+            pop_command_();
+            text_route_acked_(false);
+            return;
+          }
+          ESP_LOGD(TAG, "Radar debug text: no answer to step %u, sending it again", text_route_step_);
+          resend_command_();
           return;
         }
         cmd.retry_count++;
@@ -1748,15 +1757,7 @@ void FP2Component::process_command_queue_() {
         } else {
           ESP_LOGE(TAG, "### TIMEOUT RETRY: 0x%04X retry %d/%d",
                    (uint16_t) cmd.attr_id, cmd.retry_count, MAX_RETRIES);
-          // The radar can stop reading for 100-200 ms (after its boot reads,
-          // around frame 8). A WRITE sent then may arrive in part, and the
-          // radar's parser would finish that frame with the retry's bytes,
-          // losing the retry too. The zeros finish it instead; the parser
-          // skips the rest while it looks for 0x55 (docs/protocol.md,
-          // Startup).
-          static const uint8_t ZEROS[RESYNC_ZERO_BYTES] = {};
-          write_array(ZEROS, sizeof(ZEROS));
-          send_next_command_();
+          resend_command_();
         }
       } else {
         // Queue empty but waiting state mismatch?
@@ -1773,6 +1774,17 @@ void FP2Component::process_command_queue_() {
   if (!command_queue_.empty() && radar_running_()) {
     send_next_command_();
   }
+}
+
+// The radar can stop reading for 100-200 ms (after its boot reads, around
+// frame 8). A WRITE sent then may arrive in part, and the radar's parser would
+// finish that frame with the retry's bytes, losing the retry too. The zeros
+// finish it instead; the parser skips the rest while it looks for 0x55
+// (docs/protocol.md, Startup).
+void FP2Component::resend_command_() {
+  static const uint8_t ZEROS[RESYNC_ZERO_BYTES] = {};
+  write_array(ZEROS, sizeof(ZEROS));
+  send_next_command_();
 }
 
 void FP2Component::send_next_command_() {
