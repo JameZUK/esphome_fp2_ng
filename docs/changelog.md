@@ -44,6 +44,10 @@ Compared with upstream it:
   has seen nothing of for this long, for example 2 h. In a zone of type `bed`
   at sensitivity high the radar keeps somebody for ever, also when they have
   left unseen ([configuration.md](configuration.md#people-who-have-left)).
+- `interference_timeout` (experimental, off by default): deletes a track that for
+  this long only something in the interference cells has kept, such as a fan or a
+  3D printer, after somebody has walked away from it
+  ([configuration.md](configuration.md#people-who-have-left)).
 
 **Fixed**
 
