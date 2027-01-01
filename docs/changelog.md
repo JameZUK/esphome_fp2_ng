@@ -34,8 +34,9 @@ Compared with upstream it:
 
 - **Radar debug text** (`radar_debug_switch`, off by default): the ESPHome log
   shows what the radar's tracker sees and, in English, why it deletes a track.
-  The debug port has every line on its new `text` channel
-  ([Radar debug text](configuration.md#radar-debug-text)).
+  The debug port has every line on its new `text` channel.
+  Presence, zones and people counts go on as usual. It needs radar build 100 in
+  Zone Detection ([Radar debug text](configuration.md#radar-debug-text)).
 - **Radar viewer**, a second card (`custom:aqara-fp2-radar-card`) that shows
   what the radar's tracker does, live: a map with each track, where and why it
   ended and the points per frame, and a log you can filter, search and save.

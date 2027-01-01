@@ -4761,11 +4761,10 @@ class AqaraFP2RadarCard extends AqaraFP2Card {
     if (sw === "unavailable") return ["warn", "The sensor is offline."];
     if (this._blocked) return ["warn", "Disable the entity Radar Debug Data on the sensor's device page. While it is enabled, Home Assistant keeps the text to itself."];
     const since = Date.now() - this._liveAt;
-    if (sw === "off" && since > 4000) return ["warn", "The switch Radar Debug Text was turned off.", "start"];
-    if (since > 4000) {
-      const mode = this._mode();
-      return ["warn", mode && mode !== "Zone Detection" ? `No text from the radar. The viewer is made for Zone Detection; this sensor runs ${mode}.` : "No text from the radar."];
-    }
+    const mode = this._mode();
+    if (mode && mode !== "Zone Detection" && since > 4000) return ["warn", `The viewer needs the operating mode Zone Detection. This sensor runs ${mode}.`];
+    if (sw === "off" && since > 4000) return ["warn", "The switch Radar Debug Text is off. It needs radar firmware build 100.", "start"];
+    if (since > 4000) return ["warn", "No text from the radar."];
     return this._model.frame === null ? ["wait", "Waiting for the radar"] : ["live", "Live"];
   }
 

@@ -154,7 +154,7 @@ the stock cloud writer.
 | 0x0124 | SOFT_RESET | any | E→R | Restarts the radar | FW1 `0x25e04` ACKs, then writes 0xAD to 0xFFFFE11C; FW2 and FW3 do the same (CONFIRMED). No stock handler. The component doesn't send it. |
 | 0x0127 | OTA_SET_FLAG | BOOL | E→R | Starts a radar firmware update | FW1 `0x1dd18` sets boot-parameter bytes 1 and 5 to 1. Stock writer `0x400e6e8c`. See [radar-ota.md](radar-ota.md). |
 | 0x0201 | DEBUG_LOG | STRING | R→E | Radar debug text | For example `begin uid:… x:… y:… zid:…`, `end uid:…` and `ImportStatus:…`. Logged when `debug_mode` is on, and published to `debug_log` when configured (trailing NUL bytes stripped). |
-| 0x0901 | TRACE_OUTPUT | UINT8 | E→R | Where the radar's debug output goes | FW1 `0x27510` → `0x1d2f4` stores the mode; FW3 `0x2d660` is the same. The radar's `printf` (`0x254c8`) writes nothing for 0, to UART instance 0 for 1 (the ESP link; build 100 prints whole lines between its frames), and to the logging UART (instance 1, opened by `0x1b434`) for 2. Boot (`0xa500`) sets 2. While it is non-zero, a task (`0x1b818`) also streams point-cloud and target records (magic `0xE1E2E3E4`, `0xEEEEEEEE`) to the logging UART. Where that UART's TX pin comes out is OPEN. The component sends 1 while [`radar_debug_switch`](configuration.md#radar-debug-text) is on, and 2 when it is turned off. |
+| 0x0901 | TRACE_OUTPUT | UINT8 | E→R | Where the radar's debug output goes | FW1 `0x27510` → `0x1d2f4` stores the mode; FW3 `0x2d660` is the same. The radar's `printf` (`0x254c8`) writes nothing for 0, to UART instance 0 for 1 (the ESP link; build 100 prints whole lines between its frames), and to the logging UART (instance 1, opened by `0x1b434`) for 2. Boot (`0xa500`) sets 2. While it is non-zero, a task (`0x1b818`) also streams point-cloud and target records (magic `0xE1E2E3E4`, `0xEEEEEEEE`) to the logging UART. Where that UART's TX pin comes out is OPEN. **While it is 1 the radar sends no reports**: no heartbeat, presence, zones or people ([why, and how the component gets both](#radar-debug-text-0x0901)). |
 | 0x0302–0x0306 READ | (production test) | — | E→R | **Never read these on a working unit** | READs of 0x0302, 0x0303 and 0x0305 (flash ID, radar ID, calibration result) set cfg+0x587 = 1 (FW1 `0x25d14`, `0x269ec`, `0x1ea40`; the same in FW3). The radar then stops sending 0x0102 and 0x0128. 0x0306 (`0x1e484`) also sets test mode 2 and forces sensitivity 3 on the DSS. The flag is in the flash-saved config block, so it may survive a reboot (UNVERIFIED). |
 | 0x0301–0x030A WRITE | (production test) | — | E→R | **Never send these** | FW1 dispatcher `0x97c0`, FW3 `0x9f28`, the same in both. 0x0301 (`0x26964`, FW3 `0x2c850`) only enters test mode (cfg+0x587 = 1). **0x0304** (`0x19f6c`, FW3 `0x2a87c`) enters test mode, re-measures the RX phase calibration and, if that succeeds, saves it to the radar's flash (`0x21310`); it then reports 0x0305 = 0 and soft-resets. It can overwrite the factory phase calibration. 0x0308 (`0x262f4`) sets the phase-calibration position and saves the config block; 0x0309 (`0x1ef38`) loads six test target positions (int16 ÷ 100); 0x030A (`0x295e4`) enters test mode. 0x0302, 0x0303, 0x0305 and 0x0306 have no WRITE handler. CONFIRMED (code). |
 | 0x0307 | FACTORY_RESET | BOOL | E→R | Radar factory reset | FW1 `0x13424` erases config sectors 0x31000–0x35000 and sets the boot parameters to mode 3, sleep off. Stock sends BOOL 1 from its factory-reset path (`0x400dc468` → `0x400e6244`), LIKELY 10 button presses. |
@@ -623,6 +623,41 @@ for it. The component doesn't send it.
      (`0x400e4f28`) clears the flag. If sleep_report_enable == 1 or
      work_mode == 9, `heartbeat_config_sync` (`0x400decd4`) writes 0x0203 =
      UINT8 state+0x257. What sets state+0x257 wasn't found.
+
+## Radar debug text (0x0901)
+
+The value says where the radar's `printf` writes: 0 nowhere, 1 to the UART it
+shares with the ESP32, 2 to its second UART, which the ESP32 can't read. Boot
+sets 2. Only the radar's memory holds it.
+
+**At 1 the radar sends no reports.** After each radar frame the tracker task
+wakes the task that sends heartbeats, presence, zones and people, unless the
+value is 1: then it wakes the one that streams raw points. The radar still
+answers commands. Found in build 99's code (`0x1a2bc`) and confirmed on a
+sensor with build 100.
+
+**How the component gets both** (`RadarTextRoute` in `radar_text.h`, build 100
+in Zone Detection only). It leaves the value at 2 and points the second UART at
+the ESP32's link. That is one byte in the radar's memory, written with two
+commands that the radar doesn't check:
+
+- WRITE 0x0152 stores `[zone][value]` for any zone number. Zones 0x97 to 0x9A
+  are the four bytes of a pointer in the radar's settings.
+- WRITE 0x0203 stores its value 7 bytes behind that pointer.
+
+| Step | Address | Byte | Effect |
+|---|---|---|---|
+| 1 | `0x000083EF` | `D1` → `E0` | The radar no longer saves its settings 30 frames after a zone type changes. They hold the changed pointer |
+| 2 | `0x0802D96C` | `34` → `28` | The second UART's handle (`0x0802A934`) becomes that of the ESP32's link (`0x0802A928`) |
+
+Each step is four times 0x0152 and once 0x0203, and each command waits for the
+ACK of the one before. If the first step isn't through within 3 seconds, the
+component resets the radar, before it can save anything. It also resets it
+before it changes the operating mode, because 0x0116 saves the settings at
+once. After both steps, 0x0901 = 2 turns the text on and 0 turns it off. A
+restart of the radar undoes everything.
+
+**Don't send these commands to another build.** The addresses are build 100's.
 
 ## Startup
 

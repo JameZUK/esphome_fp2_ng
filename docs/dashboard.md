@@ -503,8 +503,12 @@ while a viewer is open.
 
 ### Set up the viewer
 
-You need the [Aqara FP2 integration](home-assistant.md#install) with an entry
-added.
+You need:
+
+- the [Aqara FP2 integration](home-assistant.md#install) with an entry added
+- radar firmware build 100 (the **Radar Version** entity;
+  [how to update](radar-ota.md))
+- the **Zone Detection** operating mode
 
 1. Add both options to the FP2's YAML and flash it. Keep the two names: the
    integration finds the entities by them.

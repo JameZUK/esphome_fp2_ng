@@ -707,8 +707,12 @@ To watch it in Home Assistant, as a map and as a log, add the
 is open and off when it goes. The rest of this section is about reading the
 text without the card.
 
-While the switch is on, the radar sends its own debug text next to its normal
-reports, which keep working. The ESPHome log then shows:
+The switch needs the **Zone Detection** operating mode on radar firmware build
+100, and `radar_reset_pin`. Anywhere else it turns itself off again, and the
+log says why.
+
+While it is on, the radar sends its own debug text next to its normal reports:
+presence, zones and people counts keep working. The ESPHome log then shows:
 
 - **Why tracks come and go** (level INFO), as it happens. A new track has six
   lines, from its first points to `Pose`. When the radar deletes a track it
@@ -734,10 +738,14 @@ For every line of every radar frame (one each 150 ms), use the radar viewer or
 the [debug port's](#debug-port) `text` channel. While the viewer is open,
 ESPHome's log also shows each frame as a state of **Radar Debug Data**.
 
-The switch doesn't change what the radar detects and saves nothing in it. The
-component turns the text on again when the radar restarts, and off before it
-updates the radar's firmware. Tried with Zone Detection on radar build 100;
-the command is in all modes, but the translations are for Zone Detection.
+The switch doesn't change what the radar detects, and it writes nothing to the
+radar's flash. The radar can send its text to the ESP32 or its reports, but not
+both, so the component changes two bytes in the radar's working memory. A
+restart of the radar undoes that. Until then the radar doesn't save its
+settings, which changes nothing for you: the component sends them again at every
+start. The component also turns the text on again when the radar restarts, and
+off before it updates the radar's firmware.
+([How it works](protocol.md#radar-debug-text-0x0901))
 
 ### Debug port
 
