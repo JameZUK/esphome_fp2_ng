@@ -75,6 +75,9 @@ Compared with upstream it:
   they are 1 m beyond it again. Swap the two in automations that use them.
 - The debug port's `raw` channel no longer drops what follows the first 256
   bytes read in one loop, as with long frames or after a blocked loop.
+- `fp2-migrate` tries up to five times to join the FP2's hotspots. One failed
+  try stopped the run, although ESPHome was already on the FP2 and only its
+  Wi-Fi was missing.
 
 ## 2026-12-29: v2.7.1
 
