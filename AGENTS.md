@@ -22,6 +22,8 @@ protocol). Human docs start at [README.md](README.md); the full index is
 
 - **Grids:** 14 × 14 user cells of 0.5 m, row 0 nearest the sensor. User
   column c = radar column c + offset (left corner 0, wall 1, right corner 2).
+  On a corner mount the radar turns positions by 45°: the sensor is in the
+  grid's corner and the walls run along its edges.
   The radar stores 20 rows of 16-bit words (40 bytes), bit 15 = radar column 0.
   The card and the map API use 56 hex characters: row words 0–13.
 - **Edge grid cells are excluded.** An all-set edge grid hides the whole room.

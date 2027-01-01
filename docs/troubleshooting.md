@@ -144,7 +144,10 @@ means the radar tracks only one of them
 - **Excluded cells.** Nobody is tracked there, so nobody is counted there.
 
 ### Zones or people are in the wrong place
-- **Wrong `mounting_position`** (see above).
+- **Wrong `mounting_position`** (see above). People then cross the map at 45°
+  to the way they walk in the room. The card shows the mount in use: the
+  sensor is in a corner of the map, or in the middle of its top edge. The
+  default is `left_corner`.
 - **The map is mirrored left to right.** Set `left_right_reverse: true`.
 - **Zones from a config made before 2026-11-28.** Grids were then placed as
   for a right corner on every mount. On `left_corner` and `wall` mounts, check
