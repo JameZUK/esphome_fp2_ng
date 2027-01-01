@@ -122,6 +122,7 @@ entities can have any names.
 | `pet_filter_switch` | switch (configuration) | 0x0163 | Pet and non-human target filter. Off at boot. While it is on, presence sensitivity is high whatever `presence_sensitivity` says ([Report enables](#report-enables)) | — |
 | `radar_debug_switch` | switch (configuration) | 0x0901 | The radar's own debug text, in the log and on the debug port. Off at boot ([Radar debug text](#radar-debug-text)) | — |
 | `radar_debug_sensor` | text_sensor (diagnostic) | 0x0901 | The same text for the [radar viewer](dashboard.md#radar-viewer), one state per radar frame. Needs `radar_debug_switch`. Disabled in Home Assistant, and it should stay so | — |
+| `radar_debug_points` | boolean | — | Experimental: adds the radar's raw points to that text, for the viewer's [Echoes](dashboard.md#echoes) view. Needs `radar_debug_sensor` | `false` |
 | `occupancy_heatmap` | text_sensor (diagnostic) | 0x0117 | Per-minute summary of where people were and in which posture, for the card's [heat map](#occupancy-heat-map) | Occupancy Heatmap |
 | `operating_mode` | select | 0x0116 | Zone Detection, Fall Detection, Sleep Monitoring, Fall + Positioning | Operating Mode |
 | `aqara_fp2_accel.light_sensor` | sensor (lx) | OPT3001 | Ambient light, read about once a second, published on a change over 5%. Unknown after 30 reads in a row without an answer | Ambient Light |
@@ -700,6 +701,7 @@ aqara_fp2:
     name: "Radar Debug Text"  # off after every boot (restore_mode: ALWAYS_OFF)
   radar_debug_sensor:         # optional: for the radar viewer card
     name: "Radar Debug Data"
+  radar_debug_points: true    # optional, experimental: every single echo
 ```
 
 To watch it in Home Assistant, as a map and as a log, add the
@@ -738,10 +740,17 @@ For every line of every radar frame (one each 150 ms), use the radar viewer or
 the [debug port's](#debug-port) `text` channel. While the viewer is open,
 ESPHome's log also shows each frame as a state of **Radar Debug Data**.
 
+**Raw points** (`radar_debug_points`, experimental). The radar also sends every
+echo it picks out of a frame, with its place, speed and strength, for the
+viewer's [Echoes](dashboard.md#echoes) view. In the text each frame then has a
+line `Points <frame> <moving> <still> <data>`. It takes eight more changed bytes
+in the radar's memory, and presence, zones and people counts go on with it. So
+far it has been tried on one sensor, for minutes at a time.
+
 The switch doesn't change what the radar detects, and it writes nothing to the
 radar's flash. The radar can send its text to the ESP32 or its reports, but not
-both, so the component changes two bytes in the radar's working memory. A
-restart of the radar undoes that. Until then the radar doesn't save its
+both, so the component changes two bytes in the radar's working memory (ten
+with the raw points). A restart of the radar undoes that. Until then the radar doesn't save its
 settings, which changes nothing for you: the component sends them again at every
 start. The component also turns the text on again when the radar restarts, and
 off before it updates the radar's firmware.

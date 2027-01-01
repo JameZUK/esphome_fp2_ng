@@ -506,6 +506,7 @@ Nothing is recorded, and the radar only sends the text while a viewer is open.
 | Why did the light go off, or stay on? | [Timeline](#timeline) |
 | Why doesn't it detect me? | [Steps](#steps) |
 | Is the sensor in the right place? | [Coverage](#coverage) |
+| What is it that the radar takes for a person? | [Echoes](#echoes) |
 | What exactly does the radar print? | [Log](#log-view) |
 
 ### Set up the viewer
@@ -537,7 +538,7 @@ You need:
 | `type` | — | `custom:aqara-fp2-radar-card` |
 | `device` | — | The FP2's Home Assistant device ID. The visual editor sets it |
 | `title` | the device name and "radar" | Card title |
-| `view` | `map` | The view it opens with: `map`, `time` (Timeline), `steps`, `cover` (Coverage) or `log` |
+| `view` | `map` | The view it opens with: `map`, `time` (Timeline), `steps`, `cover` (Coverage), `echo` (Echoes) or `log` |
 
 `entity_prefix`, `show_trails`, `show_grid`, `show_zone_labels`,
 `display_mode`, `service_prefix` and `entities` work as in
@@ -555,8 +556,8 @@ You need:
 - **Tracks:** where each one is, its moving + still points, its signal
   strength, its zone and how long it has been there.
 - **Points the radar sees:** how many moving and still points each radar frame
-  had over the last minute, in the whole room. The radar gives only their
-  number here, not where they are.
+  had over the last minute, in the whole room. This is only their number. To
+  see where they are, open [Echoes](#echoes).
 - **What happened:** the last tracks that started or ended, with the radar's
   reason and what to make of it.
 
@@ -616,13 +617,50 @@ often gave no echoes there.
 
 **Start again** clears it. It is also gone when you close the card.
 
+### Echoes
+
+![The radar screen: two people as clouds of echoes inside their rings, a fan, and single dots from furniture](../images/card-radar-echoes.png)
+
+Every single echo, before the radar decides what is a person. This needs one
+more line in the FP2's YAML:
+
+```yaml
+aqara_fp2:
+  radar_debug_points: true
+```
+
+It is experimental. Presence and zones go on as usual
+([what it does](configuration.md#radar-debug-text)).
+
+**Blue** comes towards the sensor, **red** goes away from it, **grey** doesn't
+move. Point at an echo, or tap it, for its place, speed and strength.
+
+- **Radar screen:** the room from above, as on the map. Old echoes fade after
+  1, 5 or 30 seconds, so somebody walking leaves a trail. The rings show where
+  the radar says a person is.
+- **Doppler:** how fast things move. At the top is speed against distance,
+  below it the last half minute. Somebody walking makes a cloud, because arms
+  and legs are faster or slower than the body. A fan makes a band that doesn't
+  end. The radar measures only speed towards it or away from it, so walking
+  across the room hardly shows.
+- **From the side:** height against distance. Height is what this radar measures
+  worst, so expect a cloud and not an outline.
+- **Sources:** where echoes keep coming from. Leave the room for a minute, and
+  what is left are things: furniture, a fan, a curtain, a screen. If one of them
+  is taken for a person, mark its place as [interference](#map-editor).
+
+![Doppler: somebody walking as a cloud around zero, first away from the sensor and then towards it, and a fan as a band on both sides that doesn't end](../images/card-radar-doppler.png)
+
+![Sources: the places with the most echoes, numbered, with how often there was one and whether it moved](../images/card-radar-sources.png)
+
 ### Log view
 
 ![The log: the radar's lines with time and frame, with a dropped track and a new one highlighted](../images/card-radar-log.png)
 
 Every line the radar prints, with its time and radar frame.
 
-- **What happened, Tracks, Points** and **Details** choose the kinds of lines;
+- **What happened, Tracks, Points, Raw points** and **Details** choose the kinds
+  of lines;
   **Find** shows only lines with your text.
 - The buttons copy the lines shown, save everything to a file, or clear the
   log. The card keeps the last 20,000 lines, about five minutes with one

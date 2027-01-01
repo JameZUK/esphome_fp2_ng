@@ -657,6 +657,16 @@ before it changes the operating mode, because 0x0116 saves the settings at
 once. After both steps, 0x0901 = 2 turns the text on and 0 turns it off. A
 restart of the radar undoes everything.
 
+**An ACK can get lost** (CONFIRMED). The radar refuses to send on a UART that is
+still busy, and nothing in it tries again. If it is printing text just then, the
+ACK never leaves. That happened to 2 of 422 commands here; the others were
+answered within about 15 ms. So the component waits a second and sends the step again,
+three times at most. Every step can be repeated: it writes the same byte.
+
+**With the raw points** (`radar_debug_points`) eight more bytes follow, which
+put the task that sends the points between the tracker and the reports
+([how](radar-modding.md#points-and-reports-together)).
+
 **Don't send these commands to another build.** The addresses are build 100's.
 
 ## Startup
