@@ -58,6 +58,12 @@ Compared with upstream it:
 - `light_check`, a component of its own: notices that the light didn't come on
   when somebody walked in, and switches it on again. It works with any presence
   sensor and light sensor ([light-check.md](light-check.md)).
+- **Room Occupancy** (experimental): `aqara_fp2_room_occupancy` says whether
+  somebody is in the room, also when the radar has lost them because they sit
+  still. Whoever walks out counts for one minute more, whoever fades inside for
+  the hold time of that place. `staying` tells who has stopped from who only
+  passes through. It is a component of its own, and nothing changes without it
+  ([room-occupancy.md](room-occupancy.md)).
 - `fine_zones`: zones of any shape, given by their corners in cm, for places
   that the radar's 50 cm cells can't tell apart, such as a toilet and the sink
   beside it ([configuration.md](configuration.md#fine-zones)).
@@ -74,7 +80,8 @@ Compared with upstream it:
   ([dashboard.md](dashboard.md#suggest-zones)).
 - For developers: a component of its own can
   [follow the radar](development.md#a-component-that-follows-the-radar). It
-  gets every single point, and learns when the radar restarts.
+  gets every single point and everybody the radar follows, and learns when the
+  radar restarts.
 
 **Fixed**
 

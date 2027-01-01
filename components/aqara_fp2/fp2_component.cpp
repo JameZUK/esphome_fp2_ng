@@ -1141,6 +1141,7 @@ void FP2ClearInterferenceButton::press_action() {
 
 void FP2DeleteFalseTargetsButton::press_action() {
   if (this->parent_ != nullptr) {
+    this->parent_->tracks_deleted();
     this->parent_->trigger_delete_false_targets();
   }
 }
@@ -1200,6 +1201,7 @@ void FP2Component::delete_tracks_(const std::vector<uint8_t> &payload) {
 
 void FP2ResetAbsenceButton::press_action() {
   if (this->parent_ != nullptr) {
+    this->parent_->tracks_deleted();
     this->parent_->trigger_reset_absence();
   }
 }
@@ -3199,6 +3201,22 @@ void FP2Component::check_people_count_(const std::vector<uint8_t> &targets) {
   }
 }
 
+#ifdef USE_FP2_TARGET_LISTENER
+void FP2Component::tell_targets_(const std::vector<uint8_t> &payload) {
+  RadarTarget targets[10];  // the radar follows ten at most
+  const size_t count = payload[5];
+  if (count > 10 || payload.size() < 6 + count * 14)
+    return;
+  for (size_t i = 0; i < count; i++) {
+    const uint8_t *record = &payload[6 + i * 14];
+    auto word = [record](size_t at) { return static_cast<int16_t>(record[at] << 8 | record[at + 1]); };
+    targets[i] = {record[0], word(1), word(3), word(7), record[11], record[13]};
+  }
+  for (auto *listener : listeners_)
+    listener->on_targets(targets, count);
+}
+#endif
+
 void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &payload) {
   // Payload: [SubID 2] [Type 0x06(BLOB2)] [Len 2] [data...]
   if (payload.size() < 6 || payload[2] != 0x06) {
@@ -3365,6 +3383,10 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
 
   if (heatmap_sensor_ != nullptr)
     heatmap_add_frame_(payload);
+
+#ifdef USE_FP2_TARGET_LISTENER
+  tell_targets_(payload);
+#endif
 
   if (!this->location_reporting_active_) {
     return;

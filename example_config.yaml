@@ -86,6 +86,15 @@ external_components:
   # Working on the component itself? Use a local checkout instead:
   # - source: {type: local, path: /path/to/esphome_fp2_ng/components}
 
+# Is somebody in the room, even if the radar has lost them because they sit
+# still? Experimental (docs/room-occupancy.md). Also add
+# aqara_fp2_room_occupancy to the components above.
+# aqara_fp2_room_occupancy:
+#   occupied:
+#     name: "Room Occupied"
+#   staying:                       # they have stopped, not just passing through
+#     name: "Staying"
+
 aqara_fp2_accel:
   id: fp2_accel
   light_sensor:

@@ -870,6 +870,10 @@ Unknown:
 [examples/fp2-dashboard.yaml](../examples/fp2-dashboard.yaml) shows these
 tiles without the Unknown line.
 
+Outside a zone the radar loses a person who sits still after 7 to 28 seconds,
+and presence goes off. The experimental [Room Occupancy](room-occupancy.md) is a
+component of its own that remembers them, and notices when they walk out.
+
 ### Counting more than one person
 
 Every count comes from the radar's own tracker: up to 10 people, and the

@@ -156,6 +156,58 @@ To keep positions in a database of your own, read them from the sensor rather
 than through Home Assistant: the [debug port](configuration.md#debug-port)
 sends every target frame as JSON, encrypted.
 
+## Lights
+
+With [Room Occupancy](room-occupancy.md) (experimental), a light needs no
+waiting time in its automation: it remembers people who sit still and notices
+when they walk out. This automation gives a low light to whoever passes through
+and a full one to whoever stays. It doesn't need the Aqara FP2 integration.
+
+```yaml
+alias: Living room light
+mode: restart
+triggers:
+  - trigger: state
+    entity_id:
+      - binary_sensor.fp2_living_room_room_occupied
+      - binary_sensor.fp2_living_room_staying
+    not_from: unavailable
+    to: "on"
+  - trigger: state
+    entity_id: binary_sensor.fp2_living_room_room_occupied
+    to: "off"
+actions:
+  - if:
+      - condition: state
+        entity_id: binary_sensor.fp2_living_room_room_occupied
+        state: "on"
+    then:
+      - action: light.turn_on
+        target:
+          entity_id: light.living_room
+        data:
+          brightness_pct: "{{ 80 if is_state('binary_sensor.fp2_living_room_staying', 'on') else 25 }}"
+    else:
+      - action: light.turn_off
+        target:
+          entity_id: light.living_room
+```
+
+- **Don't add `for:`.** Room Occupied turns off about a minute after the last
+  person has walked out. If the radar lost them inside the room, it turns off
+  after the hold time of the place where they were last seen, 10 minutes by
+  default.
+- **Keep `not_from: unavailable`.** When the sensor was offline for a moment,
+  its entities come back with the states they had. Without this line, that turns
+  on a light which you have turned off. "Off" has no such line: if the last
+  person leaves while the sensor is offline, the light goes off when it is back.
+- **Staying** comes on about 6 seconds after somebody has stopped walking. It
+  stays on while they count, so the light doesn't dim over somebody who sits
+  still.
+- **After a restart of the sensor** both are unknown until it sees somebody,
+  or for three hold times. The automation leaves the light alone until then.
+- **For heating,** use Room Occupied alone.
+
 ## Aqara account
 
 The account entry logs in to the Aqara cloud as the Aqara Home app does and
