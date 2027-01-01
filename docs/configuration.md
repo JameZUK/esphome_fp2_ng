@@ -147,7 +147,9 @@ Light uses the unit's factory calibration when `fctry` is intact
 ([factory-data.md](factory-data.md)). Because the onboard LED shares the front
 window with the OPT3001, `pause_lux_on_led` (on by default) pauses lux
 sampling while GPIO14, GPIO26 or GPIO27 is lit and for 1.8 s afterwards,
-holding the last clean value until a fresh 800 ms conversion finishes.
+holding the last clean value until a fresh 800 ms conversion finishes. With
+[`light_check`](light-check.md) the sensor can tell that the light didn't come
+on when somebody walked in.
 
 ### Sensor moved
 

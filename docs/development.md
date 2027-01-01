@@ -18,10 +18,14 @@ esphome_fp2_ng/
 │   │   ├── ghost_tracks.h       # still_timeout, interference_timeout, ghost_timeout: which track has nobody in
 │   │   │                        # it, without ESPHome includes
 │   │   └── partitions_fp2.csv   # 16 MB partition table (keeps mcu_ota and fctry)
-│   └── aqara_fp2_accel/
-│       ├── __init__.py          # accelerometer and light sensor schema
-│       ├── aqara_fp2_accel.h
-│       └── aqara_fp2_accel.cpp  # da218B and OPT3001 driver, orientation, lux calibration
+│   ├── aqara_fp2_accel/
+│   │   ├── __init__.py          # accelerometer and light sensor schema
+│   │   ├── aqara_fp2_accel.h
+│   │   └── aqara_fp2_accel.cpp  # da218B and OPT3001 driver, orientation, lux calibration
+│   └── light_check/             # switch the light on again when the room stays dark
+│       ├── __init__.py          # YAML schema and code generation
+│       ├── light_check.cpp/.h   # reads the two sensors, runs on_dark
+│       └── rule.h               # when to run it, without ESPHome includes
 ├── custom_components/
 │   └── aqara_fp2/               # HA integration: heat-map history, live positions, Aqara
 │                                # radar firmware; frontend/ holds a copy of card.js (keep
@@ -30,6 +34,7 @@ esphome_fp2_ng/
 ├── tests/aqara_fp2/             # tests for that integration (pytest)
 ├── tests/aqara_fp2_accel/       # tests for the accelerometer logic (g++)
 ├── tests/ghost_tracks/          # tests for still_timeout, interference_timeout and ghost_timeout (g++)
+├── tests/light_check/           # tests for light_check (g++)
 ├── .github/workflows/           # CI: hassfest, HACS validation, tests, card copy check
 ├── card.js                      # Lovelace card (HACS frontend plugin, see hacs.json)
 ├── fp2-card-test.html           # card test page with a fake Home Assistant and sensor
@@ -238,6 +243,13 @@ are tested on the PC and need only g++:
 ```bash
 python3 -m unittest tests.aqara_fp2_accel.test_position_watch
 python3 -m unittest tests.ghost_tracks.test_ghost_tracks
+```
+
+The rule of [`light_check`](light-check.md) is tested on the PC and needs only
+g++:
+
+```bash
+python3 -m unittest tests.light_check.test_light_check
 ```
 
 The integration serves its own copy of the card. After changing `card.js`,

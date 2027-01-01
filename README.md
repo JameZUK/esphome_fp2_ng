@@ -234,6 +234,7 @@ The full guide is in
 | [docs/install.md](docs/install.md) | Back up, flash, partition table, first config, card install, recovery |
 | [docs/ota-migration.md](docs/ota-migration.md) | Stock to ESPHome over the air with `fp2-migrate`, no case opening, and back to stock the same way |
 | [docs/configuration.md](docs/configuration.md) | Every YAML option and entity, zones and grids, mounting, modes, sleep setup |
+| [docs/light-check.md](docs/light-check.md) | Switching the light on again when the room stays dark, with an FP2 or other sensors |
 | [docs/dashboard.md](docs/dashboard.md) | The Lovelace card, live tracking and what it stores, the map editor, the radar viewer, an example dashboard, the map API |
 | [docs/naming.md](docs/naming.md) | Naming a unit, connecting Home Assistant by name rather than IP, renaming a unit in use |
 | [docs/factory-data.md](docs/factory-data.md) | The `fctry` partition: check it and restore it from your backup |

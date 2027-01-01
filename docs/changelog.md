@@ -55,6 +55,9 @@ Compared with upstream it:
   ([configuration.md](configuration.md#people-who-have-left)).
 - `log_only: true` for each of these three: it deletes nothing, and the log says
   what it would have deleted and when somebody was next seen.
+- `light_check`, a component of its own: notices that the light didn't come on
+  when somebody walked in, and switches it on again. It works with any presence
+  sensor and light sensor ([light-check.md](light-check.md)).
 
 **Fixed**
 
