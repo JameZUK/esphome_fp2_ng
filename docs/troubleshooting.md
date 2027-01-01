@@ -50,6 +50,32 @@ walking towards a zone switched it on. Update to v2.1.2, which ignores them
 and turns them off on the radar
 ([protocol.md](protocol.md#presence-and-motion-reports)).
 
+### The light comes on late
+Most of the wait is the radar's: it needs up to about 2 s of movement before it
+is sure of a person
+([firmware.md](firmware.md#fw1-tracking-zone-detection)). Two ESPHome defaults add to it. The
+example configs turn both off; a config from before needs these lines:
+
+```yaml
+wifi:
+  power_save_mode: none
+api:
+  batch_delay: 0ms
+```
+
+- **`batch_delay`:** ESPHome collects states for up to 100 ms before it sends
+  them. From the radar's report to the state at an API client took 114 ms with
+  the default and 3.5 ms with `0ms` (median of 25, the firmware in QEMU).
+- **`power_save_mode`:** the Wi-Fi radio sleeps between beacons, so commands and
+  acknowledgements wait. Pings to one FP2 took 72 ms on average with the default
+  and 5 ms with `none`.
+
+### Presence is gone after Home Assistant was away
+Without a client, ESPHome restarts the device every 15 minutes, and the radar
+with it. A restarted radar finds somebody who sits still only when they move.
+Set `reboot_timeout: 0s` under `api:`, as in the example configs. The Wi-Fi's
+own `reboot_timeout` still restarts a device that has lost the network.
+
 ### Presence stays on in an empty room
 - **Something moves** (fan, curtain, plant). With the room empty, press
   **Calibrate Interference**, or paint interference cells in the map editor.

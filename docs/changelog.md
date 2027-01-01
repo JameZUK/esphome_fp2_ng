@@ -78,6 +78,13 @@ Compared with upstream it:
 - `fp2-migrate` tries up to five times to join the FP2's hotspots. One failed
   try stopped the run, although ESPHome was already on the FP2 and only its
   Wi-Fi was missing.
+**Docs**
+
+- The example configs send states at once (`batch_delay: 0ms`), keep the Wi-Fi
+  radio awake (`power_save_mode: none`), and don't restart while Home Assistant
+  is away (`reboot_timeout: 0s`). Add the lines to your own config: a light
+  comes on about 0.1 s sooner
+  ([troubleshooting.md](troubleshooting.md#the-light-comes-on-late)).
 
 ## 2026-12-29: v2.7.1
 

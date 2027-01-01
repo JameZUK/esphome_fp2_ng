@@ -104,9 +104,12 @@ esp32:
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
+  power_save_mode: none             # answer in a few ms
 api:
   encryption:
     key: !secret api_encryption_key
+  batch_delay: 0ms                  # send each state at once
+  reboot_timeout: 0s                # don't restart while Home Assistant is away
   actions:                          # the card needs both
     - action: get_map_config
       supports_response: only
