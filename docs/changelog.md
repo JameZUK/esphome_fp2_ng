@@ -58,6 +58,15 @@ Compared with upstream it:
 - When the radar runs another mode than the one selected (after a spell on
   stock firmware, or three lost messages in a row), the component selects it
   again, at the latest after the next restart. It only logged the difference.
+- The light sensor is set up again after a failed start, and reads unknown
+  instead of its last value when it stops answering. One failed transfer at
+  boot used to leave it without readings until the next restart.
+- With a slow `update_interval` (200 ms or more), or an accelerometer that does
+  not answer, the radar was told a tilt of 0° when it asked, and turned
+  everything it sees by 90° until its next reset. It is now told 90°, which
+  turns nothing, and the first samples come faster.
+- **Vibration** no longer comes on for 10 seconds after every start on units
+  with larger factory corrections of the accelerometer.
 
 ## 2026-12-29: v2.7.1
 
