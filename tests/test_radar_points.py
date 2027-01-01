@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import json
+import math
 from pathlib import Path
 import shutil
 import struct
@@ -135,3 +137,35 @@ def test_a_frame_without_points_is_not_kept_back(run) -> None:
     text = b"FrameCount=%d\nusetime=115.0\n"
     out = run(text % 1 + b"x" * 150 + b"\n" + text % 2 + record(2, [], []), "20")
     assert "FrameCount=1\nusetime=115.0\n" in out and "Points 2 0 0 " in out
+
+
+CARD = r"""
+Object.assign(globalThis, { HTMLElement: class {}, customElements: { define() {}, get() {} }, window: globalThis });
+const fs = require("fs");
+(0, eval)(fs.readFileSync(process.argv[1], "utf8") + "\nglobalThis.RadarModel = RadarModel;");
+const model = new RadarModel();
+model.add(fs.readFileSync(0, "utf8"), 1000);
+fs.writeFileSync(process.argv[2], JSON.stringify({ echoes: model.echoes, frames: model.echoFrames, sources: [...model.sources], log: model.lines.map((e) => [e.kind, e.text]) }));
+"""
+
+
+def test_the_card_reads_what_the_sensor_sends(run, tmp_path: Path) -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("no node")
+    moving: list[Point] = [(2.464, -0.5, -0.25, 4.704, 1000.0), (4.0, 0.7, 0.3, -0.168, 30.0)]
+    still: list[Point] = [(3.0, 0.0, -0.1, 0.0, 2500.0)]
+    lines = run(record(7, moving, still) + record(8, [], [])).splitlines()
+    text = "FrameCount=7\n" + "\n".join(line[1:] for line in lines) + "\nusetime=1.5\n"
+    card = Path(__file__).parent.parent / "card.js"
+    subprocess.run([node, "-e", CARD, card, tmp_path / "out.json"], input=text.encode(), stdout=subprocess.DEVNULL, check=True)
+    out = json.loads((tmp_path / "out.json").read_text())
+    assert out["frames"] == 2 and [len(e["points"]) for e in out["echoes"]] == [3, 0]
+    for got, (r, side, up, speed, strength) in zip(out["echoes"][0]["points"], moving + still):
+        place = (r * math.cos(up) * math.sin(side), r * math.cos(up) * math.cos(side), r * math.sin(up))
+        assert math.dist((got["x"], got["y"], got["z"]), place) < 0.03
+        assert got["v"] == pytest.approx(speed, abs=1e-6) and got["snr"] == pytest.approx(strength, rel=0.08)
+    assert [p["moving"] for p in out["echoes"][0]["points"]] == [True, True, False]
+    assert len(out["sources"]) == 3
+    raw = [text for kind, text in out["log"] if kind == "raw"]
+    assert len(raw) == 1 and "4.7 m/s away" in raw[0] and "0.2 m/s towards" in raw[0] and "not moving" in raw[0]
