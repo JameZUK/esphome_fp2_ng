@@ -516,7 +516,7 @@ Nothing is recorded, and the radar only sends the text while a viewer is open.
 You need:
 
 - the [Aqara FP2 integration](home-assistant.md#install) with an entry added
-- radar firmware build 100 (the **Radar Version** entity;
+- radar firmware build 99 or 100 (the **Radar Version** entity;
   [how to update](radar-ota.md))
 - the **Zone Detection** operating mode
 

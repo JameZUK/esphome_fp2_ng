@@ -676,10 +676,10 @@ value is 1: then it wakes the one that streams raw points. The radar still
 answers commands. Found in build 99's code (`0x1a2bc`) and confirmed on a
 sensor with build 100.
 
-**How the component gets both** (`RadarTextRoute` in `radar_text.h`, build 100
-in Zone Detection only). It leaves the value at 2 and points the second UART at
-the ESP32's link. That is one byte in the radar's memory, written with two
-commands that the radar doesn't check:
+**How the component gets both** (`RadarTextRoute` in `radar_text.h`, builds 99
+and 100 in Zone Detection only). It leaves the value at 2 and points the second
+UART at the ESP32's link. That is one byte in the radar's memory, written with
+two commands that the radar doesn't check:
 
 - WRITE 0x0152 stores `[zone][value]` for any zone number. Zones 0x97 to 0x9A
   are the four bytes of a pointer in the radar's settings.
@@ -687,7 +687,7 @@ commands that the radar doesn't check:
 
 | Step | Address | Byte | Effect |
 |---|---|---|---|
-| 1 | `0x000083EF` | `D1` → `E0` | The radar no longer saves its settings 30 frames after a zone type changes. They hold the changed pointer |
+| 1 | `0x00008497` (build 99), `0x000083EF` (build 100) | `D1` → `E0` | The radar no longer saves its settings 30 frames after a zone type changes. They hold the changed pointer |
 | 2 | `0x0802D96C` | `34` → `28` | The second UART's handle (`0x0802A934`) becomes that of the ESP32's link (`0x0802A928`) |
 
 Each step is four times 0x0152 and once 0x0203, and each command waits for the
@@ -707,7 +707,8 @@ three times at most. Every step can be repeated: it writes the same byte.
 put the task that sends the points between the tracker and the reports
 ([how](radar-modding.md#points-and-reports-together)).
 
-**Don't send these commands to another build.** The addresses are build 100's.
+**Don't send these commands to another build.** The addresses are only right for
+these two.
 
 ## Startup
 

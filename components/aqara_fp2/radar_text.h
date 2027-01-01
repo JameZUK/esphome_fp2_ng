@@ -13,13 +13,13 @@
 namespace esphome {
 namespace aqara_fp2 {
 
-/// Zone Detection of radar build 100 prints its text to its second UART, which
-/// the ESP32 can't read (0x0901 = 2, as at boot). 0x0901 = 1 prints it to the
-/// ESP32, but then the radar sends no reports at all: no heartbeat, presence or
-/// people. So the component points the second UART's handle at the ESP32's link
-/// and stays at 2. That is one byte in the radar's memory. Another one keeps
-/// the radar from saving its settings, which hold the pointer used to write
-/// them. Nothing is written to its flash, and a radar restart undoes it
+/// Zone Detection (radar builds 99 and 100) prints its text to its second UART,
+/// which the ESP32 can't read (0x0901 = 2, as at boot). 0x0901 = 1 prints it to
+/// the ESP32, but then the radar sends no reports at all: no heartbeat, presence
+/// or people. So the component points the second UART's handle at the ESP32's
+/// link and stays at 2. That is one byte in the radar's memory. Another one
+/// keeps the radar from saving its settings, which hold the pointer used to
+/// write them. Nothing is written to its flash, and a radar restart undoes it
 /// (docs/protocol.md, 0x0901).
 class RadarTextRoute {
  public:
@@ -27,7 +27,7 @@ class RadarTextRoute {
     uint16_t attr;  // 0x0152: UINT16, 0x0203: UINT8
     uint16_t value;
   };
-  static constexpr uint8_t BUILD = 100;
+  static constexpr bool knows(uint8_t build) { return build == 99 || build == 100; }
   static constexpr uint8_t STEPS = 10;
   /// With the points of every radar frame too (radar_debug_points). The radar
   /// has a task that sends them over the same UART as the text, but it only
@@ -43,11 +43,12 @@ class RadarTextRoute {
 
   /// 0x0152 stores [zone][value] without checking the zone: 0x97 to 0x9A are
   /// the bytes of a pointer. 0x0203 stores its value 7 bytes behind it.
-  static Command step(uint8_t i) {
-    static const struct {
+  static Command step(uint8_t build, uint8_t i) {
+    struct Byte {
       uint32_t address;
       uint8_t value;
-    } BYTES[] = {
+    };
+    static const Byte BUILD_100[] = {
         {0x000083EF, 0xE0},  // delayed save: the BNE over it becomes a B
         {0x0802D96C, 0x28},  // handle of the UART for text, 0x0802A934: the ESP32's is 0x0802A928
         // The points' task, after the points. It sleeps until the last byte.
@@ -61,10 +62,18 @@ class RadarTextRoute {
         {0x00019D00, 0x88},  // what it wakes when 0x0901 is 1: the points' task...
         {0x00019CFD, 0xD0},  // ...and now at 2 and 0 too: BNE becomes BEQ. This one switches it on
     };
-    const uint32_t pointer = BYTES[i / 5].address - 7;
+    // The same code, 0xA8 and 0x660 further up
+    static const Byte BUILD_99[] = {
+        {0x00008497, 0xE0}, {0x0802D96C, 0x28},
+        {0x0001B8A8, 0x80}, {0x0001B8AC, 0xFB}, {0x0001B8AE, 0xD0}, {0x0001B8AF, 0xFB},  // BL 0x10200 becomes BL 0x17050
+        {0x0001B8B0, 0xD0}, {0x0001B8B1, 0xE7},
+        {0x0001A360, 0x88}, {0x0001A35D, 0xD0},
+    };
+    const Byte &change = (build == 99 ? BUILD_99 : BUILD_100)[i / 5];
+    const uint32_t pointer = change.address - 7;
     const uint8_t part = i % 5;
     if (part == 4)
-      return {0x0203, BYTES[i / 5].value};
+      return {0x0203, change.value};
     const uint8_t byte = 3 - part;
     return {0x0152, static_cast<uint16_t>((0x97 + byte) << 8 | (pointer >> (8 * byte) & 0xFF))};
   }
