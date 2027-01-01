@@ -346,7 +346,7 @@ enum class AttrId : uint16_t {
     FALL_OVERTIME_REPORT            = 0x0136, // Historical name: null entry in stock's registration table
     FALL_DELAY_TIME                 = 0x0179, // Delay before confirming fall (uint16)
     FALLDOWN_BLIND_ZONE             = 0x0180, // Fall detection exclusion zones (40B grid)
-    RADAR_TEXT_OUTPUT               = 0x0901, // Its debug text: 0 nowhere, 1 to us, 2 its second UART (at boot)
+    RADAR_TEXT_OUTPUT               = 0x0901, // Its debug text: 0 nowhere, 1 to us but without reports, 2 second UART (at boot)
 
     // --- Sleep Monitoring ---
     SLEEP_REPORT_ENABLE             = 0x0156, // Enable sleep reporting (BOOL)
@@ -378,6 +378,7 @@ struct FP2Command {
   uint8_t retry_count;
   uint8_t seq{0};  // sequence number of the last transmission
   bool init_burst{false};  // part of the init burst (see init_burst_done_())
+  bool text_route{false};  // a step of RadarTextRoute
 };
 
 class FP2LocationSwitch : public switch_::Switch {
@@ -987,6 +988,18 @@ protected:
   text_sensor::TextSensor *radar_debug_sensor_{nullptr};  // every line, for the card's radar viewer
   RadarTextBatch radar_text_batch_;
   void radar_text_publish_();
+  enum class TextRoute : uint8_t { NONE, MOVING, READY };
+  TextRoute text_route_{TextRoute::NONE};  // since the radar's last start
+  uint8_t text_route_step_{0};             // steps it has confirmed
+  uint32_t text_route_started_ms_{0};
+  bool radar_text_sent_{false};            // the command that turns it on
+  uint32_t radar_text_asked_ms_{0};        // waiting for the first line since
+  uint8_t radar_build_{0};                 // from its heartbeat
+  void radar_text_loop_();
+  void radar_text_refuse_(const char *why);
+  void text_route_send_();
+  void text_route_acked_(bool ok);
+  void text_route_failed_();
   bool radar_text_log_frame_{false};     // this radar frame's tracks go to the log
   uint32_t radar_text_logged_ms_{0};
   void radar_text_byte_(uint8_t byte);

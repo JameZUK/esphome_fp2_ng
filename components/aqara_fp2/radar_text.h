@@ -1,8 +1,8 @@
 #pragma once
 
-// The radar's own debug text, which it sends between its frames while 0x0901
-// is 1. No ESPHome headers here: tests/test_radar_text.py builds this file on
-// its own.
+// The radar's own debug text, and how to get it between the radar's frames.
+// No ESPHome headers here: tests/test_radar_text.py builds this file on its
+// own.
 
 #include <cstddef>
 #include <cstdint>
@@ -12,6 +12,45 @@
 
 namespace esphome {
 namespace aqara_fp2 {
+
+/// Zone Detection of radar build 100 prints its text to its second UART, which
+/// the ESP32 can't read (0x0901 = 2, as at boot). 0x0901 = 1 prints it to the
+/// ESP32, but then the radar sends no reports at all: no heartbeat, presence or
+/// people. So the component points the second UART's handle at the ESP32's link
+/// and stays at 2. That is one byte in the radar's memory. Another one keeps
+/// the radar from saving its settings, which hold the pointer used to write
+/// both. Nothing is written to its flash, and a radar restart undoes it
+/// (docs/protocol.md, 0x0901).
+class RadarTextRoute {
+ public:
+  struct Command {
+    uint16_t attr;  // 0x0152: UINT16, 0x0203: UINT8
+    uint16_t value;
+  };
+  static constexpr uint8_t BUILD = 100;
+  static constexpr uint8_t STEPS = 10;
+  /// From the first command until this many are through, the radar would save
+  /// the changed pointer 30 frames (4.5 s) later: reset it if they get stuck.
+  static constexpr uint8_t SAVE_BLOCKED = 5;
+  static constexpr uint32_t SAVE_BLOCKED_WITHIN_MS = 3000;
+
+  /// 0x0152 stores [zone][value] without checking the zone: 0x97 to 0x9A are
+  /// the bytes of a pointer. 0x0203 stores its value 7 bytes behind it.
+  static Command step(uint8_t i) {
+    const uint32_t pointer = (i < SAVE_BLOCKED ? SAVE_BRANCH : TEXT_UART) - 7;
+    const uint8_t part = i % 5;
+    if (part == 4)
+      return {0x0203, i < SAVE_BLOCKED ? SAVE_NEVER : ESP_UART_LOW};
+    const uint8_t byte = 3 - part;
+    return {0x0152, static_cast<uint16_t>((0x97 + byte) << 8 | (pointer >> (8 * byte) & 0xFF))};
+  }
+
+ protected:
+  static constexpr uint32_t SAVE_BRANCH = 0x000083EF;  // delayed save: BNE over it...
+  static constexpr uint8_t SAVE_NEVER = 0xE0;          // ...to B
+  static constexpr uint32_t TEXT_UART = 0x0802D96C;    // handle of the UART for text, 0x0802A934
+  static constexpr uint8_t ESP_UART_LOW = 0x28;        // the ESP32's is 0x0802A928
+};
 
 class RadarText {
  public:

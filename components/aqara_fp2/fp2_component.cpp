@@ -311,7 +311,7 @@ void FP2Component::setup() {
 
   if (radar_debug_switch_ != nullptr) {
     auto initial = radar_debug_switch_->get_initial_state_with_restore_mode();
-    radar_debug_ = initial.has_value() && *initial;  // init sends it
+    radar_debug_ = initial.has_value() && *initial;
     radar_debug_switch_->publish_state(radar_debug_);
   }
 
@@ -421,9 +421,103 @@ bool FP2Component::set_radar_debug(bool enabled) {
   radar_debug_ = enabled;
   radar_text_.clear();
   radar_text_batch_.clear();
-  if (init_done_)  // otherwise init sends it
-    enqueue_command_(OpCode::WRITE, AttrId::RADAR_TEXT_OUTPUT, (uint8_t) (enabled ? 1 : 2));
-  return true;
+  radar_text_asked_ms_ = 0;
+  radar_text_sent_ = false;
+  if (!enabled && text_route_ == TextRoute::READY)
+    enqueue_command_(OpCode::WRITE, AttrId::RADAR_TEXT_OUTPUT, (uint8_t) 0);
+  return true;  // radar_text_loop_() turns it on
+}
+
+void FP2Component::radar_text_refuse_(const char *why) {
+  ESP_LOGW(TAG, "Radar debug text: turned off, %s", why);
+  radar_debug_ = false;
+  radar_text_asked_ms_ = 0;
+  radar_debug_switch_->publish_state(false);
+}
+
+// Gets the text started once the radar runs with its settings, and again after
+// each radar restart.
+void FP2Component::radar_text_loop_() {
+  const uint32_t now = millis();
+  if (text_route_ == TextRoute::MOVING) {
+    if (text_route_step_ < RadarTextRoute::SAVE_BLOCKED &&
+        now - text_route_started_ms_ > RadarTextRoute::SAVE_BLOCKED_WITHIN_MS)
+      text_route_failed_();
+    return;
+  }
+  if (!radar_debug_ || !init_done_ || init_burst_active_ || !radar_running_() || debug_raw_mode_ ||
+      radar_update_busy_() || !command_queue_.empty() || waiting_for_ack_attr_id_ != AttrId::INVALID)
+    return;
+  if (radar_text_asked_ms_ != 0) {
+    if (now - radar_text_asked_ms_ > 5000) {
+      enqueue_command_(OpCode::WRITE, AttrId::RADAR_TEXT_OUTPUT, (uint8_t) 0);
+      radar_text_refuse_("the radar sent none");
+    }
+    return;
+  }
+  if (reset_pin_ == nullptr) {
+    radar_text_refuse_("it needs the radar's reset_pin");
+  } else if (active_scene_mode_ != 3) {
+    radar_text_refuse_("it needs the Zone Detection operating mode");
+  } else if (radar_build_ != RadarTextRoute::BUILD) {
+    radar_text_refuse_("it needs radar firmware build 100");
+  } else if (text_route_ == TextRoute::NONE) {
+    if (now - last_command_sent_millis_ < 1000)
+      return;  // the ACK of a command that was sent twice may still come
+    text_route_ = TextRoute::MOVING;
+    text_route_step_ = 0;
+    text_route_started_ms_ = now;
+    text_route_send_();
+  } else if (!radar_text_sent_) {
+    radar_text_sent_ = true;
+    radar_text_asked_ms_ = now | 1;
+    enqueue_command_(OpCode::WRITE, AttrId::RADAR_TEXT_OUTPUT, (uint8_t) 2);
+  }
+}
+
+// One command at a time, ahead of the queue: a lost one must not leave the
+// next to write somewhere else.
+void FP2Component::text_route_send_() {
+  const auto step = RadarTextRoute::step(text_route_step_);
+  FP2Command cmd;
+  cmd.type = OpCode::WRITE;
+  cmd.attr_id = (AttrId) step.attr;
+  cmd.retry_count = 0;
+  cmd.text_route = true;
+  cmd.data = {(uint8_t) (step.attr >> 8), (uint8_t) step.attr};
+  if (step.attr == 0x0152) {
+    cmd.data.push_back(0x01);  // UINT16
+    cmd.data.push_back(step.value >> 8);
+  } else {
+    cmd.data.push_back(0x00);  // UINT8
+  }
+  cmd.data.push_back(step.value & 0xFF);
+  command_queue_.push_front(std::move(cmd));
+}
+
+void FP2Component::text_route_acked_(bool ok) {
+  if (text_route_ != TextRoute::MOVING)
+    return;
+  if (!ok) {
+    text_route_failed_();
+  } else if (++text_route_step_ < RadarTextRoute::STEPS) {
+    text_route_send_();
+  } else {
+    ESP_LOGI(TAG, "Radar debug text: ready after %" PRIu32 " ms", millis() - text_route_started_ms_);
+    text_route_ = TextRoute::READY;
+    if (!radar_debug_)  // turned off meanwhile; the text runs since the last step
+      enqueue_command_(OpCode::WRITE, AttrId::RADAR_TEXT_OUTPUT, (uint8_t) 0);
+  }
+}
+
+void FP2Component::text_route_failed_() {
+  const bool reset = text_route_step_ < RadarTextRoute::SAVE_BLOCKED;
+  text_route_ = TextRoute::NONE;
+  radar_text_refuse_(reset ? "the radar didn't take the change: resetting it" : "the radar didn't take the change");
+  if (reset) {
+    pulse_radar_reset_();
+    reset_protocol_state_();
+  }
 }
 
 void FP2RadarDebugSwitch::write_state(bool state) {
@@ -468,6 +562,7 @@ void FP2Component::radar_text_byte_(uint8_t byte) {
   }
   switch (radar_text_.kind()) {
     case RadarText::Kind::FRAME:
+      radar_text_asked_ms_ = 0;
       radar_text_log_frame_ = millis() - radar_text_logged_ms_ >= 1000;
       if (radar_text_log_frame_)
         radar_text_logged_ms_ = millis();
@@ -543,6 +638,14 @@ bool FP2Component::set_operating_mode(const std::string &mode) {
   calibration_cancel_("the operating mode changed");
   command_queue_.clear();
   waiting_for_ack_attr_id_ = AttrId::INVALID;
+  if (text_route_ != TextRoute::NONE) {
+    // WORK_MODE saves all settings at once, also the pointer RadarTextRoute
+    // changed. Restart the radar first; the commands below wait for it.
+    ESP_LOGI(TAG, "Restarting the radar first, to undo the change for its debug text");
+    heartbeats_this_boot_ = 0;
+    forget_radar_reports_();
+    pulse_radar_reset_();
+  }
 
   // Track "fall only, no positioning" so the init burst and the
   // pre-WORK_MODE WRITE below can disable 0x0117 target streaming
@@ -1025,6 +1128,8 @@ void FP2Component::loop() {
   debug_loop_();
 #endif
 
+  if (radar_debug_switch_ != nullptr)
+    radar_text_loop_();
   if (radar_debug_)
     radar_text_publish_();
 
@@ -1446,11 +1551,6 @@ void FP2Component::check_initialization_() {
     }
 
 
-    // The radar forgets this at each restart. It is also sent when off: after a
-    // restart of the ESP32 alone the radar may still be sending its text.
-    if (radar_debug_switch_ != nullptr)
-      enqueue_command_(OpCode::WRITE, AttrId::RADAR_TEXT_OUTPUT, (uint8_t) (radar_debug_ ? 1 : 2));
-
     // SLEEP_REPORT_ENABLE is NOT sent during init — set_operating_mode()
     // sends it together with WORK_MODE (9 = sleep, 3/8 = presence/fall).
 
@@ -1598,6 +1698,13 @@ void FP2Component::process_command_queue_() {
       // Timeout
       if (!command_queue_.empty()) {
         auto &cmd = command_queue_.front();
+        if (cmd.text_route) {
+          // Never sent twice: the second ACK would count for the next step.
+          waiting_for_ack_attr_id_ = AttrId::INVALID;
+          pop_command_();
+          text_route_acked_(false);
+          return;
+        }
         cmd.retry_count++;
         if (cmd.retry_count >= MAX_RETRIES) {
           diag_drops++;
@@ -2088,8 +2195,11 @@ void FP2Component::handle_ack_(AttrId attr_id, const std::vector<uint8_t> &paylo
         ESP_LOGD(TAG, "ACK 0x%04X seq %u, WRITE was sent with seq %u", (uint16_t) attr_id, rx_seq_,
                  command_queue_.front().seq);
       }
+      const bool routed = command_queue_.front().text_route;
       pop_command_();
       calibration_acked_(attr_id);
+      if (routed)
+        text_route_acked_(payload.size() < 4 || payload[3] == 0x00);
     } else {
       ESP_LOGW(TAG, "ACK 0x%04X matched but queue front is not that WRITE", (uint16_t) attr_id);
     }
@@ -2168,6 +2278,7 @@ void FP2Component::handle_report_(AttrId attr_id, const std::vector<uint8_t> &pa
       if (payload.size() >= 4) {
         if (payload[2] == 0x00) {
           // Version byte is a build number (e.g. 99 = latest known fw)
+          radar_build_ = payload[3];
           auto ver_str = std::to_string(payload[3]);
           if (radar_hw_version_ > 0) {
             ver_str += " (HW:" + std::to_string(radar_hw_version_) + ")";
@@ -4521,7 +4632,7 @@ bool FP2Component::ota_stop_radar_text_() {
   if (!ota_radar_text_on_)
     return true;
   for (uint8_t attempt = 1; attempt <= OTA_TRIGGER_TRIES; attempt++) {
-    write_frame_(OpCode::WRITE, next_tx_seq_++, {0x09, 0x01, 0x00 /* UINT8 */, 0x02});
+    write_frame_(OpCode::WRITE, next_tx_seq_++, {0x09, 0x01, 0x00 /* UINT8 */, 0x00});
     flush();
     uint8_t win[14] = {0};  // last 14 bytes: the size of an ACK frame
     bool running = false;
@@ -4997,6 +5108,10 @@ void FP2Component::trigger_radar_ota() {
 
   // The OTA task turns the radar's debug text off, also when the command for
   // that is still in the queue.
+  if (text_route_ == TextRoute::MOVING) {
+    ESP_LOGW(TAG, "OTA: not started, the radar's debug text is being turned on. Try again in a few seconds");
+    return;
+  }
   ota_radar_text_on_ = radar_debug_;
   for (const auto &cmd : command_queue_)
     ota_radar_text_on_ |= cmd.attr_id == AttrId::RADAR_TEXT_OUTPUT;
@@ -5391,6 +5506,10 @@ void FP2Component::forget_radar_reports_() {
   for (auto *z : zones_)
     z->presence = z->motion = z->approach = z->contradicted = false;
   reported_ = {};
+  text_route_ = TextRoute::NONE;  // its memory is as new
+  radar_text_sent_ = false;
+  radar_text_asked_ms_ = 0;
+  radar_text_.clear();
 }
 
 // Forget everything the ESP believes about the radar's state, so init runs

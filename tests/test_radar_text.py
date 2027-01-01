@@ -15,11 +15,19 @@ MAIN = r"""
 #include <cstdio>
 using esphome::aqara_fp2::RadarText;
 using esphome::aqara_fp2::RadarTextBatch;
+using esphome::aqara_fp2::RadarTextRoute;
 // "main 120": the states of radar_debug_sensor instead, \x1e after each, with
 // one millisecond per byte and 120 ms between two states at least.
 int main(int argc, char **argv) {
   RadarText text;
   int c;
+  if (argc > 1 && std::string(argv[1]) == "route") {
+    for (uint8_t i = 0; i < RadarTextRoute::STEPS; i++) {
+      const auto step = RadarTextRoute::step(i);
+      printf("%04x %04x\n", step.attr, step.value);
+    }
+    return RadarTextRoute::SAVE_BLOCKED;
+  }
   if (argc > 1) {
     RadarTextBatch batch;
     std::string out;
@@ -63,8 +71,31 @@ def decode(tmp_path_factory: pytest.TempPathFactory):
         out = subprocess.run([folder / "main", str(gap)], input=data, capture_output=True, check=True).stdout.decode("ascii")
         return [(int(at), text) for at, text in (state.split("|", 1) for state in out.split("\x1e")[:-1])]
 
+    def route() -> tuple[list[tuple[int, int]], int]:
+        out = subprocess.run([folder / "main", "route"], capture_output=True, text=True, check=False)
+        return [tuple(int(v, 16) for v in line.split()) for line in out.stdout.splitlines()], out.returncode
+
     run.states = states
+    run.route = route
     return run
+
+
+def test_route_changes_two_bytes(decode) -> None:
+    """The commands against what the radar's handlers do with them (docs/protocol.md)."""
+    commands, save_blocked = decode.route()
+    pointer = bytearray(b"\xff" * 4)  # as found on a sensor: anything
+    written = []
+    for attr, value in commands:
+        if attr == 0x0152:
+            zone = value >> 8
+            assert 0x97 <= zone <= 0x9A  # anything else is another zone's setting
+            pointer[zone - 0x97] = value & 0xFF
+        else:
+            assert attr == 0x0203 and value <= 0xFF
+            written.append((int.from_bytes(pointer, "little") + 7, value))
+    assert written == [(0x000083EF, 0xE0), (0x0802D96C, 0x28)]
+    # The save is blocked by the first write, straight after the pointer is set.
+    assert [attr for attr, _ in commands[:save_blocked]] == [0x0152] * 4 + [0x0203]
 
 
 def test_one_radar_frame(decode) -> None:
