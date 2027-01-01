@@ -4751,6 +4751,27 @@ bool FP2Component::ota_trigger_and_handshake_() {
     return c_count >= 2;
   };
 
+  // 0. A radar that says nothing may be asking for an image: it was reset after
+  // 0x0127, and then only the ESP32 restarted, or nobody answered. Its
+  // bootloader sends 'C' and has no use for a trigger, so listen first. (After
+  // a power cut it runs its factory backup: the bootloader clears the request
+  // before it erases the apps.)
+  if (last_heartbeat_millis_ == 0 || t_trigger - last_radar_frame_millis_ >= OTA_SILENT_MS) {
+    ESP_LOGI(TAG, "[xfer] radar silent: listening for its 'C' before the trigger");
+    while (sof_count == 0 && millis() - t_trigger < OTA_HANDSHAKE_TIMEOUT_MS) {
+      while (available()) {
+        uint8_t b;
+        read_byte(&b);
+        if (feed(b)) {
+          ESP_LOGW(TAG, "[xfer] the radar is waiting for an image: starting without a trigger");
+          return true;
+        }
+      }
+      vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    t_trigger = millis();
+  }
+
   // 1. Trigger, retried like stock until the ACK arrives.
   for (uint8_t attempt = 1; attempt <= OTA_TRIGGER_TRIES && !acked; attempt++) {
     ota_send_trigger_frame_();

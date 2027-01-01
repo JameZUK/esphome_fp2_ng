@@ -28,6 +28,14 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
+## Unreleased
+
+**Fixed**
+
+- **Trigger Radar OTA** no longer sends its trigger into a radar that is
+  already asking for an image, as when only the ESP32 has restarted after a
+  reset. It listens first and starts when the radar asks.
+
 ## 2027-01-01: v2.9.0
 
 Release v2.9.0.

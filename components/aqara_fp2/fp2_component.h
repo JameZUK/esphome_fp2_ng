@@ -1284,6 +1284,7 @@ protected:
   static const uint8_t OTA_TRIGGER_TRIES = 3;
   static const uint32_t OTA_TRIGGER_RETRY_MS = 3000;
   static const uint32_t OTA_TRIGGER_RESET_MS = 10;
+  static const uint32_t OTA_SILENT_MS = 5000;  // a running radar sends its heartbeat every 1-2 s
   // Validates the image in mcu_ota (MSTR header, `www.aqara.com` trailer at
   // the end of the data, trailer CRC32 over everything before it) and returns
   // the XMODEM transfer size, or 0 if there is no complete, intact image.
