@@ -22,7 +22,7 @@ code, or seen on a radar), **LIKELY** (the evidence points that way) and
 |---|---|---|
 | Change the image and flash it, build 99 | Yes, by s0meguy1 | Checked in an emulator |
 | The same change for build 100 | No | Checked in an emulator |
-| Load a change into memory, no flashing | No | Works in an emulator, builds 99 and 100 |
+| Load a change into memory, no flashing | Yes, on build 100: a small program that reads the radar's flash | Works in an emulator, builds 99 and 100 |
 | Recover through TI's built-in bootloader | No | From TI's documents and the radar's pin setup |
 
 ## Why it can be changed
@@ -128,8 +128,11 @@ What else it could do:
 
 ## Trying a change without flashing
 
-**Status: works in an emulator with the radar's real code, for builds 99 and
-100. Not tried on a radar.**
+**Status: works.** On 2027-01-01 a 104-byte program was loaded into a radar with
+build 100 this way, ran there, and was gone after a radar reset. It
+[read the radar's whole flash](#reading-the-radars-flash). Loading all of #105
+has only been done in an emulator, with the radar's real code, for builds 99
+and 100.
 
 Code loaded this way is gone after any radar restart, and the radar's firmware
 in flash is never touched. So a crash costs a reset, not a radar.
@@ -173,12 +176,42 @@ Three details matter:
 - **Check the build first.** The addresses differ between builds, and nothing
   checks them for you. The heartbeat (0x0102) carries the build number.
 
-It has to be done again after every radar restart. How long that takes on a
-real radar isn't known.
+It has to be done again after every radar restart. On the real radar, about
+235 messages took 7 to 9 seconds, over Wi-Fi and with a wait for each answer.
 
-**A good first use** would be a small piece of code that reads the radar's own
-flash and sends it to the ESP32. That would give a full backup of the radar
-before any other experiment, and show where the update receiver is (OPEN below).
+### Reading the radar's flash
+
+The first thing loaded this way was a program that copies the radar's flash,
+because a full backup should come before any other experiment. It was done
+through the component's [debug port](configuration.md#debug-port), with
+`commands: true`:
+
+1. **Block every write first.** Six changed bytes in memory make the functions
+   that write, erase and save do nothing. The first byte takes five messages,
+   sent together, and the radar is reset if one goes unanswered. Otherwise it
+   would save its settings, with the changed pointer, about 4.5 s later.
+2. **Load the reader** and redirect the call that decodes a WRITE to it. For one
+   unused SubID it reads up to 1,000 bytes and sends them back. Everything else
+   goes on to the original function.
+3. **Read all 8 MB twice** and compare. Each pass took just under 8 minutes,
+   about 18 kB a second.
+4. **Reset the radar.** That removes all of it.
+
+Both passes were identical, the update window matched Aqara's build 100 byte for
+byte, and the sensor's map was unchanged afterwards (CONFIRMED). The same steps
+had been rehearsed on a virtual radar that runs the real code: without the
+changes its save functions erased and wrote the flash, with them nothing did, and
+losing any one of the first five messages ended in a reset.
+
+| Change for build 100 | Address | Bytes |
+|----------------------|---------|-------|
+| Flash write returns at once | `0x2868D` | `B5` → `47` |
+| Delayed save never runs | `0x83EF` | `D1` → `E0` |
+| Erase and program returns at once | `0x25D2D`, then `0x25D2C` | `B5` → `47`, `F8` → `70` |
+| Sector erase returns at once | `0x27DB9`, then `0x27DB8` | `4A` → `47`, `08` → `70` |
+
+A dump holds Aqara's firmware and your sensor's own settings, so keep it
+private. The sensor reports nothing new while it is being read.
 
 ## Getting the radar back
 
@@ -187,10 +220,11 @@ What works depends on how far the radar still gets.
 | State of the radar | Way back | Seen on a real radar |
 |--------------------|----------|----------------------|
 | Runs, but misbehaves | Install the stock image again ([radar-ota.md](radar-ota.md)) | Yes, normal updates |
-| Update started but not finished | The bootloader starts the factory backup (build 15 on s0meguy1's unit). That answers the update command, so install again | Yes, by s0meguy1 |
+| Update started but not finished | The bootloader starts the factory backup, an old build (15 on s0meguy1's unit, 86 on another). That answers the update command, so install again | Yes, by s0meguy1 |
 | Image damaged | Its checksum fails, and the bootloader starts the factory backup | No, read in the code |
+| Image and factory backup both damaged | The bootloader may ask for a new backup, see below. Otherwise open the unit | No, read in the code |
 | Image is intact but crashes later on | Reset the radar and install the stock image before it crashes again | No |
-| Image is intact but crashes at once | Depends on when it crashes, see below. Otherwise open the unit | No |
+| Image is intact but crashes at once | None without opening the unit | No |
 
 The last one is the dangerous one. The bootloader only checks that an image is
 intact, not that it works. It doesn't count failed starts, so it starts a
@@ -198,10 +232,35 @@ crashing image again and again (CONFIRMED). The main core's program has no
 watchdog code either (only TI's radar core does), but the ESP32 resets a radar
 that has gone quiet.
 
-There is one chance. The update command sets two flags in the boot parameters,
-and FW1 clears them early in each start. If a new image crashes before that,
-the flags are still set, and the next reset should lead to the update receiver
-again (LIKELY).
+### What the first bootloader does
+
+It lies at address 0 of the radar's flash. No update covers it, so it is the
+same whatever you install. All of this was read in its code (CONFIRMED, main at
+`0x18D0`), from one sensor:
+
+- **It asks for an update only when told to.** The update command sets a flag in
+  the boot parameters. The bootloader clears that flag, erases the three live
+  programs, and then waits for the new image. If nothing arrives, it starts the
+  factory backup.
+- **That happens once per command.** The flag is already clear when the new
+  image starts, so an image that crashes at once doesn't lead back to the
+  receiver.
+- **It can repair its factory backup, but only in one case.** If neither the
+  image nor the backup loads, and the retry count (byte 3 of the boot parameters)
+  is 0xFF, it asks for a new backup over the same UART, and keeps asking until
+  one arrives. Once a backup has started, it sets the count to 0, and then it
+  only restarts. On the sensor that was read the count was 0.
+- **It doesn't listen otherwise.** Nothing sent on the UART during a normal start
+  stops it.
+
+### What the ESP32's stock firmware does
+
+Nothing that helps here (CONFIRMED in three stock builds, from July 2025 to April
+2026). It resets the radar when no heartbeat arrives, and after three failed
+commands. It sends a new image only when Aqara's server asks it to, and that
+needs a radar that still answers. It only ever talks to the radar at 921,600 baud,
+never at the 115,200 of TI's built-in bootloader, and the only pin it drives
+towards the radar is the reset.
 
 ### Through TI's built-in bootloader
 
@@ -221,8 +280,10 @@ the UART if the pin SOP2 is high when the reset is released
   code), so they are LIKELY the ones wired to the ESP32, which also controls
   the reset.
 - **What's missing is SOP2** (ball V10, `PMIC_CLKOUT`), which has to be pulled
-  high for a moment. Where it can be reached on the board is OPEN, and so is a
-  program for the ESP32 that speaks TI's protocol.
+  high for a moment. The stock firmware never does, and sets up no pin that could
+  be wired to it. An unused ESP32 pin may still be connected, which only the
+  board can show (OPEN). A program for the ESP32 that speaks TI's protocol is
+  missing too.
 - **It can start a program from memory.** Besides writing to flash, the ROM can
   load an image into memory and run it. Stock FW1 started that way should take
   the normal update, which repairs the flash (not tried).
@@ -249,17 +310,19 @@ been tried:
    start it by switching to mode 9. If its first act is to set the mode back to
    3, every later reset starts the stock FW1. It costs Sleep Monitoring until
    you put the stock image back.
-3. **Clear the update flags later.** Take out the call that clears them at the
-   start, and let the added code do it after a minute without trouble. A crash
-   within that minute should then lead back to the update receiver.
+3. **Ask for an update before every start.** The first bootloader goes to the
+   receiver whenever byte 1 of the boot parameters is 1. Let the second
+   bootloader, which is part of the update file, set it just before it starts
+   the radar program, and clear it once the program has run for a minute. FW1
+   clears it early in each start, so that call has to come out. Any crash in
+   between then ends in the receiver, or in the factory backup if nothing is
+   sent. The price is that any reset in that minute, a power cut
+   included, also erases the live programs, and it costs two flash writes per
+   start.
 4. **Keep new code off until a command switches it on**, as #105 does.
 
 ## Open questions
 
-- **Where the update receiver is.** It isn't in the bootloader or in any of the
-  three programs of builds 99 and 100 (CONFIRMED). LIKELY it sits in the part
-  of the flash that the update file doesn't cover, from address 0. See
-  [radar-ota.md](radar-ota.md#transfer).
 - Where SOP2 can be reached on the board, and how P2 is wired.
-- How long loading a change into memory takes on a real radar.
+- Whether every FP2 has the same first bootloader. Only one has been read.
 - Whether FW1 runs normally while the work mode is 9.

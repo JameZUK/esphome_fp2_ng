@@ -268,7 +268,8 @@ never needs a radar OTA.
 2. The radar's handler (FW1 `0x13e44`, FW3 `0x16ec0`) saves the mode to the
    boot-parameter table at QSPI 0x30000 and restarts. In FW1, modes 3 and 5
    also clear `sleep_report_enable`; mode 9 does not.
-3. The SBL (main at `0x850`) reads byte 2 of the table and boots 0x460000
+3. The first bootloader starts the update file's SBL. That SBL (main at
+   `0x850`) reads byte 2 of the table and boots 0x460000
    for mode 9, 0x392000 for mode 8, and 0x2D2000 otherwise. If an image fails
    to load, it boots a backup (see [radar-ota.md](radar-ota.md)).
 
