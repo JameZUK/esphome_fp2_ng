@@ -269,7 +269,7 @@ aqara_fp2:
 | `calibrate_interference` | 0x0139 → 0x0125 | Auto-detects interference into the interference grid. **Leave the room empty for 25 s:** the grid comes after 8 s, then the radar learns the room's background for 12 s and saves it | Calibrate Interference |
 | `clear_edge` | 0x0107 | Sends an empty edge grid | Clear Room Boundaries |
 | `clear_interference` | 0x0110 | Sends an empty interference grid | Clear Interference |
-| `delete_false_targets` | 0x0160 | Deletes every current track (IDs 0–9), real people included. They come back within a second or two; with entrances drawn or learned, or while someone else is tracked, only after they move 0.5 to 1 m | Delete False Targets |
+| `delete_false_targets` | 0x0160 | Deletes every current track, one after the other, real people included. They come back within a second or two; with entrances drawn or learned, or while someone else is tracked, only after they move 0.5 to 1 m | Delete False Targets |
 | `reset_absence` | 0x0113 | **Press it only when the room is empty.** Forces the radar's presence state to empty; for the next 12 s the radar then learns what it sees as background, and ignores it from then on, also after a restart. If someone was there, press it again with the room empty, and leave it empty for 17 s. In Sleep Monitoring the radar also saves and restarts | Reset Absence |
 
 How the two auto-detections work (FW1, the Zone Detection radar image):

@@ -1089,13 +1089,55 @@ void FP2DeleteFalseTargetsButton::press_action() {
 }
 
 void FP2Component::trigger_delete_false_targets() {
-  // 0x0160 deletes ONE track: its value is the target ID (stock range-checks
-  // < 10; FW1 FUN_00014590 deletes the matching track). The old code always
-  // sent 1, i.e. deleted track 1 only. Clear all ten; real people are
-  // re-acquired within a few frames.
-  ESP_LOGI(TAG, "Deleting all radar tracks (IDs 0-9)...");
-  for (uint8_t id = 0; id < 10; id++) {
-    enqueue_command_(OpCode::WRITE, AttrId::DELETE_FALSE_TARGETS, id);
+  if (active_scene_mode_ == 8 && radar_mode_ == 8) {  // selected, and the radar says it runs it
+    // The fall firmware deletes every track, whatever the value (FW2 0x1c344).
+    ESP_LOGI(TAG, "Deleting all radar tracks...");
+    enqueue_command_(OpCode::WRITE, AttrId::DELETE_FALSE_TARGETS, (uint8_t) 0);
+    return;
+  }
+  // Zone Detection: 0x0160 deletes ONE track, the one in that slot. Clear all
+  // that the radar reports, one with each report (delete_tracks_()); real
+  // people are found again when they move. While it tracks anybody, it reports
+  // every 0.75 s.
+  delete_slots_ = millis() - tracked_millis_ < TRACK_GAP_MS ? tracked_slots_ : 0;
+  ESP_LOGI(TAG, "Deleting all radar tracks (%d)...", __builtin_popcount(delete_slots_));
+}
+
+// Deletes the track in a slot. Only for a track in the 0x0117 frame that is
+// being handled now, because WRITE 0x0160 can hang FW1: for a track it can't
+// delete (just found, not confirmed yet) its loop over the tracks never moves
+// on (0x14638). The radar then sends nothing until the watchdog resets it. It
+// reports only tracks that it can delete, and its next frame is 149 ms away.
+// So the command goes out at once or not at all, and is never repeated.
+// Returns whether it was sent; the next report is another chance.
+bool FP2Component::delete_track_(uint8_t slot) {
+  if (!command_queue_.empty() || !radar_running_() || millis() - rx_empty_millis_ > DELETE_WITHIN_MS)
+    return false;
+  enqueue_command_(OpCode::WRITE, AttrId::DELETE_FALSE_TARGETS, slot);
+  if (command_queue_.empty())
+    return false;
+  command_queue_.back().once = true;
+  send_next_command_();
+  return true;
+}
+
+// For each 0x0117 frame: deletes the next track that the Delete False Targets
+// button is to clear.
+void FP2Component::delete_tracks_(const std::vector<uint8_t> &payload) {
+  const uint32_t now = millis();
+  if (now - tracked_millis_ >= TRACK_GAP_MS)
+    delete_slots_ = 0;  // the radar has restarted, or a report was lost: these are other tracks
+  tracked_millis_ = now;
+  tracked_slots_ = 0;
+  for (size_t i = 0, off = 6; i < payload[5] && off + 14 <= payload.size(); i++, off += 14) {
+    if (payload[off] < 10)
+      tracked_slots_ |= 1 << payload[off];
+  }
+  delete_slots_ &= tracked_slots_;  // the others have gone by themselves
+  if (delete_slots_ != 0) {
+    const uint8_t slot = __builtin_ctz(delete_slots_);
+    if (delete_track_(slot))
+      delete_slots_ &= ~(1 << slot);
   }
 }
 
@@ -1256,6 +1298,8 @@ void FP2Component::loop() {
     }
     bytes_read++;
   }
+  if (state_ == SYNC)  // no frame half-way
+    rx_empty_millis_ = millis();
 #ifdef USE_FP2_DEBUG_PORT
   // Send the bytes read in this pass as one raw-channel line.
   debug_flush_rx_burst_();
@@ -1749,10 +1793,10 @@ void FP2Component::process_command_queue_() {
           return;
         }
         cmd.retry_count++;
-        if (cmd.retry_count >= MAX_RETRIES) {
+        if (cmd.once || cmd.retry_count >= MAX_RETRIES) {
           diag_drops++;
-          ESP_LOGE(TAG, "### TIMEOUT DROP: 0x%04X after %d retries, queue=%d",
-                   (uint16_t) cmd.attr_id, MAX_RETRIES, (int)command_queue_.size());
+          ESP_LOGE(TAG, "### TIMEOUT DROP: 0x%04X after %d tries, queue=%d",
+                   (uint16_t) cmd.attr_id, cmd.retry_count, (int)command_queue_.size());
           if ((uint16_t) cmd.attr_id == 0x0116) {
             awaiting_mode_restart_ = false;  // never ACKed: stop waiting, init on next heartbeat
           }
@@ -3119,6 +3163,8 @@ void FP2Component::handle_location_tracking_report_(const std::vector<uint8_t> &
     }
     return;
   }
+
+  delete_tracks_(payload);
 
   // Remember which zone the radar placed each track in (byte 13 of each
   // 14-byte target record); 0x0154 log lines use it. The same bytes give the

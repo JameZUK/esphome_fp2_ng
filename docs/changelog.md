@@ -59,6 +59,11 @@ Compared with upstream it:
   Firmware**) could restart the ESP32 on a busy sensor. Nothing else runs
   while the flash is being erased, and the pauses in between were too short
   for the main loop. They are longer now, which takes about 6 seconds more.
+- **Delete False Targets**, and the card's **Clear ghost targets**, could hang
+  the radar until the watchdog reset it a minute later: in Zone Detection it
+  can't delete a track it has only just found. The component now deletes only
+  what the radar reports, one track with each report
+  ([firmware.md](firmware.md#delete-false-targets)).
 
 **Docs**
 

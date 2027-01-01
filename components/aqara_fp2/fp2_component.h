@@ -316,7 +316,7 @@ enum class AttrId : uint16_t {
     INTERFERENCE_AUTO_ENABLE        = 0x0139, // Enable interference auto-detection (BOOL)
     EDGE_AUTO_SET                   = 0x0149, // Auto-detected edge grid (BLOB2)
     EDGE_AUTO_ENABLE                = 0x0150, // Enable edge auto-detection (BOOL)
-    DELETE_FALSE_TARGETS            = 0x0160, // Delete one track: UINT8 target ID 0..9 (FW1 FUN_00014590)
+    DELETE_FALSE_TARGETS            = 0x0160, // Delete one track: UINT8 slot 0..9. Can hang FW1, see delete_track_()
     RESET_ABSENT_STATUS             = 0x0113, // BOOL: force "room empty" (FW1 FUN_00029180)
 
     // --- Location Tracking ---
@@ -391,6 +391,7 @@ struct FP2Command {
   uint8_t seq{0};  // sequence number of the last transmission
   bool init_burst{false};  // part of the init burst (see init_burst_done_())
   bool text_route{false};  // a step of RadarTextRoute
+  bool once{false};  // dropped, not sent again, when the radar doesn't ACK it
 };
 
 class FP2LocationSwitch : public switch_::Switch {
@@ -1165,6 +1166,15 @@ protected:
   bool people_contradicted_{false};        // the target records say another number,
   uint32_t people_contradicted_since_{0};  // since this millis()
   std::array<uint8_t, 10> track_zone_{};  // track ID -> zone ID from the latest 0x0117 frame (0 = none)
+  // Deleting tracks (0x0160): see delete_track_().
+  static constexpr uint32_t DELETE_WITHIN_MS = 60;
+  static constexpr uint32_t TRACK_GAP_MS = 2000;  // no 0x0117 frame for this long: the next one shows other tracks
+  bool delete_track_(uint8_t slot);
+  void delete_tracks_(const std::vector<uint8_t> &payload);
+  uint32_t rx_empty_millis_{0};       // when everything the radar had sent was read, to the end of a frame
+  uint32_t tracked_millis_{0};        // of the latest 0x0117 frame
+  uint16_t tracked_slots_{0};         // ... and its track slots, as bits
+  uint16_t delete_slots_{0};          // those the button still has to delete
   text_sensor::TextSensor *radar_software_sensor_{nullptr};
   binary_sensor::BinarySensor *fall_detection_sensor_{nullptr};
   binary_sensor::BinarySensor *fall_overtime_sensor_{nullptr};
