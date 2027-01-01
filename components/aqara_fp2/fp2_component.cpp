@@ -5031,7 +5031,9 @@ bool FP2Component::ota_download_firmware_() {
 
   // Erase the WHOLE partition, not just content_length: a smaller image staged
   // over a larger one must not leave the old tail behind. 64 KB chunks with a
-  // yield between them; a single multi-MB erase starves the idle task.
+  // pause between them: nothing else runs while the flash erases one (100 to
+  // 300 ms), and with 1 ms in between the main loop's watchdog struck on a
+  // sensor with people in the room.
   uint32_t erase_size = mcu_ota_partition_->size;
   const uint32_t ERASE_CHUNK = 64 * 1024;
   for (uint32_t off = 0; off < erase_size; off += ERASE_CHUNK) {
@@ -5044,7 +5046,7 @@ bool FP2Component::ota_download_firmware_() {
       return false;
     }
     feed_wdt_if_loop_task_();
-    delay(1);  // yield to scheduler (idle task must run)
+    delay(50);  // the main loop's turn
     if ((off & 0xfffff) == 0) {
       ESP_LOGI(TAG, "OTA: erased %" PRIu32 "/%" PRIu32 " bytes", off + this_chunk, erase_size);
     }
@@ -5100,10 +5102,10 @@ bool FP2Component::ota_download_firmware_() {
       last_pct = pct;
     }
 
-    // Yield to scheduler every chunk. HTTPS reads + flash writes together
-    // can starve the idle task past the 5s task watchdog timeout.
+    // The main loop's turn after every chunk. HTTPS reads + flash writes
+    // together can starve it past the 5s task watchdog timeout.
     feed_wdt_if_loop_task_();
-    delay(1);
+    delay(5);
   }
 
   esp_http_client_close(client);
