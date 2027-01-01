@@ -4,11 +4,10 @@ How Aqara's radar firmware can be changed, what that makes possible, how to get
 the radar back if it goes wrong, and a way to try a change without flashing
 anything. It is a page for developers: you don't need any of it to use the FP2.
 
-The method comes from [s0meguy1](https://github.com/s0meguy1), who added raw
-radar points to build 99 in
-[pull request #105](https://github.com/JameZUK/esphome_fp2_ng/pull/105) (not
-merged). This page explains it, adds the addresses for build 100, and looks at
-recovery.
+The method comes from [s0meguy1](https://github.com/s0meguy1), who first got the
+radar's raw points this way, from build 99. They no longer need it: the points
+now come [from the stock firmware](#points-and-reports-together). This page
+explains the method, adds the addresses for build 100, and looks at recovery.
 
 > **Warning.** A changed radar firmware can leave you with a radar that doesn't
 > start, and then the only known way back may be to open the unit and solder.
@@ -52,21 +51,20 @@ it simple to add something:
 3. **Redirect a few calls.** A Thumb `BL` instruction is 4 bytes. Point it at
    the new code, which does its work and then calls the original function.
 4. **Change the build number**, so nobody mistakes the image for Aqara's.
-   #105 uses 202.
 5. **Work out the checksums again.**
 
-#105 adds 736 bytes of its own code and redirects three calls: the tracker's
-step (to copy the points), the sending of reports (to send them) and the
-decoding of a command (to switch it on and off). It does nothing until it is
-switched on, and is off again after every radar restart. Keep that habit: a
-fault in code that is off can't stop the radar from starting.
+The program for the points added 736 bytes of its own code and redirected three
+calls: the tracker's step (to copy the points), the sending of reports (to send
+them) and the decoding of a command (to switch it on and off). It did nothing
+until it was switched on, and was off again after every radar restart. Keep that
+habit: a fault in code that is off can't stop the radar from starting.
 
 ### Addresses
 
 Zone Detection (FW1), main core. Build 100's addresses were found by comparing
-code bytes. All of them match build 99's functions, and #105's code, compiled
-for them, gave the same output on both builds in 600 random rounds in an
-emulator (CONFIRMED).
+code bytes. All of them match build 99's functions, and the program for the
+points, compiled for them, gave the same output on both builds in 600 random
+rounds in an emulator (CONFIRMED).
 
 | What | Build 99 | Build 100 |
 |------|----------|-----------|
@@ -98,11 +96,11 @@ The same in both builds:
 | Map of fixed echoes (320 cells of 4 bytes) | tracker + 0xFE |
 | Build number in FW2, FW3 | `0x10B2` and `0x11EA`, `0x3CA6` and `0x3DDE` |
 
-- **Free memory:** #105 uses `0x37D00`–`0x383CF` on a real radar. Nothing found
-  in either build uses the rest of the 512 KB of program memory above that
-  (LIKELY free).
+- **Free memory:** the program for the points used `0x37D00`–`0x383CF` on a
+  real radar. Nothing found in either build uses the rest of the 512 KB of
+  program memory above that (LIKELY free).
 - **Room in the image:** FW1's container has to end before `0xC0000`, where
-  FW2's bootloader starts. With #105's code it ends at `0xBD244` in build 99
+  FW2's bootloader starts. With that program it ended at `0xBD244` in build 99
   and would end at `0xBCBC4` in build 100.
 - **Sending:** the function that sends a frame builds it in 1,036 bytes on the
   stack and doesn't check the length. 15 of those are its own.
@@ -118,8 +116,8 @@ From s0meguy1's work with the points, on their own sensors:
 What else it could do:
 
 - **Raw points** let you build a tracker outside the radar, as pull request
-  [#106](https://github.com/JameZUK/esphome_fp2_ng/pull/106) does. Build 100 can
-  send them [without modified firmware](#raw-points-from-the-stock-firmware).
+  [#106](https://github.com/JameZUK/esphome_fp2_ng/pull/106) does. They come
+  [from the stock firmware](#raw-points-from-the-stock-firmware).
 - **The tracker's fixed limits can be changed.** No command does it, but they are
   plain values in the tracker's memory, at the same offsets in builds 99 and 100.
   Read from a running radar with build 100 on 2027-01-01, they were as below
@@ -154,9 +152,9 @@ What else it could do:
 
 **Status: works.** On 2027-01-01 a 104-byte program was loaded into a radar with
 build 100 this way, ran there, and was gone after a radar reset. It
-[read the radar's whole flash](#reading-the-radars-flash). Loading all of #105
-has only been done in an emulator, with the radar's real code, for builds 99
-and 100.
+[read the radar's whole flash](#reading-the-radars-flash). Loading the whole
+program for the points has only been done in an emulator, with the radar's real
+code, for builds 99 and 100.
 
 Code loaded this way is gone after any radar restart, and the radar's firmware
 in flash is never touched. So a crash costs a reset, not a radar.
@@ -173,7 +171,7 @@ radar's memory (CONFIRMED in the code of both builds, which is identical here):
 The program memory can be written while it runs: the memory protection gives
 it read, write and execute (CONFIRMED, `0xF5D8` in build 99).
 
-In the emulator, loading all of #105 took 176 messages:
+In the emulator, loading that program took 176 messages:
 
 | Step | Messages |
 |------|----------|
@@ -239,11 +237,11 @@ private. The sensor reports nothing new while it is being read.
 
 ### Raw points from the stock firmware
 
-Build 100 can already pass on every frame's points, but only while 0x0901 is 1,
-and to its second UART, which the ESP32 can't read. One changed pointer sends
-them over the ESP32's link instead. On 2027-01-01 that gave 100 frames in 15 s
-with none missing, of which 97 arrived undamaged (CONFIRMED, one sensor, empty
-room).
+Builds 99 and 100 can already pass on every frame's points, but only while
+0x0901 is 1, and to the radar's second UART, which the ESP32 can't read. One
+changed pointer sends them over the ESP32's link instead. On 2027-01-01 that
+gave 100 frames in 15 s with none missing, of which 97 arrived undamaged
+(CONFIRMED, one sensor with build 100, empty room).
 
 1. Block the delayed save, as [above](#reading-the-radars-flash), so that the
    changed pointer isn't saved with the settings.
@@ -266,22 +264,25 @@ Per frame, little-endian:
 | Each point, 20 bytes | Five floats: range (m), two angles (rad), speed (m/s), signal strength. The moving points come first |
 | Targets | `0xEEEEEEEE`, count (uint32), `0xF1F2F3F4`, then x and y (floats) for each |
 
-These are the same five values that #105 sends, before the radar filters out
-fixed echoes. The debug text and the radar's normal frames come over the same
-link, so a reader has to tell the three apart. A radar reset undoes the change,
-so it has to be made again after every radar restart. Longer runs, several
-people and other builds haven't been tried.
+The radar hasn't filtered out fixed echoes yet. The debug text and the radar's
+normal frames come over the same link, so a reader has to tell the three apart.
+A radar reset undoes the change, so it has to be made again after every radar
+restart.
 
 The points are as the sensor sees them. The tracker corrects their angles for
 the tilt and the left/right mirror before they are sent, but on a corner mount
 it turns only its own copy by 45°. Without that turn, `x = r·cos(el)·sin(az)` and
 `y = r·cos(el)·cos(az)` are in the same coordinates as the tracks (read from
-the code, `0x5CB6` and `0x2208C`; not yet compared with a person in the room).
+the code, `0x5CB6` and `0x2208C`). On a sensor that looks down by 39.5°, the
+points of people in the room came out 40.0° lower than the same radar's points
+taken before the tracker, and a median of 3 cm beside and 4 cm behind the track
+(CONFIRMED, build 99, wall mount). Mirrored and corner mounts haven't been
+compared yet.
 
 ### Points and reports together
 
 The component's experimental [`radar_debug_points`](configuration.md#radar-debug-text)
-does this, for build 100 in Zone Detection.
+does this, for builds 99 and 100 in Zone Detection.
 
 The first try simply woke both tasks. The points came, and the reports and
 heartbeats stopped (CONFIRMED). Both tasks write to the same UART, and its
@@ -294,13 +295,13 @@ So the tasks have to take turns: tracker, then points, then reports. The end of
 the points task is rewritten to wake the reports, and the tracker to wake only
 the points:
 
-| Order | Address | Bytes | Effect |
-|---|---|---|---|
-| 1 | `0x1B248` | `80` | After its last write, the points task loads the reports' semaphore instead of its own |
-| 2 | `0x1B24C`, then `0x1B24E`, `0x1B24F` | `FB`, `78 FC` | and posts it instead of waiting for it |
-| 3 | `0x1B250`, `0x1B251` | `D0 E7` | then goes back to its start, where it waits for the tracker |
-| 4 | `0x19D00` | `88` | The branch in the tracker that wakes the points task posts the right semaphore |
-| 5 | `0x19CFD` | `D0` | The tracker takes that branch at 0 and 2 instead of at 1 |
+| Order | Build 99 | Build 100 | Bytes | Effect |
+|---|---|---|---|---|
+| 1 | `0x1B8A8` | `0x1B248` | `80` | After its last write, the points task loads the reports' semaphore instead of its own |
+| 2 | `0x1B8AC`, then `0x1B8AE`, `0x1B8AF` | `0x1B24C`, then `0x1B24E`, `0x1B24F` | `FB`, then `D0 FB` in build 99 and `78 FC` in build 100 | and posts it instead of waiting for it |
+| 3 | `0x1B8B0`, `0x1B8B1` | `0x1B250`, `0x1B251` | `D0 E7` | then goes back to its start, where it waits for the tracker |
+| 4 | `0x1A360` | `0x19D00` | `88` | The branch in the tracker that wakes the points task posts the right semaphore |
+| 5 | `0x1A35D` | `0x19CFD` | `D0` | The tracker takes that branch at 0 and 2 instead of at 1 |
 
 They follow the two bytes of the [debug text](protocol.md#radar-debug-text-0x0901).
 The order matters: until the last byte the points task sleeps, so none of the
@@ -309,8 +310,13 @@ code that changes is running. The last byte switches it all on at once. With
 
 On the sensor this gave 499 frames in 75 s with none missing and every point
 equal to the radar's own bytes, and heartbeats at most 1.2 s apart. It also came
-back after each of five radar resets in a row (CONFIRMED, one sensor, hardly
-anybody in the room).
+back after each of five radar resets in a row (CONFIRMED, one sensor with build
+100, hardly anybody in the room).
+
+Build 99 does the same: 1,001 frames in 150 s with one or two people in the
+room, none missing, up to 120 points in one and every point equal to the radar's
+own bytes, heartbeats at most 1.3 s apart, and the points back 6 to 9 s after
+each of three radar resets (CONFIRMED, one sensor).
 
 ## Getting the radar back
 
@@ -418,7 +424,7 @@ been tried:
    sent. The price is that any reset in that minute, a power cut
    included, also erases the live programs, and it costs two flash writes per
    start.
-4. **Keep new code off until a command switches it on**, as #105 does.
+4. **Keep new code off until a command switches it on.**
 
 ## Open questions
 

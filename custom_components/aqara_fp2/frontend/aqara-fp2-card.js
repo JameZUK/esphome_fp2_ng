@@ -4942,7 +4942,7 @@ class AqaraFP2RadarCard extends AqaraFP2Card {
     const since = Date.now() - this._liveAt;
     const mode = this._mode();
     if (mode && mode !== "Zone Detection" && since > 4000) return ["warn", `The viewer needs the operating mode Zone Detection. This sensor runs ${mode}.`];
-    if (sw === "off" && since > 4000) return ["warn", "The switch Radar Debug Text is off. It needs radar firmware build 100.", "start"];
+    if (sw === "off" && since > 4000) return ["warn", "The switch Radar Debug Text is off. It needs radar firmware build 99 or 100.", "start"];
     if (since > 4000) return ["warn", "No text from the radar."];
     return this._model.frame === null ? ["wait", "Waiting for the radar"] : ["live", "Live"];
   }

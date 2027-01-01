@@ -37,6 +37,9 @@ Compared with upstream it:
   seconds, so its map no longer fits. `moved_angle` shows how far it is turned,
   and the `confirm_position` button stores the present position. It can't see a
   turn to the left or right ([configuration.md](configuration.md#sensor-moved)).
+- The radar's [debug text](configuration.md#radar-debug-text), the
+  [radar viewer](dashboard.md#radar-viewer) and its
+  [Echoes](dashboard.md#echoes) also work with radar build 99.
 
 **Fixed**
 
@@ -52,6 +55,10 @@ Compared with upstream it:
 - **Trigger Radar OTA** no longer sends its trigger into a radar that is
   already asking for an image, as when only the ESP32 has restarted after a
   reset. It listens first and starts when the radar asks.
+- Fetching a radar image (the radar update entity, or **Stage Radar
+  Firmware**) could restart the ESP32 on a busy sensor. Nothing else runs
+  while the flash is being erased, and the pauses in between were too short
+  for the main loop. They are longer now, which takes about 6 seconds more.
 
 **Docs**
 
@@ -76,6 +83,9 @@ Compared with upstream it:
   the room for minutes
   ([firmware.md](firmware.md#fw1-tracking-zone-detection),
   [protocol.md](protocol.md)).
+- [Changing the radar's firmware](radar-modding.md): the raw points need no
+  changed radar firmware any more. The page no longer points to a pull request
+  that had one.
 
 ## 2027-01-01: v2.9.0
 

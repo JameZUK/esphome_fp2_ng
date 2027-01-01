@@ -22,8 +22,9 @@ int main(int argc, char **argv) {
   RadarText text;
   int c;
   if (argc > 1 && std::string(argv[1]) == "route") {
-    for (uint8_t i = 0; i < (argc > 2 ? RadarTextRoute::STEPS_WITH_POINTS : RadarTextRoute::STEPS); i++) {
-      const auto step = RadarTextRoute::step(i);
+    const uint8_t build = std::stoi(argv[2]);
+    for (uint8_t i = 0; i < (argc > 3 ? RadarTextRoute::STEPS_WITH_POINTS : RadarTextRoute::STEPS); i++) {
+      const auto step = RadarTextRoute::step(build, i);
       printf("%04x %04x\n", step.attr, step.value);
     }
     return RadarTextRoute::SAVE_BLOCKED;
@@ -71,8 +72,8 @@ def decode(tmp_path_factory: pytest.TempPathFactory):
         out = subprocess.run([folder / "main", str(gap)], input=data, capture_output=True, check=True).stdout.decode("ascii")
         return [(int(at), text) for at, text in (state.split("|", 1) for state in out.split("\x1e")[:-1])]
 
-    def route(*points: str) -> tuple[list[tuple[int, int]], int]:
-        out = subprocess.run([folder / "main", "route", *points], capture_output=True, text=True, check=False)
+    def route(build: int, *points: str) -> tuple[list[tuple[int, int]], int]:
+        out = subprocess.run([folder / "main", "route", str(build), *points], capture_output=True, text=True, check=False)
         return [tuple(int(v, 16) for v in line.split()) for line in out.stdout.splitlines()], out.returncode
 
     run.states = states
@@ -80,36 +81,43 @@ def decode(tmp_path_factory: pytest.TempPathFactory):
     return run
 
 
-TEXT_BYTES = [(0x000083EF, 0xE0), (0x0802D96C, 0x28)]
-
-
-@pytest.mark.parametrize(
-    ("option", "expected"),
-    [
-        ([], TEXT_BYTES),
-        # The task must be changed before the last byte wakes it.
-        (
-            ["points"],
-            [
-                *TEXT_BYTES,
-                # The points' task wakes the reports and starts over: nothing
-                # runs this until the last byte
-                (0x0001B248, 0x80),
-                (0x0001B24C, 0xFB),
-                (0x0001B24E, 0x78),
-                (0x0001B24F, 0xFC),
-                (0x0001B250, 0xD0),
-                (0x0001B251, 0xE7),
-                # The tracker wakes the points' task, and last, at every mode
-                (0x00019D00, 0x88),
-                (0x00019CFD, 0xD0),
-            ],
-        ),
+TEXT_BYTES = {
+    99: [(0x00008497, 0xE0), (0x0802D96C, 0x28)],
+    100: [(0x000083EF, 0xE0), (0x0802D96C, 0x28)],
+}
+# The task must be changed before the last byte wakes it.
+POINTS_BYTES = {
+    99: [
+        # The points' task wakes the reports and starts over: nothing runs this
+        # until the last byte
+        (0x0001B8A8, 0x80),
+        (0x0001B8AC, 0xFB),
+        (0x0001B8AE, 0xD0),
+        (0x0001B8AF, 0xFB),
+        (0x0001B8B0, 0xD0),
+        (0x0001B8B1, 0xE7),
+        # The tracker wakes the points' task, and last, at every mode
+        (0x0001A360, 0x88),
+        (0x0001A35D, 0xD0),
     ],
-)
-def test_route_changes_only_these_bytes(decode, option: list[str], expected: list[tuple[int, int]]) -> None:
+    100: [
+        (0x0001B248, 0x80),
+        (0x0001B24C, 0xFB),
+        (0x0001B24E, 0x78),
+        (0x0001B24F, 0xFC),
+        (0x0001B250, 0xD0),
+        (0x0001B251, 0xE7),
+        (0x00019D00, 0x88),
+        (0x00019CFD, 0xD0),
+    ],
+}
+
+
+@pytest.mark.parametrize("build", [99, 100])
+@pytest.mark.parametrize("points", [[], ["points"]])
+def test_route_changes_only_these_bytes(decode, build: int, points: list[str]) -> None:
     """The commands against what the radar's handlers do with them (docs/protocol.md)."""
-    commands, save_blocked = decode.route(*option)
+    commands, save_blocked = decode.route(build, *points)
     pointer = bytearray(b"\xff" * 4)  # as found on a sensor: anything
     written = []
     for attr, value in commands:
@@ -120,9 +128,25 @@ def test_route_changes_only_these_bytes(decode, option: list[str], expected: lis
         else:
             assert attr == 0x0203 and value <= 0xFF
             written.append((int.from_bytes(pointer, "little") + 7, value))
-    assert written == expected
+    assert written == TEXT_BYTES[build] + (POINTS_BYTES[build] if points else [])
     # The save is blocked by the first write, straight after the pointer is set.
     assert [attr for attr, _ in commands[:save_blocked]] == [0x0152] * 4 + [0x0203]
+
+
+def test_build_99_has_this_code() -> None:
+    """What the changes meet, in the radar image that the repository has."""
+    image = (COMPONENT.parent.parent / "backup" / "radar_firmware.bin").read_bytes()
+
+    def code(address: int, size: int) -> str:
+        return image[0x12008 + address :][:size].hex()
+
+    assert code(0x8497, 1) == "d1"  # BNE
+    # LDR r0, [r4, #0x184]; MOV r1, r6; BL 0x10200 (wait); then the list of targets
+    assert code(0x1B8A6, 12) == "d4f88401" + "3146" + "f4f7a8fc" + "b4f8"
+    # BNE 0x1A2D6; LDR r0, [r4, #0x184]; B 0x1A2DA
+    assert code(0x1A35C, 8) == "bbd1" + "d4f88401" + "bae7"
+    # There: LDR r0, [r4, #0x180]; BL 0x17050 (post), which wakes the reports
+    assert code(0x1A2D6, 8) == "d4f88001" + "fcf7b9fe"
 
 
 def test_one_radar_frame(decode) -> None:

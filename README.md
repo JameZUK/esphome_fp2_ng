@@ -109,7 +109,7 @@ Forked from [hansihe/esphome_fp2](https://github.com/hansihe/esphome_fp2).
   side view, and the things that keep echoing when nobody is there.
 - **Log:** every line the radar prints, to filter, search and save.
 - Nothing is recorded, and the radar only sends this while the card is open. It
-  needs radar build 100
+  needs radar build 99 or 100
   ([set it up](docs/dashboard.md#set-up-the-viewer)).
 
 **History and patterns**
@@ -310,8 +310,8 @@ Each of these made the project better:
   recovers from lost radar reports and from radar restarts, zone edits that
   stay with their zone, corner mounts on the map, entrances that are large
   enough, the right way round for approaching and receding, and sharp bug
-  reports. Also how to
-  [change the radar's own firmware](docs/radar-modding.md)
+  reports. Also the idea for the radar's
+  [raw points](docs/dashboard.md#echoes)
   ([#105](https://github.com/JameZUK/esphome_fp2_ng/pull/105))
   ([#82](https://github.com/JameZUK/esphome_fp2_ng/pull/82)–[#95](https://github.com/JameZUK/esphome_fp2_ng/pull/95),
   [#107](https://github.com/JameZUK/esphome_fp2_ng/issues/107)–[#117](https://github.com/JameZUK/esphome_fp2_ng/pull/117))

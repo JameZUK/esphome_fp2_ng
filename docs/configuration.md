@@ -794,8 +794,8 @@ is open and off when it goes. The rest of this section is about reading the
 text without the card.
 
 The switch needs the **Zone Detection** operating mode on radar firmware build
-100, and `radar_reset_pin`. Anywhere else it turns itself off again, and the
-log says why.
+99 or 100, and `radar_reset_pin`. Anywhere else it turns itself off again, and
+the log says why.
 
 While it is on, the radar sends its own debug text next to its normal reports:
 presence, zones and people counts keep working. The ESPHome log then shows:
@@ -829,8 +829,8 @@ echo it picks out of a frame, with its place, speed and strength, for the
 viewer's [Echoes](dashboard.md#echoes) view. In the text each frame then has a
 line `Points <frame> <moving> <still> <data>`. It takes eight more changed bytes
 in the radar's memory, and presence, zones and people counts go on with it. So
-far it has been tried on one sensor, for minutes at a time, with hardly anybody
-in the room.
+far it has been tried on two sensors, one with each of the two builds, for
+minutes at a time.
 
 The switch doesn't change what the radar detects, and it writes nothing to the
 radar's flash. The radar can send its text to the ESP32 or its reports, but not
