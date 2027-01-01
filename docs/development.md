@@ -306,4 +306,6 @@ YAML and listens only while its switch is on.
   `MODE NORMAL`, `RESET RADAR` and `REBOOT ESP` need `commands: true`.
 - **Backpressure.** The device never blocks its main loop: a client more than
   16 KB behind is dropped.
+- **Dead clients.** An idle client may stay. The device sends TCP keepalives
+  and drops a client whose machine hasn't answered for 60 s.
 

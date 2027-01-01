@@ -103,6 +103,10 @@ Compared with upstream it:
   state as before (`keep`), `unknown` or `off`
   ([configuration.md](configuration.md#when-the-radar-is-lost), issue #111).
   The card says Unknown when presence is unknown or unavailable; it said Clear.
+- A debug client that vanished in raw mode without closing its connection, such
+  as a laptop that goes to sleep, left the sensor without presence. The sensor
+  now drops a client after about a minute without an answer, and raw mode ends
+  with the last client (issue #109).
 
 ## 2026-12-29: v2.7.1
 
