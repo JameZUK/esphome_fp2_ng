@@ -155,8 +155,9 @@ means the radar tracks only one of them
 
 ### Map edits from the card disappeared
 Changing a grid (or a zone's sensitivity) in YAML discards the saved copy of
-that grid at the next boot, so the newer edit wins. **Reset to YAML** in the
-editor forgets every saved grid.
+that grid at the next boot, so the newer edit wins. A zone with a new `id`
+starts as in the YAML. **Reset to YAML** in the editor forgets every saved
+grid.
 
 ## Sleep Monitoring
 

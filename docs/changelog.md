@@ -125,6 +125,11 @@ Compared with upstream it:
   people who came in appeared up to 2 s late. It now marks at least 4 cells
   along the wall and 2 across it, one row on each side. For entrances made
   earlier, press the button on the door again (issue #110).
+- The name, type and color that the card saves for a zone went by the zone's
+  number, so adding or removing a YAML zone gave them to another one. They now
+  go by the zone's `id`, or by the slot number, and so do its area and
+  sensitivity. Flash this version before you change the zones: its first start
+  takes over what is saved, by the numbers the zones have then (issue #108).
 
 ## 2026-12-29: v2.7.1
 

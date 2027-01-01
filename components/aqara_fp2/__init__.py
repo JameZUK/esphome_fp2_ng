@@ -877,6 +877,8 @@ async def to_code(config):
             cg.add(var.set_names(*zone_card_names(zone_conf, i)))
             if CONF_SLOT in zone_conf:
                 cg.add(var.set_slot(zone_conf[CONF_SLOT]))
+            elif getattr(zone_conf[CONF_ID], "is_manual", False):
+                cg.add(var.set_yaml_id(zone_conf[CONF_ID].id))
             if ZONE_TYPES[zone_conf.get(CONF_ZONE_TYPE, "none")][0]:
                 cg.add(var.set_type(ZONE_TYPES[zone_conf[CONF_ZONE_TYPE]][0]))
 
