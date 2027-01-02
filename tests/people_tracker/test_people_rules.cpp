@@ -891,15 +891,32 @@ static void side_by_side(float half_width, int people) {
   s.empty();
   auto tail = walks({0, 2}, 1);
   tail.points = 4;
-  tail.strength = 150;
-  s.play(14, {walks({-half_width, 1.6f}, 1), walks({half_width, 1.6f}, 1), tail});
+  tail.strength = 160;
+  s.play(12, {walks({-half_width, 1.6f}, 1), walks({half_width, 1.6f}, 1), tail});
   CHECK(s.count() == 1);
-  const Place a{-0.33f, 3.55f}, b{0.33f, 3.55f};
+  const Place a{-0.33f, 3.25f}, b{0.33f, 3.25f};
   for (int i = 0; i < 8; i++) {
     s.play(2, {still(a, 2), still(b, 2)});
     s.play(8, {sits(a, 8), sits(b, 8)});
   }
   CHECK(s.count() == people);
+}
+
+// Whoever walks in throws weak false points to both sides. They are no second person.
+static void weak_sides() {
+  Stage s("false points on both sides of a visitor");
+  s.door({0, 1.6f});
+  s.empty();
+  auto left = walks({-0.45f, 1.6f}, 1), right = walks({0.45f, 1.6f}, 1);
+  left.points = right.points = 6;
+  left.strength = right.strength = 120;
+  s.play(14, {walks({0, 1.6f}, 1), left, right});
+  const Place a{-0.33f, 3.55f}, b{0.33f, 3.55f};
+  for (int i = 0; i < 8; i++) {
+    s.play(2, {still(a, 2), still(b, 2)});
+    s.play(8, {sits(a, 8), sits(b, 8)});
+  }
+  CHECK(s.count() == 1);
 }
 
 // Two visitors missed the marked door and went quiet together. Someone
@@ -920,6 +937,441 @@ static void next_guest() {
   chest.spread = 0.12f;
   s.play(60, {chest});
   CHECK(s.count() == 1 && s.at(bed));
+}
+
+// A place on the map, so far to the side of on_line(), towards the middle.
+static Place beside_line(float side, float y) {
+  if (mount == people::WALL)
+    return {0.25f - side, y};
+  const float sign = mount == people::LEFT_CORNER ? 1 : -1, x = sign * (1.75f - side);
+  return {(x - 4 * sign + sign * y) * 0.70710678f, (y - sign * (x - 4 * sign)) * 0.70710678f};
+}
+
+// Somebody walks along a line on the map, in so many frames.
+static Cloud along(Place from, Place to, int frames) {
+  const float time = (frames - 1) * people::FRAME;
+  return walks(from, (to.y - from.y) / time, (to.x - from.x) / time);
+}
+
+// The room ends at 3 m. Its door is there, in the column of on_line().
+static void door_in_far_wall(Stage &s) {
+  far_wall(s);
+  s.door(on_line(2.75f));
+  s.empty();
+}
+
+// One comes in by that door and sits down there. Weak points, so that lies_down() is
+// not measured against a place they had before.
+static Cloud sitter() { return sits(on_line(1.5f), 14, 120); }
+static void comes_in(Stage &s, int frames) {
+  s.play(14, {along(on_line(3.2f), on_line(1.6f), 14)});
+  s.play(frames, {still(on_line(1.5f)), sitter()});
+}
+
+// They lie down: two places that could just as well be two people side by side.
+static void lies_down(Stage &s) {
+  const Place p = on_line(1.5f);
+  const float r = hypotf(p.x, p.y), x = 0.33f * p.y / r, y = -0.33f * p.x / r, strength = 300 * powf(3 / r, 4);
+  const Place a{p.x - x, p.y - y}, b{p.x + x, p.y + y};
+  for (int i = 0; i < 12; i++) {
+    s.play(2, {still(a, 2), still(b, 2), sits(a, 8, strength), sits(b, 8, strength)});
+    s.play(8, {sits(a, 8, strength), sits(b, 8, strength)});
+  }
+}
+
+// The door of the empty room is open, and somebody walks past outside. They
+// have not come in, so the next one to do so is alone when they lie down.
+static void passer_by() {
+  Stage s("somebody walks past the open door");
+  door_in_far_wall(s);
+  const Place door = on_line(3.5f);
+  const float r = hypotf(door.x, door.y), x = door.y / r, y = -door.x / r;
+  s.play(18, {along({door.x - 0.6f * x, door.y - 0.6f * y}, {door.x + 1.7f * x, door.y + 1.7f * y}, 18)});
+  s.play(60);
+  CHECK(s.count() == 0);
+  comes_in(s, 60);
+  lies_down(s);
+  CHECK(s.count() == 1);
+}
+
+// A visitor looks in and goes again. Whoever lies there is one person, as before.
+static void looks_in() {
+  Stage s("a visitor looks in and goes again");
+  door_in_far_wall(s);
+  comes_in(s, 60);
+  const auto a = sitter();
+  s.play(10, {a, along(on_line(3.4f), on_line(2.3f), 10)});
+  CHECK(s.count() == 2);
+  s.play(10, {a, along(on_line(2.3f), on_line(3.4f), 10)});
+  s.play(20, {a});
+  lies_down(s);
+  CHECK(s.count() == 1);
+}
+
+// Somebody, or a reflection, comes in by the door, goes to and fro and is not
+// seen any more. Who was there for a while is somebody, and may still be there.
+static void comes_and_vanishes(int turns, int people) {
+  Stage s(people == 2 ? "a visitor is hidden from view" : "a reflection comes in by the door");
+  door_in_far_wall(s);
+  comes_in(s, 60);
+  const auto a = sitter();
+  const Place b = beside_line(1.2f, 2), c = beside_line(2, 2);
+  s.play(14, {a, along(on_line(3.4f), b, 14)});
+  for (int i = 0; i < turns; i++)
+    s.play(10, {a, i % 2 ? along(c, b, 10) : along(b, c, 10)});
+  s.play(12, {a, stirs(c)});
+  CHECK(s.count() == 2);
+  s.play(50, {a});
+  CHECK(s.count() == 1);
+  lies_down(s);
+  CHECK(s.count() == people);
+}
+
+// Two come in arm in arm, as one for the radar, and part. That is soon after
+// they came. Later on it is the arm of somebody who came in alone.
+static void part_soon(int wait, int people) {
+  Stage s(people == 2 ? "two come in close together and part" : "an arm moves beside a sitter");
+  door_in_far_wall(s);
+  comes_in(s, wait);
+  s.play(20, {still(on_line(1.5f)), sitter(), stirs(beside_line(1.1f, 1.5f))});
+  CHECK(s.count() == people);
+}
+
+// Nobody else has come in by the door. But whoever walks past somebody is seen
+// to do so, and then they are somebody else all the same.
+static void walks_past(float way, int people) {
+  Stage s(people == 2 ? "somebody missed at the door walks past" : "something moves beside a sitter");
+  door_in_far_wall(s);
+  comes_in(s, 110);
+  s.play(18, {still(on_line(1.5f)), sitter(), along(beside_line(0.85f, 1.5f - way / 2), beside_line(0.85f, 1.5f + way / 2), 18)});
+  CHECK(s.count() == people);
+}
+
+// Somebody close to the radar moves. Their echo from the floor behind them
+// lies farther away in the same direction, and deeper than the floor.
+static void echo_behind(float y, float times, float aside, float slope, float deeper, int people, const char *why) {
+  Stage s(why);
+  const float far = y * times;
+  s.play(20, {stirs({0, y, slope * y}), stirs({far * sinf(aside), far * cosf(aside), (slope - deeper) * far})});
+  CHECK(s.count() == people);
+}
+
+static void echoes_behind() {
+  echo_behind(1.5f, 2, 0, -0.8f, 0, 1, "an echo from the floor behind");
+  echo_behind(2.1f, 2, 0, -0.8f, 0, 2, "farther from the radar");
+  echo_behind(1.75f, 1.7f, 0, -0.9f, 0, 2, "somebody right behind another one");
+  echo_behind(1.5f, 2, 0.14f, -0.8f, 0, 1, "an echo a little to the side");
+  echo_behind(1.5f, 2, 0.22f, -0.8f, 0, 2, "somebody to the side");
+  echo_behind(1.5f, 2, 0, -0.8f, -0.04f, 1, "an echo from a little higher up");
+  echo_behind(1.5f, 2, 0, -0.8f, -0.06f, 2, "somebody higher up");
+  echo_behind(1.0f, 2, 0, -0.85f, 0, 1, "an echo below the floor");
+  echo_behind(1.0f, 2, 0, -0.65f, 0, 2, "somebody on the floor");
+}
+
+// A wall beside somebody who walks shows them a second time for a moment: as far
+// from the radar, and as fast. A real neighbour is soon ahead or behind.
+static void copy_beside(float farther, float aside, float slower, int frames, int people, const char *why) {
+  Stage s(why);
+  const float v = -0.6f, y = 4 + 10 * people::FRAME * v;
+  s.play(10, {walks({0, 4}, v)});
+  s.play(frames, {walks({0, y}, v), walks({aside, sqrtf((y + farther) * (y + farther) - aside * aside)}, v + slower)});
+  CHECK(s.count() == people);
+}
+
+static void copies_beside() {
+  copy_beside(0, 0.85f, 0, 15, 1, "the same one again in a wall");
+  copy_beside(0, 0.85f, 0, 24, 2, "still there after three seconds");
+  copy_beside(0.18f, 0.85f, 0, 15, 1, "a copy a little farther away");
+  copy_beside(0.32f, 0.85f, 0, 15, 2, "somebody one step behind");
+  copy_beside(0, 1.15f, 0, 15, 2, "somebody at arm's length");
+  copy_beside(-0.2f, 0.85f, 0.33f, 7, 1, "a copy, a little slower");
+  copy_beside(-0.2f, 0.85f, 0.48f, 7, 2, "somebody slower");
+}
+
+// The mirror on the wall opposite the door shows whoever comes in before the
+// radar sees them: as somebody who comes towards it from behind that wall.
+static void mirror() {
+  Stage s("a mirror opposite the door");
+  far_wall(s);
+  s.door(on_line(0.75f));
+  s.empty();
+  s.play(8, {along(on_line(4.6f), on_line(3.8f), 8)});
+  const auto image = along(on_line(3.7f), on_line(3.1f), 8), person = along(on_line(0.6f), on_line(1.5f), 8);
+  s.play(8, {image, person});
+  CHECK(s.count() == 1 && s.at(on_line(1.5f)));
+}
+
+// Somebody stands outside the open door for half a minute. They don't come in.
+static void waits_outside() {
+  Stage s("somebody waits outside the open door");
+  door_in_far_wall(s);
+  s.play(8, {stirs(on_line(3.5f))});
+  s.play(200, {still(on_line(3.5f), 8), sits(on_line(3.5f))});
+  s.play(60);
+  comes_in(s, 60);
+  lies_down(s);
+  CHECK(s.count() == 1);
+}
+
+// Somebody leans against the wall, and the radar sees them behind it for a
+// moment. They have neither left nor come in, so an arm is still an arm.
+static void leans_on_wall() {
+  Stage s("somebody leans against the wall");
+  far_wall(s);
+  s.door(on_line(0.75f));
+  s.empty();
+  const auto a = still(on_line(2.7f)), b = sits(on_line(2.7f));
+  s.play(16, {along(on_line(0.6f), on_line(2.7f), 16)});
+  s.play(110, {a, b});
+  s.play(12, {stirs(on_line(3.4f))});
+  s.play(10, {stirs(on_line(2.7f))});
+  s.play(20, {a, b, stirs(beside_line(1.1f, 2.7f))});
+  CHECK(s.count() == 1);
+}
+
+// One person comes in as two places, which soon run together.
+static void double_entry() {
+  Stage s("a double image comes in by the door");
+  s.door({-0.7f, 2.5f});
+  s.door({0.7f, 2.5f});
+  s.empty();
+  s.play(5, {stirs({-0.7f, 2.5f}), stirs({0.7f, 2.5f})});
+  approach(s, 1.4f, 0.5f, 5);
+  s.play(50, {stirs({-0.25f, 2.5f}, 8), stirs({0.25f, 2.5f}, 8)});
+  CHECK(s.count() == 1);
+  const Place a{-0.33f, 2.5f}, b{0.33f, 2.5f};
+  for (int i = 0; i < 12; i++) {
+    s.play(2, {still(a, 2), still(b, 2), sits(a, 8), sits(b, 8)});
+    s.play(8, {sits(a, 8), sits(b, 8)});
+  }
+  CHECK(s.count() == 1);
+}
+
+// The same in the doorway: one place inside, one outside.
+static void in_the_doorway() {
+  Stage s("a double image in the doorway");
+  door_in_far_wall(s);
+  s.play(6, {stirs(on_line(3.7f))});
+  s.play(6, {stirs(on_line(3.7f)), stirs(on_line(2.4f))});
+  s.play(5, {along(on_line(3.6f), on_line(3.3f), 5), along(on_line(2.5f), on_line(2.8f), 5)});
+  s.play(55, {stirs(on_line(3.3f), 8), stirs(on_line(2.8f), 8)});
+  CHECK(s.count() <= 1);
+  s.play(12, {along(on_line(3.2f), on_line(1.6f), 12)});
+  s.play(60, {still(on_line(1.5f)), sitter()});
+  lies_down(s);
+  CHECK(s.count() == 1);
+}
+
+// First seen behind a wall, but they stay: no echo. So they leave as anybody else.
+static void no_echo() {
+  Stage s("first seen beyond a wall, then goes");
+  far_wall(s);
+  s.door(on_line(0.75f));
+  s.empty();
+  for (float y = 4.25f; y > 2; y -= 0.12f)
+    s.play(1, {stirs(on_line(y))});
+  s.play(97, {still(on_line(1.9f)), sits(on_line(1.9f))});
+  CHECK(s.count() == 1);                 // the account has just been corrected: nobody is an echo any more
+  s.play(53, {still(on_line(1.9f)), sits(on_line(1.9f))});
+  CHECK(s.count() == 1);
+  s.play(12, {along(on_line(1.9f), on_line(0.6f), 12)});
+  s.play(30);
+  CHECK(s.count() == 0);
+  s.play(10, {along(on_line(0.7f), on_line(1.5f), 10)});
+  s.play(60, {still(on_line(1.5f)), sitter()});
+  lies_down(s);
+  CHECK(s.count() == 1);
+}
+
+// Out of view for a moment, then seen in another place. The chair they had can
+// still give a few points: nobody is missing.
+static void old_chair() {
+  Stage s("the chair somebody had before");
+  door_in_far_wall(s);
+  comes_in(s, 20);
+  for (int i = 0; i < 18; i++)
+    s.play(10, {i % 2 ? along(beside_line(0.8f, 1.5f), on_line(1.5f), 10) : along(on_line(1.5f), beside_line(0.8f, 1.5f), 10)});
+  s.play(20, {still(on_line(1.5f)), sitter()});
+  s.play(60);
+  CHECK(s.count() == 0);
+  const auto a = stirs(beside_line(2.1f, 2));
+  s.play(20, {a});
+  s.play(20, {a, still(on_line(1.5f)), sitter()});
+  CHECK(s.count() == 1);
+}
+
+// Everybody who has come in is there. Then points beside somebody are a part of
+// them. Farther away somebody was missed at the door.
+static void beside_sitter(float side, int people) {
+  Stage s(people == 2 ? "somebody missed at the door sits down" : "a leg beside a sitter");
+  door_in_far_wall(s);
+  comes_in(s, 60);
+  const Place b = beside_line(side, 1.5f);
+  s.play(90, {still(on_line(1.5f)), sitter(), still(b, 4), sits(b, 14, 120)});
+  CHECK(s.count() == people);
+}
+
+// Somebody walks about. What gives still points near them all the while is no
+// second person, as nobody else has come in.
+static void walks_about() {
+  Stage s("something gives points where somebody walks about");
+  door_in_far_wall(s);
+  comes_in(s, 20);
+  const Place a = on_line(1.5f), b = beside_line(0.7f, 1.5f);
+  for (int i = 0; i < 12; i++)
+    s.play(10, {i % 2 ? along(b, a, 10) : along(a, b, 10), sits(beside_line(1.6f, 1.5f), 14, 120)});
+  CHECK(s.count() == 1);
+}
+
+// Somebody stands still in front of the door for so long that they are let go. When
+// they stir again there, nobody has come in.
+static void by_the_coats() {
+  Stage s("somebody stops in front of the door");
+  door_in_far_wall(s);
+  comes_in(s, 20);
+  const Place a = on_line(1.5f), b = beside_line(0.8f, 1.5f), door = on_line(2.6f);
+  for (int i = 0; i < 18; i++)
+    s.play(10, {i % 2 ? along(b, a, 10) : along(a, b, 10)});
+  s.play(10, {along(a, door, 10)});
+  s.play(12, {stirs(door)});
+  s.play(60);
+  CHECK(s.count() == 0);
+  s.play(12, {stirs(door)});
+  s.play(10, {along(door, a, 10)});
+  s.play(60, {still(a), sitter()});
+  lies_down(s);
+  CHECK(s.count() == 1);
+}
+
+// No walls are drawn in this map, only a door. A visitor comes and goes by it.
+static void no_walls() {
+  Stage s("a visitor goes again, no walls in the map");
+  const Place door{0, 2}, a{-1.5f, 2.8f};
+  s.door(door);
+  s.empty();
+  s.play(14, {along(door, a, 14)});
+  s.play(60, {still(a), sits(a, 14, 120)});
+  s.play(10, {sits(a, 14, 120), along(door, {1.2f, 2.5f}, 10)});
+  s.play(30, {sits(a, 14, 120), stirs({1.2f, 2.5f})});
+  CHECK(s.count() == 2);
+  s.play(10, {sits(a, 14, 120), along({1.2f, 2.5f}, door, 10)});
+  s.play(30, {sits(a, 14, 120)});
+  CHECK(s.count() == 1);
+  const float r = hypotf(a.x, a.y), x = 0.33f * a.y / r, y = -0.33f * a.x / r;
+  for (int i = 0; i < 12; i++) {
+    s.play(2, {still({a.x - x, a.y - y}, 2), still({a.x + x, a.y + y}, 2), sits({a.x - x, a.y - y}, 8), sits({a.x + x, a.y + y}, 8)});
+    s.play(8, {sits({a.x - x, a.y - y}, 8), sits({a.x + x, a.y + y}, 8)});
+  }
+  CHECK(s.count() == 1);
+}
+
+// One of two who are close together goes, and the wrong track goes with them. The
+// one who stayed is not the same as somebody's arm.
+static void wrong_track() {
+  Stage s("one goes, the other one is seen again");
+  door_in_far_wall(s);
+  comes_in(s, 60);
+  const auto a = still(on_line(1.5f)), b = sitter();
+  s.play(10, {a, b, along(on_line(3.4f), on_line(2.4f), 10)});
+  s.play(120, {a, b, stirs(on_line(2.4f))});
+  s.play(10, {a, b, along(on_line(2.4f), on_line(3.6f), 10)});
+  s.play(12, {a, b});
+  CHECK(s.count() == 1);
+  s.play(24, {a, b, stirs(beside_line(1.1f, 1.5f))});
+  CHECK(s.count() == 2);
+}
+
+// Two share a seat, and one of them goes out by the door. One is left, and that
+// is one person when they lie down.
+static void one_of_two_leaves() {
+  Stage s("one of two on a shared seat leaves by the door");
+  door_in_far_wall(s);
+  comes_in(s, 60);
+  const auto a = still(on_line(1.5f)), b = sitter();
+  s.play(14, {a, b, along(on_line(3.4f), beside_line(0.9f, 1.5f), 14)});
+  s.play(30, {a, b, stirs(beside_line(0.9f, 1.5f))});
+  s.play(7, {stirs(on_line(1.5f), 6), along(beside_line(0.9f, 1.5f), beside_line(0.15f, 1.5f), 7)});
+  s.play(30, {stirs(on_line(1.5f), 6), stirs(beside_line(0.15f, 1.5f), 6)});
+  s.play(240, {a, b});
+  CHECK(s.count() == 2);
+  s.play(14, {a, b, along(on_line(1.5f), on_line(3.6f), 14)});
+  s.play(40, {a, b});
+  CHECK(s.count() == 1 && s.at(on_line(1.5f)));
+  lies_down(s);
+  CHECK(s.count() == 1);
+}
+
+// The same on a sofa, where the two have only one track from the beginning.
+static void one_of_two_on_the_sofa() {
+  Stage s("one of two on a sofa leaves by the door");
+  s.door({0, 1.6f});
+  s.empty();
+  s.play(14, {walks({-0.29f, 1.6f}, 1), walks({0.29f, 1.6f}, 1)});
+  const Place a{-0.33f, 3.55f}, b{0.33f, 3.55f};
+  const auto sofa = [&] {
+    for (int i = 0; i < 12; i++) {
+      s.play(2, {still(a, 2), still(b, 2), sits(a, 8), sits(b, 8)});
+      s.play(8, {sits(a, 8), sits(b, 8)});
+    }
+  };
+  sofa();
+  CHECK(s.count() == 2);
+  s.play(14, {still(b, 2), sits(b, 8), along(a, {0, 1.6f}, 14)});
+  s.play(60, {still(b, 2), sits(b, 8)});
+  CHECK(s.count() == 1);
+  sofa();
+  CHECK(s.count() == 1);
+}
+
+// Two come to the door shoulder to shoulder, as one track. One walks on, the other
+// one stops in the door and follows, or is a step behind from the beginning. That is
+// two people, not two and one more. And it is certain: if one is lost from view at
+// once, they are still there.
+static void part_at_the_door(bool stops, bool lost) {
+  Stage s(stops ? (lost ? "one of two stops in the door and is lost" : "one of two stops in the door")
+                : (lost ? "one of two comes a step behind and is lost" : "one of two comes a step behind"));
+  door_in_far_wall(s);
+  const Place a = on_line(1.5f), chair = beside_line(1.6f, 2);
+  const auto way = [](float side, float y, float to_side, float to_y, int frames) { return along(beside_line(side, y), beside_line(to_side, to_y), frames); };
+  if (stops) {
+    const Place door = beside_line(-0.2f, 2.7f);
+    s.play(6, {way(0.4f, 3.5f, 0.4f, 2.8f, 6), way(-0.4f, 3.5f, -0.4f, 2.8f, 6)});
+    s.play(10, {way(0.4f, 2.65f, 0, 1.5f, 10), stirs(door)});
+    s.play(12, {still(a), sitter(), along(door, chair, 12)});
+  } else {
+    s.play(4, {way(-0.29f, 3.5f, -0.29f, 3.14f, 4)});
+    s.play(14, {way(-0.29f, 3.02f, -0.94f, 1.46f, 14), way(0.29f, 3.5f, 0.94f, 1.94f, 14)});
+    s.play(7, {way(-0.84f, 1.46f, -0.1f, 1.5f, 7), way(1, 1.95f, 1.5f, 2, 7)});
+  }
+  s.play(20, {still(a), sitter(), stirs(chair)});
+  CHECK(s.count() == 2);
+  if (!lost)
+    s.play(12, {still(a), sitter(), along(chair, on_line(3.4f), 12)});
+  s.play(60, {still(a), sitter()});
+  CHECK(s.count() == 1);
+  lies_down(s);
+  CHECK(s.count() == (lost ? 2 : 1));
+}
+
+// A visitor keeps still at the door for so long that they count as gone, is seen
+// there again, and goes. That is one visitor less, not two: the sleeper is still there.
+static void seen_again_at_the_door() {
+  Stage s("a visitor is seen again at the door and goes");
+  door_in_far_wall(s);
+  const Place bed = beside_line(1.9f, 1.5f), door = on_line(2.65f), there = on_line(1.4f);
+  const auto a = still(bed), b = sits(bed, 14, 120);
+  s.play(18, {along(on_line(3.3f), bed, 18)});
+  s.play(240, {a, b});
+  s.play(12, {a, b, along(on_line(3.4f), there, 12)});
+  s.play(20, {a, b, stirs(there)});
+  s.play(10, {a, b, along(there, door, 10)});
+  s.play(12, {a, b});
+  CHECK(s.count() == 1);
+  s.play(30, {a, b, still(door), sits(door)});
+  CHECK(s.count() == 2);
+  s.play(6, {a, b, along(door, on_line(3.5f), 6)});
+  s.play(60);
+  CHECK(s.count() == 1);
 }
 
 int main(int argc, char **argv) {
@@ -1011,7 +1463,39 @@ int main(int argc, char **argv) {
     stayed(0.40f, 1.6f, 3);
     side_by_side(0.20f, 1);
     side_by_side(0.29f, 2);
+    weak_sides();
     next_guest();
+    passer_by();
+    looks_in();
+    comes_and_vanishes(9, 1);
+    comes_and_vanishes(17, 2);
+    part_soon(59, 2);
+    part_soon(100, 1);
+    walks_past(0.95f, 1);
+    walks_past(1.3f, 2);
+    echoes_behind();
+    copies_beside();
+    mirror();
+    waits_outside();
+    leans_on_wall();
+    double_entry();
+    in_the_doorway();
+    no_echo();
+    old_chair();
+    walks_about();
+    by_the_coats();
+    no_walls();
+    wrong_track();
+    one_of_two_leaves();
+    one_of_two_on_the_sofa();
+    part_at_the_door(true, false);
+    part_at_the_door(true, true);
+    part_at_the_door(false, false);
+    if (m == people::WALL)               // from a corner they are seen apart too soon for that to be certain
+      part_at_the_door(false, true);
+    seen_again_at_the_door();
+    beside_sitter(1.1f, 1);
+    beside_sitter(2, 2);
   }
   if (failures)
     printf("%d failed\n", failures);

@@ -96,12 +96,15 @@ line more for every frame of the radar, 6.7 a second, while somebody is there:
 - **Which entrances are doors:** those that reach into the room. So it does no
   harm to draw more of them beyond the walls, where they help the radar let go
   of people. Somebody who turns up beyond a wall, more than 1.8 m from every
-  door, hasn't come in: that is an echo.
+  door, hasn't come in. A mirror opposite a door shows whoever comes in like
+  that. Such an echo is dropped as soon as somebody has come in.
 - **The same doors tell how many people can be there.** Whoever comes in adds
   one, whoever leaves takes one away. The legs of somebody who lies down look
   like a second person, but only one came in, so it stays at one. And somebody
   who is hidden by another person isn't given up while there are no more than
-  that. It knows the number once the room has been empty for two minutes.
+  that. It knows the number once the room has been empty for two minutes. People
+  who walk past outside an open door don't change it. So draw the walls: without
+  excluded cells, the tracker doesn't know what is outside.
 - **Interference:** points there are ignored, so it is blind there. Mark no
   more than the thing that moves. Within 50 cm of it, only people who walk are
   found, as machines reach further than they look.
@@ -153,6 +156,8 @@ Where it is wrong:
   for one such pair at a time.
 - **Two who come in less than half a metre apart** into an empty room can count
   as one until they have been apart. To the tracker only one came in.
+- **Somebody in a doorway** between two rooms with a sensor each can count in
+  both.
 - **One who lies down can count as two** when it isn't known how many came in:
   without doors, drawn or learned, or when the sensor started while somebody
   was there.
@@ -205,6 +210,10 @@ settings as well. In the morning after it, which wasn't used, it was 92 % and
 All of these were recorded before the radar's own firmware could send its points
 to the ESP32. A changed one sent them then, the same points in a shorter form.
 
+**One person alone at home,** with the same ten sensors, for seven and a half
+hours: the ten numbers added up to one for 97 % of the time, and with the
+radar's own tracker for 61 %. This one was used too.
+
 **With invented people,** in the tests that come with it
 ([tests/people_tracker](../tests/people_tracker/README.md)):
 
@@ -232,7 +241,11 @@ Every person is a track with a place, a speed and a number. For each frame
    those, and they don't pull a track along.
 3. Moving points that belong to nobody start a new track. It counts once it has
    had enough points and doesn't look like a reflection. Those are weaker and
-   farther away than their source, and move only while it does.
+   farther away than their source, and move only while it does. Two kinds are
+   known by their place. Behind somebody close to the sensor there can be an
+   echo, in the same direction and deeper than the floor. And somebody who walks
+   can show once more for a moment, up to a metre to the side, at the same
+   distance and just as fast.
 4. In every tenth frame, the still points tell who is still there. Many of them
    in one spot are running water, not a person. But the chest of somebody asleep
    looks the same, so that holds only for more people than came in. They also
@@ -254,8 +267,12 @@ Every person is a track with a place, a speed and a number. For each frame
 7. How many there can be is counted at the doors. Nobody appears in the middle
    of a room. A track that comes in adds one, or two if its moving points lie so
    wide across its way that it may be two people side by side. One that leaves
-   through a door takes one away. If more people than that are seen in places of
-   their own for 15 s, somebody was missed at the door, and the number goes up.
+   through a door takes one away, and so does one that is lost within 30 s of
+   coming in: that was nobody. When everybody who came in is accounted for,
+   somebody who turns up beside one of them is a part of that one, unless they
+   walk more than a metre, or somebody has just come in or left. If more people
+   than that are seen in places of their own for 15 s, somebody was missed at the
+   door, and the number goes up.
 
 The numbers it goes by are in `struct Numbers` in
 `components/aqara_fp2_people_tracker/people_tracker.h`, each with what it

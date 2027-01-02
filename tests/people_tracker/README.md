@@ -56,6 +56,11 @@ failures print.
    some leeway, especially when a change could move a decision by one frame
    or one look. Check both a near miss and a clear case when possible.
 
+To see how many have come in as far as the tracker knows, let somebody lie down:
+`lies_down(s)` gives two places that could just as well be two people side by
+side, and the count says 2 only if so many can be there. `door_in_far_wall(s)`
+and `comes_in(s, frames)` make the room for it.
+
 For example, a reader who was already there at startup might turn a page
 between two looks.
 
@@ -161,8 +166,8 @@ worse in a real room: try it on a real sensor as well.
 
 ## What the tests can't hold
 
-With a number 30 % smaller or a third larger, some test fails for all but five of
-them. Those five:
+With a number 30 % smaller or a third larger, some test fails for all but six of
+them. Those six:
 
 - **`stir_n`, `rest_n`:** they count points in a frame and frames between looks,
   and mean "at least 3". 30 % less is still 3, and anything above 3 is 4. A test
@@ -172,6 +177,8 @@ them. Those five:
   30 % at once.
 - **`again`:** lower makes no difference, because the first good frame already
   counts as one.
+- **`fade_v`:** a third more changes next to nothing. At 1.8 times as much, people
+  under a blanket are lost.
 
 `fade` and `fades` are held, but a third more takes them above 1, and then old
 evidence grows. Those failures say little about a smaller increase.
