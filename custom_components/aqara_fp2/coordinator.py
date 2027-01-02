@@ -175,9 +175,8 @@ class Fp2FirmwareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         _LOGGER.warning("Skipping %s, which this Aqara account no longer has: %s", did, err)
                     gone[did] = str(err)
                     continue
-                if did in report_dids and await self._report_behind(did, device):
-                    device = await self._query(did)
-                    device["reported"] = True
+                if did in report_dids:
+                    device = await self._report_behind(did, device)
                 if did in self._report_failed:
                     device["report_error"] = self._report_failed[did]
                 devices[did] = device
@@ -209,27 +208,43 @@ class Fp2FirmwareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             translation_placeholders={"devices": ", ".join(sorted(self.gone)), "title": self.config_entry.title},
         )
 
-    async def _report_behind(self, did: str, device: dict[str, Any]) -> bool:
-        """If an offline FP2 is offered only the ESP32 app, report it as already
-        on that app but one radar build behind. Returns True if reported."""
+    async def _report_behind(self, did: str, device: dict[str, Any]) -> dict[str, Any]:
+        """If an offline FP2 is offered a newer ESP32 app without its radar
+        file, report it as already on that app but one radar build behind.
+        Returns what the cloud says about the device afterwards.
+
+        The cloud can answer OK and keep the old version, so a report counts
+        only once the cloud offers the radar file."""
         main = device["offered"].get(MAIN_FIRMWARE_TYPE)
-        if device.get("online") or RADAR_FIRMWARE_TYPE in device["offered"] or not main:
-            return False
-        if did in self._report_failed:
-            return False
+        newest = radar_build(main.get("version")) if main else None
+        if device.get("online") or newest is None or self._offers_radar(device, newest):
+            self._report_failed.pop(did, None)
+            return device
         target = one_radar_build_behind(main.get("version"))
-        if target is None:
-            return False
+        if did in self._report_failed or target is None:
+            return device
         try:
             await self._call(self.api.report_version, did, FP2_MODEL, target)
         except AqaraAuthError:
             raise
         except AqaraApiError as err:
-            self._report_failed[did] = str(err)
-            _LOGGER.warning("Reporting %s as %s didn't work: %s", did, target, err)
-            return False
-        _LOGGER.info("Reported offline FP2 %s as %s to be offered its radar image", did, target)
-        return True
+            error = str(err)
+        else:
+            device = await self._query(did)
+            if self._offers_radar(device, newest):
+                _LOGGER.info("Reported offline FP2 %s as %s to be offered its radar image", did, target)
+                device["reported"] = True
+                return device
+            error = f"Aqara accepted the report of {target} but doesn't offer radar build {newest}"
+        self._report_failed[did] = error
+        _LOGGER.warning("Reporting %s as %s didn't work: %s", did, target, error)
+        return device
+
+    @staticmethod
+    def _offers_radar(device: dict[str, Any], build: int) -> bool:
+        """Whether the cloud offers the device this radar build or a newer one."""
+        offer = device["offered"].get(RADAR_FIRMWARE_TYPE) or {}
+        return (radar_build(offer.get("version")) or 0) >= build
 
     async def _keep_newest_radar(self, devices: dict[str, Any]) -> bool:
         """Keep the newest radar image offered. Returns True if a download

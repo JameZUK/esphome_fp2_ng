@@ -205,6 +205,10 @@ The **Aqara FP2** integration's **Aqara account** entry
 > sensors on this account"). One is enough: an FP2 still on the account
 > counts even if it now runs ESPHome.
 >
+> **Migrating over the air normally removes an FP2 from the account**, because
+> you hold its button. Before you migrate your last one, read
+> [Keep it on your Aqara account](ota-migration.md#keep-it-on-your-aqara-account).
+>
 > The image it fetches is offered to **every** FP2 whose update entity points
 > at the manifest, not only the ones on the account. That includes units
 > migrated over the air ([ota-migration.md](ota-migration.md)) that were
@@ -240,14 +244,18 @@ access.
     known files, the integration looks for that radar file in the app's CDN
     folder.
   - Once fetched, the image is kept, even after the offer disappears.
-- **Report as one build behind (experimental, opt-in):** under the
-  integration's **Configure**, tick offline FP2s in the second list.
-  - When such a device is offered only the app, the integration reports it to
-    Aqara as already on that app but one radar build behind. The cloud should
-    then offer the radar file.
-  - It uses the call the app makes for Bluetooth devices. The request format
-    is inferred, because the app hides that code, so it may be refused; any
-    error shows in the device's `report_error`.
+- **With every FP2 on ESPHome:** an FP2 that runs ESPHome never installs
+  Aqara's ESP32 app, so on its own it is offered only that app, without the
+  radar file. The integration can report it as up to date:
+  - Under the integration's **Configure**, tick it in the second list,
+    **Offline FP2s to report as up to date**.
+  - When Aqara then offers it only a new app, the integration reports it as
+    already on that app, with a radar one build behind. Aqara answers with the
+    radar file, and the integration fetches it for all your sensors.
+  - Tried with a real account on 2027-01-02: an FP2 that Aqara had stored as
+    1.3.3 was offered radar build 100 right after the report.
+  - The integration checks that the radar file is really offered. If it isn't,
+    the device's `report_error` says so.
   - It changes only what Aqara has stored for that device. Online FP2s are
     never reported.
 - **Import radar image:** the `aqara_fp2.import_radar_image` action

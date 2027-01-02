@@ -47,7 +47,10 @@ fp2-migrate --interface wlan1    # back up, then install ESPHome
 
 Follow the prompts: give the FP2's Wi-Fi, put the FP2 in setup mode when
 asked (unplug and replug a new unit; hold the button for about 10 s on one
-in use), and wait 3 to 4 minutes. Then **Adopt** `fp2-migrated-xxxxxx` in
+in use), and wait 3 to 4 minutes. Holding the button also takes the FP2 off
+your Aqara account; if it's your last one there,
+[keep it on the account](../../docs/ota-migration.md#keep-it-on-your-aqara-account)
+so Home Assistant can still fetch radar updates. Then **Adopt** `fp2-migrated-xxxxxx` in
 the ESPHome Device Builder. Keep the run folder: its `backup/` is the unit's
 exact flash, the way back over serial.
 
