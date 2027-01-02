@@ -28,7 +28,13 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
-## Unreleased
+## 2027-01-02: v2.10.1
+
+Release v2.10.1.
+
+Home Assistant can keep fetching Aqara's radar updates when every FP2 runs
+ESPHome. Only the integration and `fp2-migrate` change: sensors already on
+v2.10.0 don't need flashing.
 
 **Fixed**
 
