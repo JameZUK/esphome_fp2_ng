@@ -218,6 +218,8 @@ and its manifest are served on your LAN at `/aqara_fp2/firmware/`.
 
 It needs at least one FP2 on your Aqara account: the cloud only offers
 firmware for devices on the account, and the entry won't set up without one.
+Migrating an FP2 over the air normally removes it from the account; see
+[how to keep it there](ota-migration.md#keep-it-on-your-aqara-account).
 The image it keeps is then offered to **every** FP2 whose update entity points
 at the manifest, including units migrated over the air that were never added
 to the Aqara app.

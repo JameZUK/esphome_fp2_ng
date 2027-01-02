@@ -82,7 +82,7 @@ CONF_PASSWORD_MD5 = "password_md5"
 CONF_USER_ID = "user_id"
 CONF_TOKEN = "token"
 CONF_DIDS = "dids"
-# Offline FP2s to report as one radar build behind (opt-in, experimental).
+# Offline FP2s to report as one radar build behind (opt-in).
 CONF_REPORT_DIDS = "report_dids"
 
 SCAN_INTERVAL = timedelta(hours=6)

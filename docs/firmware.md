@@ -83,6 +83,13 @@ exists.
 - **Version report:** on connect, `/lumi/dev/info/upload` (`0x401306f8`)
   sends the `%s_%04d.%04d` version string, including the radar build
   ([radar-firmware-versions.md](radar-firmware-versions.md)).
+- **Leaving the account:** holding the button for 10 s (`0x400dc4bc`) sends
+  `/lumi/dev/unbind/gateway` with the DID, if the unit is bound
+  (`0x400dc444` → `0x4012dcd0` → `0x40130768`).
+  - It goes out once, and only if the broker connection is up. The unit then
+    forgets its token and restarts 1 s later, without waiting for an answer.
+  - So a unit that is offline at that moment should stay on the account
+    (LIKELY: read in the firmware, not tried).
 - **Updates are push-only (CONFIRMED):**
   - The unit never asks for firmware. The cloud sends
     `/v1.0/lumi/dev/ota/upgrade/firmware` (handler `0x4012fff8`) with one

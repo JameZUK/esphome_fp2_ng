@@ -24,6 +24,7 @@ back, over Wi-Fi as well ([Going back to stock](#going-back-to-stock)).
 > over serial if something went wrong.
 
 **On this page:** [Choose how to run it](#choose-how-to-run-it) ·
+[Keep it on your Aqara account](#keep-it-on-your-aqara-account) ·
 [Quick start](#quick-start) · [During the run](#during-the-run) ·
 [After the migration](#after-the-migration) ·
 [Going back to stock](#going-back-to-stock) ·
@@ -55,6 +56,44 @@ Either way you also need:
 - **An ESPHome Device Builder** (the Home Assistant add-on, or standalone).
 - **Python 3.10 or newer**, and internet access on the first run, to
   download Aqara's stock app and the tool's two firmware images.
+
+**Is this FP2 on your Aqara account?** Read
+[Keep it on your Aqara account](#keep-it-on-your-aqara-account) before you
+start. Home Assistant can only fetch new radar firmware while at least one
+FP2 is on the account, and the migration normally removes it.
+
+## Keep it on your Aqara account
+
+To migrate an FP2 that is in use, you hold its button for about 10 seconds.
+If it is online at that moment, it also removes itself from your Aqara
+account. One FP2 on the account is enough for all your sensors, so you need
+this only for the last one.
+
+1. **Cut the FP2 off from the internet.** Block it at your router, unplug the
+   router's internet connection, or switch off the Wi-Fi it uses.
+2. **Wait until the Aqara app shows it as offline.** Check on a phone that
+   still has internet. With a block at the router, unplug the FP2 and plug it
+   back in first: a router often lets connections that are already open
+   carry on.
+3. **Hold the button and migrate it** as described below. The tool needs
+   internet only for its downloads at the start.
+4. **Don't delete it in the Aqara app.** It stays there as offline. Lift the
+   block when the FP2 runs ESPHome.
+5. **Tell Home Assistant to report it as up to date,** or Aqara offers it no
+   radar file: **Settings → Devices & services → Aqara FP2 → your account →
+   Configure**, second list
+   ([why](radar-ota.md#firmware-from-your-aqara-account)).
+
+**Why this should work:** the stock app sends the message that removes it
+once, and restarts a second later. It never sends it again
+([firmware.md](firmware.md#cloud-link-and-firmware-updates)). This comes from
+reading the firmware; nobody has tried it on a migration yet. Two FP2s that
+were online when their button was held did disappear from the account. One
+that was flashed over serial, without the button, is still there.
+
+**Already migrated your last one?** Put Aqara's firmware back on one FP2
+([Going back to stock](#going-back-to-stock)), add it to the Aqara app, then
+migrate it again with the steps above.
 
 ## Quick start
 
@@ -141,8 +180,9 @@ It's the same both ways.
    join, then confirm. The tool never writes the password down.
 2. **Setup mode.** When the tool asks, put the FP2 in setup mode:
    - **Never added to the Aqara app:** unplug it and plug it back in.
-   - **In use:** hold its button for about 10 s. This removes it from the
-     Aqara app and HomeKit.
+   - **In use:** hold its button for about 10 s. This removes it from
+     HomeKit and, if it is online, from your Aqara account
+     ([how to keep it there](#keep-it-on-your-aqara-account)).
 3. **Wait 3 to 4 minutes.** You don't need to do anything. The tool:
    - backs up the flash (about a minute),
    - waits a few seconds while the FP2 goes back into setup mode by itself,
@@ -556,8 +596,10 @@ On the FP2:
 - **The stock firmware is replaced.** `fp2-migrate restore-stock` puts
   Aqara's app back over Wi-Fi. The backup restores the exact flash, over
   serial ([Going back to stock](#going-back-to-stock)).
-- **It leaves the Aqara app and HomeKit.** Setup mode needs a unit that isn't
-  set up, so a unit in use is reset.
+- **It leaves HomeKit and the Aqara app.** Setup mode needs a unit that isn't
+  set up, so a unit in use is reset. It can stay on the Aqara account if it is
+  offline when its button is held
+  ([Keep it on your Aqara account](#keep-it-on-your-aqara-account)).
 - **The stock bootloader stays.** ESPHome runs on it, but it has no OTA
   rollback: ESPHome logs `Bootloader too old for OTA rollback`. A bad ESPHome
   build still ends in ESPHome's safe mode, as usual.
