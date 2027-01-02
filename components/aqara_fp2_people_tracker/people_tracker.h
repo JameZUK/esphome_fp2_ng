@@ -147,6 +147,15 @@ struct Numbers {
   float alone_d = 1.6f;      // ... but still points this near bring them back later (m)
   float found_t = 200;       // for so long somebody found keeping still explains one who vanishes
   float with = 0.95f;        // a newcomer near a hidden one needs this much less in doubt()
+  float shadow = 1.8f;       // m from the radar: whoever turns up behind somebody so close ...
+  float shadow_r = 1.8f;     // ... so many times farther away ...
+  float shadow_a = 0.17f;    // ... in the same direction (radians between them) ...
+  float shadow_z = 0.05f;    // ... not at a higher angle, give or take so much ...
+  float shadow_h = 1.5f;     // ... and so far below the radar (m), which is under most floors: an echo
+  float copy_r = 0.3f;       // m, as far from the radar as somebody else, give or take so much ...
+  float copy_d = 1;          // ... so near to that one (m) ...
+  float copy_v = 0.4f;       // ... and just as fast towards the radar (m/s): the same one, seen a second time to the side ...
+  float copy_t = 20;         // ... unless still there after so long
   float odd_age = 15;        // a newcomer who has passed no door, while others are there, waits for so long
   // two tracks: two people, or one with two tracks?
   float two = 10;            // two people after so many frames ...
@@ -179,8 +188,14 @@ struct Numbers {
   // how many can be in the room: nobody appears in the middle of it
   float crowd = 100;         // more people than have come in, for so many frames: then somebody was missed at the door ...
   float crowd_n = 3;         // ... if they give so many points in the looks: stray ones are nobody
-  float wide = 0.21f;        // m, somebody who comes in this wide may be two side by side; the fewer points, the wider they have to be
+  float part_d = 1.4f;       // m: with everybody accounted for, still points this near somebody are a part of them
+  float wide = 1.4f;         // somebody who comes in so many times wider than one person (squared) may be two side by side; the fewer points, the wider they have to be
+  float wide_s = 0.25f;      // ... counted are only points this strong, compared with the strongest one
   float long_way = 1.2f;     // m, whoever was seen all the way from a door to here needs as much less in doubt() as `with`
+  float brief = 200;         // frames: whoever came in and is nobody before that never did ...
+  float brief_n = 14;        // ... unless they gave points in so many frames from where they sat down
+  float walk_up = 1.1f;      // m, with everybody accounted for: whoever has walked so far up to another one is somebody else, a part of them never does
+  float come_apart = 100;    // frames after somebody came in or went out: so soon there may be one more than was booked
   float settle = 200;        // frames in one place to settle, or of complete silence to clear the account
   float rest_n = 3;          // frames with points of their own between looks to sustain a settled person
   float faint = 0.3f;        // so many points per look from there, smoothed: somebody is still there ...
@@ -216,10 +231,18 @@ struct Settings {
   Numbers k;
 };
 
+// How many are in the room, by who came and went through its doors: has this one been counted there?
+enum Account : uint8_t {
+  OUTSIDE,                                 // not yet: they may walk past
+  INSIDE,
+  REFLECTION,                              // never: from behind a wall
+};
+
 struct Track {
   float x, y, vx, vy, P[4][4];
   float n, nm;                             // points of this frame, moving ones among them
   float strength;                          // of its points, smoothed
+  float slope;                             // how far below the radar its moving points are, for each metre away, smoothed
   float looks;                             // points in the looks, smoothed
   uint8_t missed;                          // looks without this person
   float seen_x, seen_y;                    // where it had points last
@@ -232,6 +255,8 @@ struct Track {
   bool came;                               // newly here, perhaps through a door
   bool door;                               // has passed one that is known
   bool found;                              // was seen first when keeping still, with others there
+  Account account;                         // do we have them in the room?
+  bool raised;                             // and it was their coming in that made it one more
   int8_t with;                             // hidden in the points of this other track, or -1
   bool seat;                               // hidden, and found by seats_()
   float again;
@@ -247,7 +272,7 @@ struct Track {
   float faint;                             // points per look from there, smoothed
   uint8_t hush;                            // looks since the last point from there
   bool stirred;                            // a point since the last look
-  float wide, wide_n;                      // while they come in: how wide their moving points lie across their way, squared, and how many
+  float wide, wide_n;                      // while they come in: how wide their moving points lie across their way, squared, as a multiple of one person's, and how many
   // only for doubt()
   float evidence;                          // natural logarithm
   float born_x, born_y, then[MAX_PEOPLE][2];   // where it was at its birth, and the others
@@ -265,6 +290,7 @@ struct Lost {
   uint16_t age, hits;                      // age: frames since then, 0: nobody
   uint8_t id;
   bool left;                               // through a door
+  bool counted;                            // still in the account
 };
 
 // A place where somebody may keep still.
@@ -321,6 +347,11 @@ class Tracker {
   bool beyond_(int more) const;
   void hide_(int from, int to);
   void one_more_();
+  void one_less_();
+  void two_in_(Track &a);
+  void crosses_(Track &a);
+  void off_(Track &a, bool left);
+  bool past_door_(float x, float y) const;
   void remember_(const Track &a, float within, bool left = false);
   float tight_(const uint8_t *own, int n) const;
   void looks_(int n);
@@ -354,6 +385,8 @@ class Tracker {
   uint16_t silent_ = 0;                    // consecutive frames without a single point
   int8_t crowd_ = -1;                      // so many can be in the room at most, by who came and went through the doors; -1: unknown
   uint8_t more_ = 0;                       // for so many frames there have been more
+  uint16_t since_ = 0;                     // frames since somebody came in or went out
+  uint8_t part_ = 0;                       // for so many frames more: two came in as one track and were counted, and may part
   bool left_ = true;                       // the last one who was let go had gone through a door
   uint16_t ground_[32 * 40];               // still points where nobody is, cells of 0.25 m
   uint8_t next_ = 1;

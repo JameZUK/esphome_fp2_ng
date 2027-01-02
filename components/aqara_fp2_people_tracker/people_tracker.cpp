@@ -31,6 +31,8 @@ void Tracker::reset() {
   this->silent_ = 0;
   this->crowd_ = -1;
   this->more_ = 0;
+  this->since_ = 0;
+  this->part_ = 0;
   this->left_ = true;
 }
 
@@ -137,6 +139,8 @@ void Tracker::step(const Point *p, int moving, int still, bool look) {
   this->learn_ground_(n);
   this->births_(n);
   this->empty_++;
+  this->since_ += this->since_ < 60000;
+  this->part_ -= this->part_ > 0;
   int apart = 0;                           // people who are seen in places of their own
   int clear = 0;                           // those of them who give more than stray points
   for (int k = 0; k < MAX_PEOPLE; k++) {
@@ -150,9 +154,10 @@ void Tracker::step(const Point *p, int moving, int still, bool look) {
       a.inside = inside;
     if (!a.used || !a.sure)
       continue;
+    this->crosses_(a);
     this->empty_ = 0;
     this->rest_(a);
-    bool alone = a.with < 0;
+    bool alone = a.with < 0 && a.account != OUTSIDE;
     if (!look && alone && a.nm < 0.5f && a.own >= this->s.k.miss_n)
       a.heard += a.heard < 255;
     for (int j = 0; j < k; j++) {
@@ -173,6 +178,10 @@ void Tracker::step(const Point *p, int moving, int still, bool look) {
   if (this->more_ > this->s.k.crowd) {
     this->crowd_ = clear;
     this->more_ = 0;
+    for (Track &a : this->t) {
+      if (a.account == REFLECTION && a.inside)
+        a.account = INSIDE;                // no echo, then
+    }
   }
 }
 
@@ -296,8 +305,7 @@ void Tracker::share_(int n) {
 void Tracker::follow_(int k, int n) {
   Track &a = this->t[k];
   // of the moving points and of the still ones: weight, place, strength
-  float w[2]{}, x[2]{}, y[2]{}, heard[2]{}, strength[2]{}, v = 0;
-  float wn = 0, wu = 0, wuu = 0;           // how far to the side of their way the moving ones are
+  float w[2]{}, x[2]{}, y[2]{}, heard[2]{}, strength[2]{}, v = 0, z = 0;
   a.n = a.nm = a.top = 0;
   a.own = 0;
   for (int i = 0; i < n; i++) {
@@ -311,8 +319,6 @@ void Tracker::follow_(int k, int n) {
       a.nm += share;
       if (share > 0.4f)
         a.top = fmaxf(a.top, q.snr);
-      const float u = (q.x - a.x) * a.vy - (q.y - a.y) * a.vx;
-      wn += share, wu += share * u, wuu += share * u * u;
     }
     if (share < 0.5f * fmaxf(1e-4f, 1 - q.free))
       continue;                            // rather somebody else's
@@ -328,12 +334,25 @@ void Tracker::follow_(int k, int n) {
     y[m] += more * q.y;
     strength[m] += c * q.snr;
     v += q.moving ? c * q.v : 0;
+    z += q.moving ? c * q.z : 0;
   }
-  // How wide is somebody who comes in? Two side by side have one track at first. What
-  // the radar's angles are off by does not count.
-  if (wn >= 3 && (a.came || !a.sure) && speed2(a) > sq(0.4f)) {
-    a.wide += (wuu - wu * wu / wn - (wn - 1) * sq(0.045f) * sq(a.x * a.vx + a.y * a.vy)) / speed2(a);
-    a.wide_n += wn - 1;
+  // How wide is somebody who comes in, across their way? Two side by side have one track at first. One
+  // person is the wider on the way to the radar, the farther away: its angles are off by 0.07. And
+  // whoever crosses its view has false points beyond them, but weaker ones.
+  if ((a.came || !a.sure) && speed2(a) > sq(0.4f)) {
+    float wn = 0, wu = 0, wuu = 0;
+    for (int i = 0; i < n; i++) {
+      const Pt &q = this->q_[i];
+      if (!q.moving || q.snr < this->s.k.wide_s * a.top)
+        continue;
+      const float share = q.share[k] / 65535.0f, u = (q.x - a.x) * a.vy - (q.y - a.y) * a.vx;
+      wn += share, wu += share * u, wuu += share * u * u;
+    }
+    if (wn >= 3) {
+      a.wide += (wuu - wu * wu / wn) / (sq(0.05f) * speed2(a) + sq(0.07f * (a.x * a.vx + a.y * a.vy)) +
+                                        sq(0.12f * (a.x * a.vy - a.y * a.vx)) / (sq(a.x) + sq(a.y)));
+      a.wide_n += wn - 1;
+    }
   }
   const float all = heard[0] + heard[1];
   if (all < 0.25f)
@@ -370,6 +389,7 @@ void Tracker::follow_(int k, int n) {
   }
   if (heard[1] >= 0.7f) {                  // and their speed towards the radar
     const float r = fmaxf(0.3f, sqrtf(sq(a.x) + sq(a.y))), ux = a.x / r, uy = a.y / r;
+    a.slope += (a.slope == 0 ? 1 : 0.25f) * (z / heard[1] / r - a.slope);
     float PH[4];
     for (int i = 0; i < 4; i++)
       PH[i] = P[i][2] * ux + P[i][3] * uy;
@@ -587,6 +607,12 @@ bool Tracker::at_door_(const Track &a, float d) const {
   return (s.has_exits && s.exits.near(m, d)) || (s.has_doors && s.doors.near(m, d));
 }
 
+// Somebody outside the room: beyond one of its doors, or behind a wall?
+bool Tracker::past_door_(float x, float y) const {
+  const OnMap m = this->s.on_map(x, y);
+  return (this->s.has_doors && this->s.doors.within(m, this->s.k.out_d)) || (this->s.has_exits && this->s.exits.within(m, this->s.k.out_d));
+}
+
 bool Tracker::near_door_(float x, float y) const {
   const OnMap m = this->s.on_map(x, y);
   return this->s.has_doors ? this->s.doors.near(m, 0.3f) : this->s.has_exits && this->s.exits.near(m, 0.3f);
@@ -697,6 +723,15 @@ bool Tracker::newcomer_(int k, int n) {
     later &= b.age > 2 * a.age;
     if ((b.with < 0 || b.seat) && dist2(a, b) < sq(b.seat ? s.k.beside_d : s.k.min_sep))
       return true;
+    // Echoes of somebody who moves. Right behind one who is close to the radar: thrown back and forth
+    // between them. As far away as one who is near: the same one again, at another angle, for a moment.
+    const float here = sqrtf(sq(a.x) + sq(a.y)), there = sqrtf(sq(b.x) + sq(b.y));
+    if (b.with < 0 && there < s.k.shadow && here > s.k.shadow_r * there && fabsf(a.x * b.y - a.y * b.x) < s.k.shadow_a * here * there &&
+        a.slope < b.slope + s.k.shadow_z && a.slope * here < -s.k.shadow_h)
+      return true;
+    if (b.with < 0 && a.age < s.k.copy_t && fabsf(here - there) < s.k.copy_r && dist2(a, b) < sq(s.k.copy_d) &&
+        fabsf((a.x * a.vx + a.y * a.vy) / here - (b.x * b.vx + b.y * b.vy) / there) < s.k.copy_v)
+      return true;
     // Who was hidden there may be at the door by now: then it counts where they got up.
     const bool up = near && b.rest >= s.k.settle && !this->near_door_(a.born_x, a.born_y);
     const float d = up ? dist2(a.born_x, a.born_y, b.seen_x, b.seen_y) : fminf(dist2(a, b), dist2(a.x, a.y, b.seen_x, b.seen_y));
@@ -712,6 +747,12 @@ bool Tracker::newcomer_(int k, int n) {
   // off from a group already accounted for, be seen walking away from it.
   if (settled && this->crowd_ >= 2 && nearby >= 2 &&
       (close || a.own < s.k.two_o || a.moved < s.k.two || dist2(a.x, a.y, a.born_x, a.born_y) < sq(s.k.min_sep)))
+    return true;
+  // Everybody who has come in is accounted for: then it is a part of somebody, unless they walk away
+  // from there, or a longer way up to somebody. Two who came in close together have one track at first,
+  // and come apart soon. And of two who stand together, one track may have gone out without its person.
+  if (others && inside && hidden < 0 && this->crowd_ >= 0 && this->beyond_(1) && this->since_ > s.k.come_apart &&
+      dist2(a.x, a.y, a.born_x, a.born_y) < sq(close ? s.k.walk_up : s.k.min_sep))
     return true;
   if (a.real < s.k.real - (hidden >= 0 || all_the_way ? s.k.with : 0))
     return true;
@@ -740,17 +781,21 @@ bool Tracker::newcomer_(int k, int n) {
     if (b.age > 0 && dist2(a.born_x, a.born_y, b.x, b.y) < sq(b.within)) {
       b.age = 0;
       back = true;
-      same |= !b.left;
+      same |= b.counted;
     }
   }
   // Outside the room and far from its doors: an echo from behind a wall.
-  const OnMap born = s.on_map(a.born_x, a.born_y);
-  const bool outside = s.has_room && !s.room.near(born, s.k.edge);
-  const bool wall = outside && (s.has_doors || s.has_exits) && !(s.has_doors && s.doors.within(born, s.k.out_d)) &&
-                    !(s.has_exits && s.exits.within(born, s.k.out_d));
+  const bool outside = s.has_room && !s.room.near(s.on_map(a.born_x, a.born_y), s.k.edge);
+  const bool wall = outside && (s.has_doors || s.has_exits) && !this->past_door_(a.born_x, a.born_y);
   a.came = lost < 0 && !back && !wall;
-  if (lost < 0 && !same && (this->near_door_(a.born_x, a.born_y) || (outside && !wall)))
-    this->one_more_();
+  // Whoever turns up at a door or beyond it goes into the account once they are in
+  // the room: see crosses_(). So does whoever is back after off_() took them off it.
+  // Anybody else has been in it all along.
+  a.account = wall ? REFLECTION : this->near_door_(a.born_x, a.born_y) || outside || back ? OUTSIDE : INSIDE;
+  if (same)
+    a.account = INSIDE;
+  if (lost >= 0)
+    a.account = this->t[lost].account, a.raised = this->t[lost].raised;
   if (lost >= 0) {
     Track &b = this->t[lost];
     a.id = b.id;
@@ -813,8 +858,8 @@ void Tracker::lives_(int n) {
     if (a.came && dist2(a.x, a.y, a.born_x, a.born_y) > sq(s.k.door_d)) {
       a.came = false;
       if (a.hits >= 0.8f * a.age) {
-        if (a.wide_n > 20 && a.wide > (a.wide_n + 2 * sqrtf(a.wide_n)) * sq(s.k.wide))
-          this->one_more_();
+        if (a.wide_n > 15 && a.wide > (a.wide_n + 2 * sqrtf(a.wide_n)) * s.k.wide)
+          this->two_in_(a);
         this->visit_(a.born_x, a.born_y);
         this->find_doors();
         for (int j = 0; j < MAX_PEOPLE; j++) {      // so they are nobody of those who were there
@@ -822,6 +867,11 @@ void Tracker::lives_(int n) {
             this->two_(k, j) = uint8_t(fmaxf(this->two_(k, j), ceilf(s.k.two)));
         }
       }
+    }
+    // An echo from behind a wall, now that whoever it is an echo of has come in.
+    if (a.account == REFLECTION && this->crowd_ > 0) {
+      a.used = false;
+      continue;
     }
     this->beside_(k);
     a.stirred |= a.n >= 0.5f;
@@ -861,7 +911,7 @@ void Tracker::lives_(int n) {
       if (this->stays_(k))
         continue;
       this->left_ = leaving && this->by_door_(a);
-      this->crowd_ -= this->left_ && this->crowd_ > 0;
+      this->off_(a, this->left_);
       for (Track &b : this->t) {
         if (this->left_ && b.used && b.with == k)
           this->left_behind_(a, b);
@@ -885,7 +935,7 @@ void Tracker::hide_(int from, int to) {
 // knows how many did, they may be.
 bool Tracker::beyond_(int more) const {
   for (const Track &a : this->t)
-    more += a.used && a.sure;
+    more += a.used && a.sure && a.account != OUTSIDE;
   return this->crowd_ < 0 || more > this->crowd_;
 }
 
@@ -894,13 +944,58 @@ void Tracker::one_more_() {
   this->crowd_ += this->crowd_ >= 0 && this->crowd_ < 100;
 }
 
+void Tracker::one_less_() {
+  this->crowd_ -= this->crowd_ > 0;
+}
+
+// Two have come in side by side, as one track. If they have parted by now, both
+// have been counted, and both are somebody, even if one is soon lost again.
+void Tracker::two_in_(Track &a) {
+  for (Track &b : this->t) {
+    if (&b != &a && b.used && b.sure && b.raised && b.age < a.age + this->s.k.come_apart) {
+      b.raised = false;
+      return;
+    }
+  }
+  this->one_more_();
+  this->part_ = uint8_t(this->s.k.come_apart);
+}
+
+// The account is of those in the room. People who walk past outside, seen through
+// an open door, never come into it.
+void Tracker::crosses_(Track &a) {
+  if (a.with >= 0 || a.account == REFLECTION || a.inside == (a.account == INSIDE))
+    return;
+  if (!a.inside && !this->past_door_(a.x, a.y))
+    return;                                // through a wall: they are still there
+  a.account = a.inside ? INSIDE : OUTSIDE;
+  a.raised = a.inside && !this->part_;
+  if (!a.inside)
+    this->one_less_();
+  else if (a.raised)
+    this->one_more_();
+  else
+    this->part_ = 0;                       // counted already: see two_in_()
+  this->since_ = 0;
+}
+
+// Somebody is let go. Whoever had just come in and is nobody now was none when they came,
+// unless they had settled down somewhere: who keeps very still is lost soon, but still there.
+void Tracker::off_(Track &a, bool left) {
+  if (a.account == INSIDE && (left || (a.raised && a.age < this->s.k.brief && a.rest < this->s.k.brief_n))) {
+    this->one_less_();
+    a.account = OUTSIDE;
+    a.raised = false;
+  }
+}
+
 void Tracker::remember_(const Track &a, float within, bool left) {
   Lost *to = this->lost_;
   for (Lost &b : this->lost_) {            // a free place, or that of the one who has been away longest
     if (to->age > 0 && (b.age == 0 || b.age > to->age))
       to = &b;
   }
-  *to = Lost{a.seen_x, a.seen_y, within, 1, a.hits, a.id, left};
+  *to = Lost{a.seen_x, a.seen_y, within, 1, a.hits, a.id, left, a.account == INSIDE};
 }
 
 // Which part of these points is in one spot? A person has a height, a running tap has not.
@@ -939,7 +1034,7 @@ bool Tracker::returns_(int k) {
     return false;
   if (other >= 0 && this->leaving_(a)) {
     this->left_ = this->by_door_(a);
-    this->crowd_ -= this->left_ && this->crowd_ > 0;
+    this->off_(this->t[other], this->left_);
     this->t[other].used = false;
   }
   a.x = a.seen_x = a.rest_x, a.y = a.seen_y = a.rest_y;
@@ -994,6 +1089,7 @@ void Tracker::looks_(int n) {
       continue;
     if (this->stays_(j))
       continue;
+    this->off_(a, false);
     if (!thing && this->in(a))
       this->remember_(a, k.lost_d);
     this->left_ = false;
@@ -1119,9 +1215,10 @@ void Tracker::still_(int n) {
   for (Spot &a : this->spot_) {
     if (a.points < k.still_b || a.last < 5 || a.tight > k.thing)
       continue;
+    const bool full = this->crowd_ >= 0 && this->beyond_(1);     // everybody who has come in is accounted for
     // Whose place is it? That of the nearest one who was let go, or of a track
     // that has stayed behind on a few points while its person went here.
-    bool others = false, near = false, all_near = true, settled = false;
+    bool others = false, near = false, all_near = true, settled = false, part = false;
     int free = -1;
     float nearest = sq(k.lost_d);
     Track *who = nullptr;
@@ -1147,6 +1244,7 @@ void Tracker::still_(int n) {
         continue;
       }
       const float d = dist2(a.x, a.y, b.x, b.y);
+      part |= full && b.sure && d < sq(k.part_d);
       all_near &= !b.sure || (b.age >= k.odd_age && d < sq(k.beside_d) && (b.speed < k.swallow || b.mean_m < k.weak_m));
       near |= b.with < 0 && d < sq(k.min_sep) && !stayed[j];
       if (b.sure && b.with < 0 && b.nm < 0.5f && speed2(b) < sq(0.3f) && b.looks < k.still_w * a.last && d < nearest) {
@@ -1159,6 +1257,9 @@ void Tracker::still_(int n) {
       if (settled && (b.left || b.age > k.found_t))
         continue;
       const float d = dist2(a.x, a.y, b.x, b.y);
+      // With everybody accounted for, nobody is missing. But who went out may have stopped at the door.
+      if (full && b.counted)
+        continue;
       if (b.age > 0 && d < nearest && d < sq(b.within)) {
         nearest = d;
         gone = &b;
@@ -1171,22 +1272,23 @@ void Tracker::still_(int n) {
       const float need = gone != nullptr ? k.still_b : others ? k.still_o : k.still_c;
       if (a.points < need || (a.stir < k.stir && (a.fresh < need || (gone == nullptr && !others))))
         continue;                          // nobody, or something that sways: nobody comes in unseen
-      const bool all = this->crowd_ >= 0 && this->beyond_(1);      // everybody who has come in is accounted for
       for (Track &b : this->t)             // somebody was hidden, but not where the two met
-        who = (gone == nullptr || all) && b.used && b.with >= 0 ? &b : who;
+        who = (gone == nullptr || full) && b.used && b.with >= 0 ? &b : who;
       const int two = who == nullptr && gone == nullptr ? this->spare_(-1, a.x, a.y) : -1;
       if (two >= 0) {
         who = &this->t[two];
       }
     }
     if (who == nullptr) {
-      // Beside somebody at rest it may be their legs: that is for seats_() to say.
-      if (free < 0 || (others && all_near && gone == nullptr && a.stir < 1))
+      // Beside somebody at rest it may be their legs: that is for seats_() to say. And
+      // when everybody who has come in is accounted for, it is a part of somebody.
+      if (free < 0 || (others && all_near && gone == nullptr && a.stir < 1) || (part && gone == nullptr))
         continue;
       who = &this->start_(free, a.x, a.y);
       who->sure = true;
       who->hits = 1;
       who->found = gone == nullptr && others;
+      who->account = gone != nullptr && !gone->counted ? OUTSIDE : INSIDE;       // is back: one more again
       if (gone != nullptr) {
         for (Track &b : this->t) {         // the track went along with somebody else: the number stays here
           if (&b != who && b.used && b.id == gone->id)
@@ -1223,10 +1325,9 @@ void Tracker::still_(int n) {
 // hardly ever gives any between the looks.
 void Tracker::seats_(int n, bool look) {
   const Numbers &k = this->s.k;
-  int hidden = -1, free = -1, people = 0;
+  int hidden = -1, free = -1;
   for (int i = 0; i < MAX_PEOPLE; i++) {
     const Track &a = this->t[i];
-    people += a.used && a.sure;
     if (!a.used)
       free = i;
     else if (a.with >= 0 && (hidden < 0 || a.seat))
@@ -1342,10 +1443,11 @@ void Tracker::seats_(int n, bool look) {
         continue;
       if (hidden >= 0) {
         this->t[hidden].quiet = 0;         // still there
-      } else if (free >= 0 && (this->crowd_ < 0 || this->crowd_ > people)) {      // otherwise it is one who lies down
+      } else if (free >= 0 && (this->crowd_ < 0 || !this->beyond_(1))) {      // otherwise it is one who lies down
         Track &who = this->start_(free, x, y);
         who.sure = who.seat = true;
         who.hits = 1;
+        who.account = INSIDE;
         who.with = one;
         this->two_(one, free) = uint8_t(ceilf(k.two));
         const Seat left = a, right = b;
@@ -1398,6 +1500,10 @@ void Tracker::pairs_() {
           }
           keep.id = old.id;
           keep.hits = old.hits;
+          if (drop.raised && keep.raised)
+            this->one_less_();
+          if (drop.account == INSIDE)
+            keep.account = INSIDE;
           drop.used = false;
           this->hide_(&drop - this->t, &keep - this->t);
         }

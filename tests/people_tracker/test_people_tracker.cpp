@@ -284,7 +284,7 @@ static void one() {
     r.empty = EMPTY;
     return r;
   }, 340);
-  CHECK_ON_WALL(lies.share() > 90);  // the legs are not a second person, for only one came in
+  CHECK_ON_WALL(lies.share() > 97);  // the legs are not a second person, for only one came in
   CHECK_ON_WALL(lies.left == 0);
   const Sum sleeps = over("one sleeps for an hour", [](uint32_t seed) {
     Room r(seed, {Person(2, {A_OUT, A, {-0.3f, 2.9f, 3600}, A, A_OUT})});
@@ -300,7 +300,7 @@ static void one() {
     r.empty = EMPTY;
     return r;
   }, 630);
-  CHECK_ON_WALL(tosses.share() > 85);  // seen twice for a while, but not for the rest of the night
+  CHECK_ON_WALL(tosses.share() > 90);  // seen twice for a while, but not for the rest of the night
   CHECK(tosses.left == 0);
 }
 
@@ -357,8 +357,8 @@ static void two() {
     room.empty = EMPTY;
     return room;
   }, 330);
-  CHECK_ON_WALL(night.share() > 90);  // who has gone is taken off the account, or the legs would be somebody
-  CHECK_ON_WALL(night.left == 0);
+  CHECK(night.share() > 97);  // who has gone is taken off the account, or the legs would be somebody
+  CHECK(night.left == 0);
   const Sum bed = over("two asleep, one gets up for a while", [](uint32_t seed) {
     Room room(seed, {Person(2, {A_OUT, A, {-0.3f, 2.9f, 1800}, A, A_OUT}), Person(40, {A_OUT, A, {0.15f, 3.1f, 1300}, B, B_OUT}),
                      Person(1500, {B_OUT, B, {0.15f, 3.1f, 400}, B, B_OUT})});
