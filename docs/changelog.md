@@ -28,7 +28,13 @@ Compared with upstream it:
 - **Documents** the UART protocol, the three radar images and the Ghidra
   setup used to check them.
 
-## Unreleased
+## 2027-01-02: v2.10.2
+
+Release v2.10.2.
+
+The experimental people tracker counts one person alone as one, by s0meguy1.
+Nothing else changes: only sensors with `aqara_fp2_people_tracker` in their
+config need an update.
 
 **Fixed**
 
