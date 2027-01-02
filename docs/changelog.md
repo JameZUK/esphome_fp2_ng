@@ -37,7 +37,8 @@ Compared with upstream it:
   account of who came in and went out to tell the two apart, but it also counted
   people who only walked past the open door, reflections and false tracks. It
   doesn't any more. Draw the walls in the edge map: a reflection from behind one
-  is then nobody ([people-tracker.md](people-tracker.md)).
+  is then nobody ([people-tracker.md](people-tracker.md),
+  [#134](https://github.com/JameZUK/esphome_fp2_ng/pull/134)).
 
 ## 2027-01-02: v2.10.1
 

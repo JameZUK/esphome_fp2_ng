@@ -158,6 +158,8 @@ Where it is wrong:
   as one until they have been apart. To the tracker only one came in.
 - **Somebody in a doorway** between two rooms with a sensor each can count in
   both.
+- **Somebody who wasn't seen coming in** and keeps to a place less than 1.4 m from
+  another person counts as a part of that one until they walk about.
 - **One who lies down can count as two** when it isn't known how many came in:
   without doors, drawn or learned, or when the sensor started while somebody
   was there.
@@ -268,11 +270,12 @@ Every person is a track with a place, a speed and a number. For each frame
    of a room. A track that comes in adds one, or two if its moving points lie so
    wide across its way that it may be two people side by side. One that leaves
    through a door takes one away, and so does one that is lost within 30 s of
-   coming in: that was nobody. When everybody who came in is accounted for,
-   somebody who turns up beside one of them is a part of that one, unless they
-   walk more than a metre, or somebody has just come in or left. If more people
-   than that are seen in places of their own for 15 s, somebody was missed at the
-   door, and the number goes up.
+   coming in without having settled anywhere: that was nobody. When everybody
+   who came in is accounted for, somebody who turns up beside one of them, less
+   than 1.4 m away, is a part of that one, unless they walk more than a metre,
+   or somebody has just come in or left. If more people than have come in are
+   seen in places of their own for 15 s, somebody was missed at the door, and the
+   number goes up.
 
 The numbers it goes by are in `struct Numbers` in
 `components/aqara_fp2_people_tracker/people_tracker.h`, each with what it

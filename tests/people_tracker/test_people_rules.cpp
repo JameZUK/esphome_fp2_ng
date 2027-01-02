@@ -1027,6 +1027,45 @@ static void comes_and_vanishes(int turns, int people) {
   CHECK(s.count() == people);
 }
 
+// A visitor comes in, sits down and keeps so still that the radar soon loses them. They
+// are still there. Whoever gave only a few points before that was nobody.
+static void sits_down(int frames, int people) {
+  Stage s(people == 2 ? "a visitor sits down and keeps very still" : "gone as soon as they have come in");
+  door_in_far_wall(s);
+  comes_in(s, 60);
+  const auto a = sitter();
+  const Place chair = beside_line(1.6f, 2);
+  s.play(14, {a, along(on_line(3.4f), chair, 14)});
+  s.play(frames, {a, still(chair), sits(chair)});
+  CHECK(s.count() == 2);
+  s.play(60, {a});
+  CHECK(s.count() == 1);
+  lies_down(s);
+  CHECK(s.count() == people);
+}
+
+// A visitor is lost from view soon after coming in, is seen again and goes. That is one
+// visitor less, not two: the one who has settled down may go quiet and is still there.
+static void seen_again() {
+  Stage s("a visitor is lost, seen again and goes");
+  door_in_far_wall(s);
+  comes_in(s, 260);
+  const auto a = still(on_line(1.5f)), b = sitter();
+  const Place c = beside_line(1.6f, 2), d = beside_line(2.2f, 2);
+  s.play(14, {a, b, along(on_line(3.4f), c, 14)});
+  for (int i = 0; i < 4; i++)
+    s.play(8, {a, b, i % 2 ? along(d, c, 8) : along(c, d, 8)});
+  CHECK(s.count() == 2);
+  s.play(50, {a, b});
+  CHECK(s.count() == 1);
+  s.play(20, {a, b, stirs(c)});
+  s.play(14, {a, b, along(c, on_line(3.5f), 14)});
+  s.play(12, {a, b});
+  CHECK(s.count() == 1);
+  s.play(80);
+  CHECK(s.count() == 1);
+}
+
 // Two come in arm in arm, as one for the radar, and part. That is soon after
 // they came. Later on it is the arm of somebody who came in alone.
 static void part_soon(int wait, int people) {
@@ -1469,6 +1508,9 @@ int main(int argc, char **argv) {
     looks_in();
     comes_and_vanishes(9, 1);
     comes_and_vanishes(17, 2);
+    sits_down(16, 1);
+    sits_down(20, 2);
+    seen_again();
     part_soon(59, 2);
     part_soon(100, 1);
     walks_past(0.95f, 1);
@@ -1495,6 +1537,7 @@ int main(int argc, char **argv) {
       part_at_the_door(false, true);
     seen_again_at_the_door();
     beside_sitter(1.1f, 1);
+    beside_sitter(1.5f, 2);
     beside_sitter(2, 2);
   }
   if (failures)

@@ -188,10 +188,12 @@ struct Numbers {
   // how many can be in the room: nobody appears in the middle of it
   float crowd = 100;         // more people than have come in, for so many frames: then somebody was missed at the door ...
   float crowd_n = 3;         // ... if they give so many points in the looks: stray ones are nobody
+  float part_d = 1.4f;       // m: with everybody accounted for, still points this near somebody are a part of them
   float wide = 1.4f;         // somebody who comes in so many times wider than one person (squared) may be two side by side; the fewer points, the wider they have to be
   float wide_s = 0.25f;      // ... counted are only points this strong, compared with the strongest one
   float long_way = 1.2f;     // m, whoever was seen all the way from a door to here needs as much less in doubt() as `with`
-  float brief = 200;         // frames: whoever came in and is nobody before that never did
+  float brief = 200;         // frames: whoever came in and is nobody before that never did ...
+  float brief_n = 14;        // ... unless they gave points in so many frames from where they sat down
   float walk_up = 1.1f;      // m, with everybody accounted for: whoever has walked so far up to another one is somebody else, a part of them never does
   float come_apart = 100;    // frames after somebody came in or went out: so soon there may be one more than was booked
   float settle = 200;        // frames in one place to settle, or of complete silence to clear the account
@@ -233,7 +235,7 @@ struct Settings {
 enum Account : uint8_t {
   OUTSIDE,                                 // not yet: they may walk past
   INSIDE,
-  ECHO,                                    // never: from behind a wall
+  REFLECTION,                              // never: from behind a wall
 };
 
 struct Track {

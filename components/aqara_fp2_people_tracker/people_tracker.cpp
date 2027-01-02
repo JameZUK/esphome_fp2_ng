@@ -179,7 +179,7 @@ void Tracker::step(const Point *p, int moving, int still, bool look) {
     this->crowd_ = clear;
     this->more_ = 0;
     for (Track &a : this->t) {
-      if (a.account == ECHO && a.inside)
+      if (a.account == REFLECTION && a.inside)
         a.account = INSIDE;                // no echo, then
     }
   }
@@ -789,8 +789,9 @@ bool Tracker::newcomer_(int k, int n) {
   const bool wall = outside && (s.has_doors || s.has_exits) && !this->past_door_(a.born_x, a.born_y);
   a.came = lost < 0 && !back && !wall;
   // Whoever turns up at a door or beyond it goes into the account once they are in
-  // the room: see crosses_(). Anybody else has been in it all along.
-  a.account = wall ? ECHO : this->near_door_(a.born_x, a.born_y) || outside ? OUTSIDE : INSIDE;
+  // the room: see crosses_(). So does whoever is back after off_() took them off it.
+  // Anybody else has been in it all along.
+  a.account = wall ? REFLECTION : this->near_door_(a.born_x, a.born_y) || outside || back ? OUTSIDE : INSIDE;
   if (same)
     a.account = INSIDE;
   if (lost >= 0)
@@ -868,7 +869,7 @@ void Tracker::lives_(int n) {
       }
     }
     // An echo from behind a wall, now that whoever it is an echo of has come in.
-    if (a.account == ECHO && this->crowd_ > 0) {
+    if (a.account == REFLECTION && this->crowd_ > 0) {
       a.used = false;
       continue;
     }
@@ -963,7 +964,7 @@ void Tracker::two_in_(Track &a) {
 // The account is of those in the room. People who walk past outside, seen through
 // an open door, never come into it.
 void Tracker::crosses_(Track &a) {
-  if (a.with >= 0 || a.account == ECHO || a.inside == (a.account == INSIDE))
+  if (a.with >= 0 || a.account == REFLECTION || a.inside == (a.account == INSIDE))
     return;
   if (!a.inside && !this->past_door_(a.x, a.y))
     return;                                // through a wall: they are still there
@@ -978,9 +979,10 @@ void Tracker::crosses_(Track &a) {
   this->since_ = 0;
 }
 
-// Somebody is let go. Whoever had just come in and is nobody now was none when they came.
+// Somebody is let go. Whoever had just come in and is nobody now was none when they came,
+// unless they had settled down somewhere: who keeps very still is lost soon, but still there.
 void Tracker::off_(Track &a, bool left) {
-  if (a.account == INSIDE && (left || (a.raised && a.age < this->s.k.brief))) {
+  if (a.account == INSIDE && (left || (a.raised && a.age < this->s.k.brief && a.rest < this->s.k.brief_n))) {
     this->one_less_();
     a.account = OUTSIDE;
     a.raised = false;
@@ -1242,7 +1244,7 @@ void Tracker::still_(int n) {
         continue;
       }
       const float d = dist2(a.x, a.y, b.x, b.y);
-      part |= full && b.sure && d < sq(k.lost_d);
+      part |= full && b.sure && d < sq(k.part_d);
       all_near &= !b.sure || (b.age >= k.odd_age && d < sq(k.beside_d) && (b.speed < k.swallow || b.mean_m < k.weak_m));
       near |= b.with < 0 && d < sq(k.min_sep) && !stayed[j];
       if (b.sure && b.with < 0 && b.nm < 0.5f && speed2(b) < sq(0.3f) && b.looks < k.still_w * a.last && d < nearest) {
