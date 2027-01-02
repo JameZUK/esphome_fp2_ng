@@ -73,10 +73,10 @@
       },
       "account": {
         "title": "FP2s to check",
-        "description": "The cloud offers the radar file only to an FP2 already on the newest ESP32 app. Experimental: for the offline FP2s ticked in the second list, when the cloud offers only the ESP32 app, the integration reports them to Aqara as already on that app but one radar build behind, so the radar file is offered too. This changes what Aqara has stored for those devices, not the devices themselves. Online FP2s are never reported.",
+        "description": "Aqara offers the radar file only to an FP2 that already has the newest main firmware. An FP2 that runs ESPHome never installs that, so tick it in the second list: when Aqara offers it only the main firmware, the integration reports it as already having that, with a radar one build behind, and Aqara then offers the radar file too. This changes what Aqara has stored for that FP2, not the FP2 itself. FP2s that are online are never reported.",
         "data": {
           "dids": "FP2 sensors",
-          "report_dids": "Offline FP2s to report as one radar build behind"
+          "report_dids": "Offline FP2s to report as up to date"
         }
       }
     },
@@ -106,7 +106,7 @@
     },
     "devices_gone": {
       "title": "FP2 no longer in the Aqara account",
-      "description": "{devices} is no longer in the Aqara account \"{title}\" (Aqara error 706: deleted, or no longer shared with this account), so its firmware isn't checked. An FP2 moved to ESPHome leaves the Aqara cloud. The other FP2s are still checked. To remove it from the list, open Settings > Devices & services > Aqara FP2 > {title} > Configure and save: it is shown unticked."
+      "description": "{devices} is no longer in the Aqara account \"{title}\" (Aqara error 706: deleted, or no longer shared with this account), so its firmware isn't checked. Holding an FP2's button for 10 seconds, as moving it to ESPHome needs, removes it from the account if it is online at that moment. The other FP2s are still checked. To remove it from the list, open Settings > Devices & services > Aqara FP2 > {title} > Configure and save: it is shown unticked."
     }
   },
   "services": {

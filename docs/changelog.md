@@ -39,6 +39,30 @@ Compared with upstream it:
   doesn't any more. Draw the walls in the edge map: a reflection from behind one
   is then nobody ([people-tracker.md](people-tracker.md)).
 
+## 2027-01-02: v2.10.1
+
+Release v2.10.1.
+
+Home Assistant can keep fetching Aqara's radar updates when every FP2 runs
+ESPHome. Only the integration and `fp2-migrate` change: sensors already on
+v2.10.0 don't need flashing.
+
+**Fixed**
+
+- **Radar updates with every FP2 on ESPHome.** Aqara offers the radar file only
+  to an FP2 on its newest ESP32 app, which a migrated one never installs. The
+  Aqara account's option to report such an FP2 as up to date sent a format that
+  Aqara answered with "OK" and ignored. It now sends the one that works, and
+  checks that the radar file is really offered
+  ([radar-ota.md](radar-ota.md#firmware-from-your-aqara-account)).
+
+**Docs**
+
+- How to [keep an FP2 on your Aqara account](ota-migration.md#keep-it-on-your-aqara-account)
+  when you migrate it, so that Home Assistant can still fetch radar updates.
+  Holding the button normally removes it. `fp2-migrate` now says so before it
+  starts.
+
 ## 2027-01-01: v2.10.0
 
 Release v2.10.0.

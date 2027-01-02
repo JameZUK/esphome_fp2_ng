@@ -31,8 +31,14 @@ from .server import DISPATCH_PORT, HTTP_PORT
 DEFAULT_ESP32_BAUD = 460800
 
 RESET_HELP = ("Put the FP2 in setup mode now: if it has never been added to the Aqara app, unplug it and plug "
-              "it back in; otherwise hold its button for about 10 s (this removes it from the Aqara app and "
-              "HomeKit). It then shows a hotspot named lumi-motion-agl001_miap… for 10 minutes.")
+              "it back in; otherwise hold its button for about 10 s (this removes it from HomeKit and, "
+              "if it is online, from the Aqara app). It then shows a hotspot named lumi-motion-agl001_miap… for 10 minutes.")
+
+
+ACCOUNT_HELP = ("If this FP2 is on your Aqara account: holding its button removes it from the account, unless it is "
+                "offline at that moment. Home Assistant needs one FP2 on the account to fetch new radar firmware "
+                "for all of them. To keep this one there, cut its internet first and wait until the Aqara app shows "
+                "it as offline. See docs/ota-migration.md#keep-it-on-your-aqara-account.")
 
 
 class Log:
@@ -354,6 +360,7 @@ def _session(args, wd, say, dev, k, body) -> int:
 
 def cmd_backup(args) -> int:
     wd, say, dev, k, p = _prepare(args, need_bootstrap=False)
+    say(ACCOUNT_HELP)
     _confirm(args, "Back up this FP2's full flash (it stays on stock firmware)?")
     say(RESET_HELP)
 
@@ -377,6 +384,7 @@ def cmd_run(args) -> int:
         wifi_psk = getpass.getpass(f"Password for {wifi_ssid} (given to the FP2 only): ")
     steps = ([] if args.no_backup else ["back up the full flash"]) + [
         f"install {'your image ' + Path(args.image).name if own else 'the ESPHome bootstrap'}"]
+    say(ACCOUNT_HELP)
     _confirm(args, f"This will {', then '.join(steps)}. The stock firmware is replaced (restore-stock puts it "
                    "back over Wi-Fi; the backup restores the exact flash, by serial). Continue?")
     say(RESET_HELP)

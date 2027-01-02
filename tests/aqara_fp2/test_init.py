@@ -177,9 +177,18 @@ async def test_known_radar_file_wrong_md5_suffix(hass: HomeAssistant, aioclient_
     assert state.state == "unknown" and "445ed8" in state.attributes["last_error"]
 
 
+REPORT = {"did": "lumi1.bbbb", "model": "lumi.motion.agl001", "firmwareVersion": "1.3.6_0003.0099"}
+
+
+def radar_only_reply(image: bytes) -> dict:
+    """What the cloud really sent after that report: the radar file alone."""
+    part = firmware_reply(image)["result"][1]
+    return {"code": 0, "result": [{**part, "firmwareVersion": "1.3.6_0003.0099"}]}
+
+
 async def test_report_one_build_behind(hass: HomeAssistant, aioclient_mock, radar_image: bytes, tmp_path: Path) -> None:
     """Opt-in: an offline FP2 offered only the app is reported as one radar build behind."""
-    replies = iter([main_only_reply(), firmware_reply(radar_image)])
+    replies = iter([main_only_reply(), radar_only_reply(radar_image)])
 
     async def firmware(method, url, data):
         from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMockResponse
@@ -192,9 +201,41 @@ async def test_report_one_build_behind(hass: HomeAssistant, aioclient_mock, rada
         await setup(hass, make_entry(**{CONF_REPORT_DIDS: ["lumi1.bbbb"]}), tmp_path)
     reports = [c for c in aioclient_mock.mock_calls if c[1].path == REPORT_VERSION_PATH]
     assert len(reports) == 1
-    assert json.loads(reports[0][2]) == {"did": "lumi1.bbbb", "data": {"model": "lumi.motion.agl001", "firmwareVersion": "1.3.6_0003.0099"}}
+    assert json.loads(reports[0][2]) == REPORT
     state = sensor_state(hass)
     assert state.state == "100" and state.attributes["devices"]["lumi1.bbbb"]["reported"] is True
+
+
+async def test_report_accepted_but_ignored(hass: HomeAssistant, aioclient_mock, tmp_path: Path) -> None:
+    """The cloud can answer code 0 and keep the old version. The error says so,
+    and the next check doesn't repeat the report."""
+    aioclient_mock.get(HOST + FIRMWARE_PATH, json=main_only_reply())
+    aioclient_mock.post(HOST + REPORT_VERSION_PATH, json={"code": 0, "result": ""})
+    entry = make_entry(**{CONF_REPORT_DIDS: ["lumi1.bbbb"]})
+    with patch("custom_components.aqara_fp2.coordinator.KNOWN_RADAR_FILES", {}):
+        await setup(hass, entry, tmp_path)
+        await entry.runtime_data.async_refresh()
+        await hass.async_block_till_done()
+    assert [json.loads(c[2]) for c in aioclient_mock.mock_calls if c[1].path == REPORT_VERSION_PATH] == [REPORT]
+    device = sensor_state(hass).attributes["devices"]["lumi1.bbbb"]
+    assert "reported" not in device
+    assert device["report_error"] == "Aqara accepted the report of 1.3.6_0003.0099 but doesn't offer radar build 100"
+
+
+async def test_old_radar_offer_does_not_hide_a_newer_release(
+    hass: HomeAssistant, aioclient_mock, radar_image: bytes, tmp_path: Path
+) -> None:
+    """Still offered radar build 100 when an app with build 101 comes out: reported again."""
+    old = radar_only_reply(radar_image)
+    app = main_only_reply()["result"][0]
+    app["upgradeFirmware"]["firmwareVersion"] = "1.3.7_0003.0101"
+    old["result"].append(app)
+    aioclient_mock.get(HOST + FIRMWARE_PATH, json=old)
+    aioclient_mock.post(HOST + REPORT_VERSION_PATH, json={"code": 0, "result": ""})
+    aioclient_mock.get(CDN, content=radar_image)
+    await setup(hass, make_entry(**{CONF_REPORT_DIDS: ["lumi1.bbbb"]}), tmp_path)
+    reports = [json.loads(c[2])["firmwareVersion"] for c in aioclient_mock.mock_calls if c[1].path == REPORT_VERSION_PATH]
+    assert reports == ["1.3.7_0003.0100"]
 
 
 async def test_no_report_without_opt_in(hass: HomeAssistant, aioclient_mock, tmp_path: Path) -> None:
